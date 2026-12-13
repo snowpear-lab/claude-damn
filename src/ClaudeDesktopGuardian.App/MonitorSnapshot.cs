@@ -43,8 +43,6 @@ internal sealed class MonitorSnapshot
     public int? UniqueIps { get; }
     public int StunTotal { get; }
     public int StunOk { get; }
-    private int? HttpsResponses { get; }
-    private int HttpsTotal { get; }
     public string StunRate => Percent(StunOk, StunTotal);
     public string Connections => $"TCP {Number(TcpCount)} 条 · UDP 绑定 {Number(UdpCount)} 个";
     public string FirewallRules => Available(GuardianCheckIds.FirewallReadiness) && _network.FirewallApiOk
@@ -85,15 +83,6 @@ internal sealed class MonitorSnapshot
             StunTotal = _network.StunResults.Count;
             StunOk = _network.StunResults.Count(result => result.Status == "ok");
         }
-        if (!_network.ProxyPathSkipped && _network.ClaudeHttps.Count > 0 &&
-            _checks.TryGetValue(GuardianCheckIds.ClaudeDomains, out var https) && !IsStale(https) &&
-            https.Evidence.GetValueOrDefault("collection_state") is not ("timeout" or "not-collected"))
-        {
-            var domains = config.EffectiveClaudeDomains;
-            HttpsTotal = domains.Count;
-            HttpsResponses = domains.Count(domain => _network.ClaudeHttps.TryGetValue(domain, out var code) &&
-                int.TryParse(code, out var status) && status is >= 100 and <= 599);
-        }
         Rows = report.Checks.Select(check => new MonitorRow(check, Reading(check, report, config), Source(check), Value(check, report))).ToArray();
     }
 
@@ -102,6 +91,7 @@ internal sealed class MonitorSnapshot
     private static bool IsStale(CheckResult check) => check.Evidence.GetValueOrDefault("stale") == "true";
     private static string? State(CheckResult check) => check.Status == CheckStatus.Skip ? "已跳过"
         : IsStale(check) ? "已过期"
+        : check.Evidence.ContainsKey("blocked_by") ? "未发起"
         : check.Evidence.GetValueOrDefault("collection_state") switch
         {
             "failed" => "采集失败",
@@ -140,6 +130,7 @@ internal sealed class MonitorSnapshot
     private static string Source(CheckResult check)
     {
         var label = State(check) ?? (check.IsCached ? "缓存" : "采集");
+        if (check.IsCached && label == "采集失败") label = "缓存 · 采集失败";
         return check.ObservedAt is { } time && check.Status != CheckStatus.Skip
             ? $"{label} · {time.ToLocalTime():HH:mm:ss}"
             : State(check) ?? (check.IsCached ? "缓存 · 无采集时间" : "无采集时间");
@@ -148,7 +139,26 @@ internal sealed class MonitorSnapshot
     private string Value(CheckResult check, GuardianReport report)
     {
         if (check.Status == CheckStatus.Skip) return "";
-        if (check.Id == GuardianCheckIds.ClaudeDomains && HttpsResponses.HasValue) return $"{HttpsResponses}/{HttpsTotal}";
+        if (!IsStale(check) && check.HttpsResults is { Count: > 0 } results)
+        {
+            var issue = results.MaxBy(result => result.Status);
+            if (issue?.Status is CheckStatus.Warn or CheckStatus.Unknown)
+                return issue.Code switch
+                {
+                    "timeout" => "超时",
+                    "cooldown" => "冷却中",
+                    "route" => "路由异常",
+                    "dns" => "DNS 失败",
+                    "tls" => "TLS 失败",
+                    "proxy" => "代理失败",
+                    "connect" => "连接失败",
+                    "transport" => "传输失败",
+                    "missing" => "缺结果",
+                    "invalid" => "响应无效",
+                    _ => issue.Code
+                };
+            if (check.Status == CheckStatus.Ok) return $"{results.Count}/{results.Count}";
+        }
         if (State(check) is { } state) return state;
         return check.Id switch
         {
@@ -202,9 +212,8 @@ internal sealed class MonitorSnapshot
     private string Reading(CheckResult check, GuardianReport report, GuardianConfig config)
     {
         if (check.Status == CheckStatus.Skip) return "已关闭";
-        if (IsStale(check)) return "上次结果已过期，请复检";
-        if (check.Id == GuardianCheckIds.ClaudeDomains && HttpsResponses is { } responses)
-            return $"收到响应 {responses}/{HttpsTotal} · {Percent(responses, HttpsTotal)}";
+        if (IsStale(check)) return check.Evidence.GetValueOrDefault("collection_state") == "timeout"
+            ? "本轮超时，上次结果已过期，请复检" : "本轮采集失败，上次结果已过期，请复检";
         if (!Available(check.Id)) return check.Detail;
         var reputation = _network.IpReputation;
         return check.Id switch

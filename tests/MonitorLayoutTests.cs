@@ -106,6 +106,10 @@ internal static class MonitorLayoutTests
         root.Add(new XAttribute(XNamespace.Xmlns + "core", window.GetNamespaceOfPrefix("core")!));
         root.Add(new XAttribute(XNamespace.Xmlns + "ui", window.GetNamespaceOfPrefix("ui")!));
         root.Elements().Where(element => element.Name.LocalName == "WebView2").Remove();
+        var wfpActions = root.Descendants(wpf + "Button").Where(button => button.Attribute("Click")?.Value == "EnableWfpButton_Click")
+            .Select(button => button.Attribute(window.GetNamespaceOfPrefix("x")! + "Name")?.Value).ToHashSet();
+        if (!wfpActions.IsSupersetOf(["BtnEnableWfpHome", "BtnEnableWfpQuick", "BtnEnableWfpTool"]))
+            failures.Add("首页、检测详情和维护工具应共用 WFP 启用与刷新操作");
         root.Descendants().Attributes().Where(attribute => attribute.Name.LocalName is "Click" or "SelectionChanged").Remove();
         root.Descendants(wpf + "Image").Attributes("Source").Remove();
         var app = new Application { Resources = resources };
@@ -137,7 +141,17 @@ internal static class MonitorLayoutTests
                 failures.Add("状态计数为零时不应开放无结果的入口");
             if (View(expired).Ring[0] != 0 || !View(expired).Summary.Contains("超时") || View(disabled).Ring[0] != 0)
                 failures.Add("超时或全部跳过时不应绘制通过率进度");
-            var dashboardSnapshot = new MonitorSnapshot(sample with { Checks = mixed.Concat(checks.Skip(mixed.Length)).ToArray() }, config);
+            var dashboardChecks = mixed.Concat(checks.Skip(mixed.Length)).Select(check => check.Id == GuardianCheckIds.ClaudeDomains
+                ? check with
+                {
+                    Status = CheckStatus.Warn, Blocking = false, Detail = "claude.ai 403（拒绝访问） · 通过 4/5",
+                    HttpsResults = config.EffectiveClaudeDomains.Select(domain =>
+                        ClaudeHttpsResult.Classify(domain, domain == "claude.ai" ? "403" : "200")).ToArray()
+                } : check).ToArray();
+            var dashboardSnapshot = new MonitorSnapshot(sample with { Checks = dashboardChecks }, config);
+            var httpsRow = dashboardSnapshot.Rows.Single(row => row.Check.Id == GuardianCheckIds.ClaudeDomains);
+            var evidenceBox = (TextBox)grid.FindName("SelectedEvidenceText");
+            evidenceBox.Text = UiPresentationState.FormatCheckEvidence(httpsRow.Check);
             var complete = View(dashboardSnapshot);
             var extra = View(new MonitorSnapshot(sample with { Checks = checks.Append(checks[0] with { Id = "extra" }).ToArray() }, config));
             if (!extra.Groups.SelectMany(group => group.Items).Any(item => item.Id == "extra" && item.HasResult))
@@ -153,6 +167,9 @@ internal static class MonitorLayoutTests
             ((TextBlock)grid.FindName("WfpBadgeText")).Text = "WFP：未启用";
             var strip = (ItemsControl)grid.FindName("MetricStrip");
             var checkButton = (Button)grid.FindName("CheckButton");
+            var homeWfp = (Button)grid.FindName("BtnEnableWfpHome");
+            var homeWfpError = (TextBlock)grid.FindName("HomeWfpErrorText");
+            homeWfpError.Text = "未检测到在线 VPN/TUN 网卡，无法启用 WFP。";
             ((TextBlock)grid.FindName("DnsText")).Text = "1 个服务器";
             ((TextBlock)grid.FindName("AdapterText")).Text = "WireGuard";
             ((TextBlock)grid.FindName("ProcessText")).Text = "1 个进程";
@@ -190,6 +207,17 @@ internal static class MonitorLayoutTests
                 grid.UpdateLayout();
                 var homeHighlight = (Border)home.Template.FindName("TabSelection", home);
                 if (!WaitForRender(() => homeHighlight.Opacity == 1)) failures.Add($"{size} 下首页缺少选中背景");
+                var homeWfpWidth = homeWfp.ActualWidth;
+                if (!homeWfp.IsEnabled || homeWfpWidth < 75 || homeWfp.ActualHeight < 25 || homeWfpError.ActualWidth < 100 ||
+                    homeWfp.TranslatePoint(new Point(homeWfpWidth, homeWfp.ActualHeight), dashboard).Y > dashboard.ActualHeight ||
+                    homeWfpError.TranslatePoint(new Point(homeWfpError.ActualWidth, 0), homeWfp).X > 0)
+                    failures.Add($"{size} 下首页 WFP 操作或错误信息被遮挡");
+                ButtonVisuals.SetIsBusy(homeWfp, true);
+                grid.UpdateLayout();
+                if (homeWfp.IsEnabled || homeWfp.ActualWidth != homeWfpWidth || ButtonVisuals.GetIcon(homeWfp) is null ||
+                    ((FrameworkElement)homeWfp.Template.FindName("Spinner", homeWfp)).Visibility != Visibility.Visible)
+                    failures.Add($"{size} 下启用 WFP 时应显示加载状态并防止重复点击");
+                ButtonVisuals.SetIsBusy(homeWfp, false);
                 var face = (Grid)checkButton.Template.FindName("Face", checkButton);
                 var tint = (Border)checkButton.Template.FindName("Tint", checkButton);
                 if (!VisualStateManager.GoToState(checkButton, "MouseOver", true) || !WaitForRender(() => tint.Opacity > 0))
@@ -210,6 +238,10 @@ internal static class MonitorLayoutTests
                     failures.Add("检查完成后未停止加载动画并恢复图标");
                 checkButton.ClearValue(UIElement.IsEnabledProperty);
                 var tiles = Children<Button>(groups).ToArray();
+                var httpsTile = tiles.Single(button => button.Tag as string == GuardianCheckIds.ClaudeDomains);
+                if (!Children<TextBlock>(httpsTile).Any(block => block.Text == "403" && block.ActualWidth >= 20) ||
+                    httpsTile.ToolTip?.ToString()?.Contains("claude.ai 403") != true)
+                    failures.Add($"{size} 下首页 HTTPS 应能看见异常码，且悬停可查看对应主机");
                 if (tiles.Length != items.Length || tiles.Any(button => button.ActualHeight < 25 || button.ActualWidth < 160 ||
                     button.TranslatePoint(new Point(0, button.ActualHeight), dashboard).Y > dashboard.ActualHeight + 0.5 ||
                     button.Tag is not string id || !items.Any(item => item.Id == id && button.IsEnabled == item.HasResult)))
@@ -231,6 +263,14 @@ internal static class MonitorLayoutTests
                     items.Any(item => item.Id == id)) != 4)
                     failures.Add($"{size} 下网络指标应直接定位到相关检测项");
                 tabs.SelectedItem = details;
+                grid.UpdateLayout();
+                list.ScrollIntoView(httpsRow);
+                grid.UpdateLayout();
+                if (!Children<TextBlock>(list).Any(block => block.Text == httpsRow.Reading &&
+                    block.TextWrapping == TextWrapping.Wrap && block.ActualWidth > 50) ||
+                    evidenceBox.VerticalContentAlignment != VerticalAlignment.Top || evidenceBox.ActualHeight < 82)
+                    failures.Add($"{size} 下 HTTPS 原因应能换行，详情应从顶部显示");
+                list.ScrollIntoView(dashboardSnapshot.Rows[0]);
                 grid.UpdateLayout();
                 if (((TextBlock)grid.FindName("RoutingScopeText")).ActualWidth < 100 ||
                     ((TextBox)grid.FindName("NetworkHistoryBox")).ActualWidth < 100 ||

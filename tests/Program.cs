@@ -784,7 +784,39 @@ try
     var logger = new GuardianLogger(logPath);
     logger.LogAction("full-check", "ok", 123, driftReport.Checks, enabled: true);
     var tail = logger.ReadSanitizedTail();
-    Assert(tail.Count == 1 && tail[0].Contains("action=full-check", StringComparison.Ordinal), "脱敏日志应记录标准结构行", failures);
+    Assert(tail.Count == 1 && tail[0].Contains("action=full-check", StringComparison.Ordinal) &&
+        tail[0].Contains("https-api=401") && tail[0].Contains("https-web=200"), "脱敏日志应记录内置主机响应码", failures);
+    var httpsCheck = driftReport.Checks.Single(check => check.Id == GuardianCheckIds.ClaudeDomains) with
+    {
+        Status = CheckStatus.Unknown, Detail = "private.example raw-error", IsCached = true,
+        HttpsResults =
+        [
+            ClaudeHttpsResult.Classify("claude.ai", "403"),
+            ClaudeHttpsResult.Classify("private.example", "timeout"),
+            new ClaudeHttpsResult("other.example", "raw-error", CheckStatus.Unknown, "raw-error")
+        ]
+    };
+    logger.LogAction("retest-claude-domains", "unknown", 50, [httpsCheck]);
+    logger.LogAction("retest-claude-domains", "unknown", 50, [httpsCheck], enabled: false);
+    logger.LogAction("full-check", "fail", 50, [httpsCheck with
+    {
+        Evidence = new Dictionary<string, string> { ["blocked_by"] = "default-route,wfp-policy,private.example" }
+    }]);
+    logger.LogAction("full-check", "fail", 50, [httpsCheck with
+    {
+        Evidence = new Dictionary<string, string> { ["stale"] = "true" }
+    }]);
+    var written = File.ReadAllText(logPath);
+    Assert(!written.Contains("private.example") && !written.Contains("other.example") && !written.Contains("raw-error"),
+        "运行日志不得包含自定义域名或原始异常", failures);
+    const string legacyLogLine = "2026-12-13T07:24:05Z action=retest-claude-domains status=warn duration_ms=5501 claude-domains=warn";
+    File.AppendAllLines(logPath, [legacyLogLine, legacyLogLine + " https-web=raw-error", legacyLogLine + " https-private=403",
+        legacyLogLine + " https-api=600", legacyLogLine + " https-blocked-by=private"]);
+    var httpsLog = logger.ReadSanitizedTail();
+    Assert(httpsLog.Count == 5 && httpsLog[1].Contains("https-state=cached https-web=403 https-custom-1=timeout https-custom-2=invalid") &&
+        httpsLog[2].Contains("https-state=blocked https-blocked-by=default-route https-blocked-by=wfp-policy") &&
+        !httpsLog[2].Contains("https-web") && httpsLog[3].EndsWith("https-state=stale") && !httpsLog[3].Contains("https-web") &&
+        httpsLog[4] == legacyLogLine, "日志应兼容旧记录，过滤非法字段，区分缓存、未发起和过期状态", failures);
 
     var zipPath = Path.Combine(diagRoot, "diag.zip");
     DiagnosticsExporter.ExportZip(
@@ -809,6 +841,8 @@ try
         var content = sr.ReadToEnd();
         Assert(!content.Contains("203.0.113.77", StringComparison.Ordinal), $"诊断包 {entry.FullName} 不得泄漏明文期望 IP", failures);
         Assert(!content.Contains("SUPER-SECRET-TOKEN-999", StringComparison.Ordinal), $"诊断包 {entry.FullName} 不得泄漏 API Key", failures);
+        Assert(!content.Contains("private.example") && !content.Contains("raw-error") && !content.Contains("https-private"),
+            $"诊断包 {entry.FullName} 不得泄漏自定义主机或异常原文", failures);
     }
 }
 finally
@@ -1663,6 +1697,11 @@ try
     var detailLines = detailOut.ToString().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
     Assert(detailCode == 0 && detailLines.Length == 24,
         $"CLI checkdetail 应返回 0 且输出 24 行（实际 code={detailCode}, lines={detailLines.Length}）", failures);
+    var httpsOut = new StringWriter();
+    var httpsCode = await GuardianCliRunner.RunAsync(["check-item", GuardianCheckIds.ClaudeDomains], MakeCliCtx(httpsOut, new StringWriter()));
+    Assert(detailLines.Any(line => line.StartsWith("claude-domains=ok") && line.Contains("api.anthropic.com=401")) &&
+        httpsCode == 0 && httpsOut.ToString().Contains("api.anthropic.com 401（API 需要认证，符合预期）") &&
+        httpsOut.ToString().Contains("claude.ai 200"), "CLI 详情应保留状态码，单项复检须解释 API 的预期 401", failures);
 
     // 19d. snapshot-export & snapshot-import via stdin password
     Directory.CreateDirectory(cliDataPath);

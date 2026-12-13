@@ -222,6 +222,7 @@ public partial class MainWindow : Window
         {
             CheckButton,
             RecoverButton,
+            BtnEnableWfpHome,
             BtnEnableWfpQuick,
             BtnDisableWfpQuick,
             BtnReconnectHelperQuick,
@@ -446,12 +447,16 @@ public partial class MainWindow : Window
     {
         if (ChecksList.SelectedItem is MonitorRow row)
         {
+            var changed = _selectedCheckId != row.Check.Id;
             _selectedCheckId = row.Check.Id;
             SelectedEvidenceHeaderText.Text = row.Check.Title;
-            SelectedEvidenceText.Text = $"{row.Reading} · {row.Source}\n{UiPresentationState.FormatCheckEvidence(row.Check)}";
+            var details = UiPresentationState.FormatCheckEvidence(row.Check);
+            SelectedEvidenceText.Text = row.Check.Id == GuardianCheckIds.ClaudeDomains
+                ? $"{details}\n{row.Source}" : $"{row.Reading} · {row.Source}\n{details}";
             if (row.Check.Id == GuardianCheckIds.ClaudeRouting && _lastReport?.Network.ClaudeEgress is { } evidence &&
                 !row.Check.Evidence.ContainsKey("stale"))
                 SelectedEvidenceText.AppendText("\n" + RoutingPresentation.Details(evidence, _config.ExpectedExitIp));
+            if (changed) SelectedEvidenceText.ScrollToHome();
             BtnCopyEvidence.IsEnabled = true;
         }
         else
@@ -501,7 +506,19 @@ public partial class MainWindow : Window
     private void RevealSelectedCheck()
     {
         EvidenceScroll.ScrollToTop();
+        SelectedEvidenceText.ScrollToHome();
         if (ChecksList.SelectedItem is MonitorRow selected) ChecksList.ScrollIntoView(selected);
+    }
+
+    private void RenderRetest(GuardianReport report, string checkId)
+    {
+        _selectedCheckId = checkId;
+        Render(report);
+        if (MainTabControl.SelectedItem != ChecksTab) return;
+        if (ChecksList.SelectedItem is MonitorRow row && row.Check.Id == checkId)
+            RevealSelectedCheck();
+        else
+            OpenChecks(CheckFilter.All, checkId);
     }
 
     private void RefreshCheckRows()
@@ -588,8 +605,7 @@ public partial class MainWindow : Window
             if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return;
             report = report with { Network = report.Network with { LastCycleDurationMs = sw.ElapsedMilliseconds, LastCycleTimedOut = false } };
             _lastReport = report;
-            _selectedCheckId = checkId;
-            Render(report);
+            RenderRetest(report, checkId);
             await ApplyProtectionDecisionAsync(report, allowClearBlock: false);
             sw.Stop();
             var single = report.Checks.FirstOrDefault(c => string.Equals(c.Id, checkId, StringComparison.OrdinalIgnoreCase));
@@ -605,14 +621,16 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            TripReasonText.Text = $"单项复检失败：{ex.Message}";
+            var timedOut = ex is OperationCanceledException or TimeoutException;
+            _logger.LogAction("retest-" + checkId, timedOut ? "timeout" : "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
             _fullCheckPending = true;
             if (_lastReport is not null)
             {
-                _lastReport = EvidenceFreshness.AfterSingleCheckFailure(_lastReport, checkId, sw.ElapsedMilliseconds, ex is OperationCanceledException);
-                Render(_lastReport);
+                _lastReport = EvidenceFreshness.AfterSingleCheckFailure(_lastReport, checkId, sw.ElapsedMilliseconds, timedOut);
+                RenderRetest(_lastReport, checkId);
                 await ApplyProtectionDecisionAsync(_lastReport, allowClearBlock: false);
             }
+            LastCheckText.Text = timedOut ? "单项复检超时，请重试" : $"单项复检失败：{ex.Message}";
         }
         finally
         {
@@ -1207,9 +1225,12 @@ public partial class MainWindow : Window
         WfpDetailText.Text = string.IsNullOrWhiteSpace(detail)
             ? $"WFP 状态：{state} · {ruleSummary}"
             : $"{detail} · {ruleSummary}";
-        switch (state?.Trim().ToLowerInvariant())
+        var normalizedState = state?.Trim().ToLowerInvariant();
+        BtnEnableWfpHome.Content = normalizedState is "active" or "stale" ? "刷新 WFP" : "启用 WFP";
+        switch (normalizedState)
         {
             case "active":
+                if (!OperationInProgress) HomeWfpErrorText.Text = "";
                 WfpBadgeText.Text = _config.WfpAllowLoopback ? "WFP：TUN+回环" : "WFP：TUN-only";
                 WfpBadgeText.Foreground = (WpfBrush)FindResource("StatusOkBrush");
                 WfpBadgeBorder.Background = (WpfBrush)FindResource("StatusOkBackgroundBrush");

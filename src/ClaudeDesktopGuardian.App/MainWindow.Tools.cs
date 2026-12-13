@@ -64,13 +64,20 @@ public partial class MainWindow
             return;
         }
 
+        HomeWfpErrorText.Text = "";
+        void ReportWfpError(string message)
+        {
+            HomeWfpErrorText.Text = message;
+            AppendToolOutput($"[失败] {message}");
+        }
+
         try
         {
             var currentReport = await RunCheckAsync(false) ?? _lastReport;
             var adapterGuid = currentReport?.Network.AdapterGuid ?? string.Empty;
             if (string.IsNullOrWhiteSpace(adapterGuid))
             {
-                AppendToolOutput("[失败] 当前未检测到在线 VPN/TUN 网卡，无法启用 WFP 出站锁。");
+                ReportWfpError("未检测到在线 VPN/TUN 网卡，无法启用 WFP。");
                 return;
             }
 
@@ -81,15 +88,16 @@ public partial class MainWindow
                 adapterGuid: adapterGuid,
                 allowLoopback: _config.WfpAllowLoopback);
             sw.Stop();
-            AppendToolOutput(result.Success
-                ? $"[通过] {result.Detail}"
-                : $"[失败] 启用 WFP 出站锁失败：{result.Detail}");
+            if (result.Success)
+                AppendToolOutput($"[通过] {result.Detail}");
+            else
+                ReportWfpError($"启用或刷新 WFP 失败：{result.Detail}");
             _logger.LogAction("wfp-enable", result.Success ? "ok" : "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
             await RunCheckAsync(true);
         }
         catch (Exception ex)
         {
-            AppendToolOutput($"[失败] 启用 WFP 异常：{ex.Message}");
+            ReportWfpError($"启用或刷新 WFP 异常：{ex.Message}");
         }
         finally
         {

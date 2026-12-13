@@ -546,8 +546,14 @@ public sealed class IpHistoryStore
 public sealed class GuardianLogger
 {
     private const long MaxLogBytes = 524288; // 512 KiB
+    private const string HttpsCode = @"(?:[1-5][0-9]{2}|missing|timeout|cooldown|route|dns|tls|proxy|connect|transport|invalid)";
+    private const string HttpsBlocker = @"(?:proxy-client|vpn-adapter|default-route|wfp-policy|firewall-readiness|tcp-only-policy|ipv6|claude-routing|egress-ip)";
+    private static readonly Regex SafeHttpsCode = new(@"\A" + HttpsCode + @"\z");
+    private static readonly Regex SafeHttpsBlocker = new(@"\A" + HttpsBlocker + @"\z");
     private static readonly Regex SafeLinePattern = new(
-        @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z action=[a-z0-9-]+ status=[a-z0-9-]+ duration_ms=\d+(?: [a-z0-9-]+=(?:ok|warn|fail|unknown|skip))*$",
+        @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z action=[a-z0-9-]+ status=[a-z0-9-]+ duration_ms=\d+" +
+        @"(?: (?!https-)[a-z0-9-]+=(?:ok|warn|fail|unknown|skip)| https-state=(?:blocked|cached|stale|not-collected|truncated)" +
+        @"| https-blocked-by=" + HttpsBlocker + @"| https-(?:api|platform|web|claude|anthropic|custom-[1-9][0-9]?)=" + HttpsCode + @")*\z",
         RegexOptions.Compiled);
 
     private readonly string _logPath;
@@ -593,6 +599,8 @@ public sealed class GuardianLogger
                 if (!string.IsNullOrEmpty(safeId))
                 {
                     builder.Append(' ').Append(safeId).Append('=').Append(check.Status.ToString().ToLowerInvariant());
+                    if (check.Id == GuardianCheckIds.ClaudeDomains && check.Status != CheckStatus.Skip)
+                        AppendHttpsSummary(builder, check);
                 }
             }
         }
@@ -624,6 +632,47 @@ public sealed class GuardianLogger
             catch
             {
             }
+        }
+    }
+
+    private static void AppendHttpsSummary(StringBuilder builder, CheckResult check)
+    {
+        if (check.Evidence.GetValueOrDefault("stale") == "true")
+        {
+            builder.Append(" https-state=stale");
+            return;
+        }
+        if (check.Evidence.TryGetValue("blocked_by", out var blockers))
+        {
+            builder.Append(" https-state=blocked");
+            foreach (var blocker in blockers.Split(','))
+                if (SafeHttpsBlocker.IsMatch(blocker)) builder.Append(" https-blocked-by=").Append(blocker);
+            return;
+        }
+        if (check.HttpsResults is not { Count: > 0 } results)
+        {
+            builder.Append(" https-state=not-collected");
+            return;
+        }
+        if (check.IsCached) builder.Append(" https-state=cached");
+        var custom = 0;
+        foreach (var result in results)
+        {
+            var label = result.Domain switch
+            {
+                "api.anthropic.com" => "api",
+                "platform.claude.com" => "platform",
+                "claude.ai" => "web",
+                "claude.com" => "claude",
+                "anthropic.com" => "anthropic",
+                _ => $"custom-{++custom}"
+            };
+            if (custom > 99)
+            {
+                builder.Append(" https-state=truncated");
+                break;
+            }
+            builder.Append(" https-").Append(label).Append('=').Append(SafeHttpsCode.IsMatch(result.Code) ? result.Code : "invalid");
         }
     }
 

@@ -422,7 +422,7 @@ public sealed class GuardianCheckEngine
             checks.Add(EvaluateAsn(config, network));
 
             // 19. Claude HTTPS Ecosystem Reachability (optional, blocking when enabled)
-            checks.Add(EvaluateClaudeDomains(config, network));
+            checks.Add(EvaluateClaudeDomains(config, network, checks));
 
             // 20-23. Pluggable 4-Part IP Reputation (optional)
             checks.AddRange(EvaluateIpReputation(config, network));
@@ -1069,34 +1069,46 @@ public sealed class GuardianCheckEngine
             network.AsnDetail);
     }
 
-    private static CheckResult EvaluateClaudeDomains(GuardianConfig config, NetworkSnapshot network)
+    private static CheckResult EvaluateClaudeDomains(GuardianConfig config, NetworkSnapshot network, IReadOnlyList<CheckResult> checks)
     {
-        if (config.IsCheckDisabled(GuardianCheckIds.ClaudeDomains))
+        const string id = GuardianCheckIds.ClaudeDomains;
+        const string title = "Claude HTTPS";
+        if (config.IsCheckDisabled(id)) return Skipped(id, title);
+
+        if (network.ProxyPathSkipped || network.LocalPolicyPending)
         {
-            return Skipped(GuardianCheckIds.ClaudeDomains, "Claude HTTPS");
+            var blockers = checks.Where(check => !check.Passed && check.Id switch
+            {
+                GuardianCheckIds.ProxyClient or GuardianCheckIds.VpnAdapter => true,
+                GuardianCheckIds.DefaultRoute or GuardianCheckIds.WfpPolicy or GuardianCheckIds.FirewallReadiness
+                    or GuardianCheckIds.TcpOnlyPolicy => network.ProxyClientAlive && !string.IsNullOrWhiteSpace(network.AdapterName),
+                GuardianCheckIds.Ipv6 => !network.ProxyPathSkipped || network.PublicIpv6Routes is { Count: > 0 },
+                GuardianCheckIds.ClaudeRouting => network.ClaudeEgress is not null,
+                GuardianCheckIds.EgressIp => !network.ProxyPathSkipped,
+                _ => false
+            }).ToArray();
+            var reason = blockers.Length == 0 ? "网络保护未就绪" : string.Join("、", blockers.Select(check => check.Title)) + "未通过";
+            return OptionalResult(config, id, title, network.ProxyPathSkipped ? CheckStatus.Fail : CheckStatus.Unknown,
+                blockingWhenFail: true, $"未发起 HTTPS 请求 · {reason}，请先修复后复检") with
+            {
+                Evidence = new Dictionary<string, string> { ["blocked_by"] = string.Join(",", blockers.Select(check => check.Id)) }
+            };
         }
 
-        if (network.ProxyPathSkipped)
-        {
-            return OptionalResult(config, GuardianCheckIds.ClaudeDomains, "Claude HTTPS", CheckStatus.Fail, blockingWhenFail: true, "代理路径失效，已跳过探测");
-        }
+        if (network.Observations?.ContainsKey(id) != true)
+            return OptionalResult(config, id, title, CheckStatus.Unknown, true, "未采集 HTTPS 结果，请复检");
 
-        var valid = Collected(network, GuardianCheckIds.ClaudeDomains) && config.EffectiveClaudeDomains.All(domain =>
-            network.ClaudeHttps.ContainsKey(domain)) && network.ClaudeHttps.Values.All(value =>
-                int.TryParse(value, out var status) && status is >= 100 and <= 599);
-        var accessWarning = valid && network.ClaudeHttps.Any(pair =>
-            int.Parse(pair.Value) is < 200 or >= 400 &&
-            !(pair.Key.Equals("api.anthropic.com", StringComparison.OrdinalIgnoreCase) && pair.Value == "401"));
-        return OptionalResult(
-            config,
-            GuardianCheckIds.ClaudeDomains,
-            "Claude HTTPS",
-            !valid ? CheckStatus.Unknown : accessWarning ? CheckStatus.Warn : CheckStatus.Ok,
-            blockingWhenFail: true,
-            valid
-                ? string.Join("，", network.ClaudeHttps.Select(pair => $"{pair.Key}={pair.Value}")) +
-                  (accessWarning ? "；已收到响应，但存在访问/服务限制" : "；传输可达（API 401 表示需要认证）") + "；账号登录与发消息未测试"
-                : "Claude 域名 HTTPS 未取得完整有效状态码；账号与消息能力未验证");
+        var results = config.EffectiveClaudeDomains.Select(domain =>
+            ClaudeHttpsResult.Classify(domain, network.ClaudeHttps.GetValueOrDefault(domain))).ToArray();
+        var issues = results.Where(result => result.Status != CheckStatus.Ok)
+            .OrderByDescending(result => result.Status == CheckStatus.Unknown).ToArray();
+        var status = !Collected(network, id) ? CheckStatus.Unknown : issues.FirstOrDefault()?.Status ?? CheckStatus.Ok;
+        var summary = $"通过 {results.Length - issues.Length}/{results.Length}";
+        if (issues.Length > 0)
+            summary = $"{issues[0].Display} · {summary}";
+        if (status == CheckStatus.Unknown && !issues.Any(issue => issue.Status == CheckStatus.Unknown))
+            summary = "HTTPS 采集未完成，请复检";
+        return OptionalResult(config, id, title, status, blockingWhenFail: true, summary) with { HttpsResults = results };
     }
 
     private static IReadOnlyList<CheckResult> EvaluateIpReputation(GuardianConfig config, NetworkSnapshot network)
@@ -1397,7 +1409,7 @@ public sealed class GuardianCheckEngine
         var enriched = new List<CheckResult>(checks.Count);
         foreach (var check in checks)
         {
-            var ev = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var ev = new Dictionary<string, string>(check.Evidence, StringComparer.OrdinalIgnoreCase);
             if (check.Status == CheckStatus.Skip)
             {
                 ev["skipped"] = "true";
@@ -1514,8 +1526,11 @@ public sealed class GuardianCheckEngine
                         ev["enforced"] = network.ClaudeEgress?.Enforced == true ? "true" : "false";
                         break;
                     case GuardianCheckIds.ClaudeDomains:
-                        ev["domains"] = string.Join(",", network.ClaudeHttps.Keys);
-                        ev["statuses"] = string.Join(",", network.ClaudeHttps.Select(kv => $"{kv.Key}={kv.Value}"));
+                        if (check.HttpsResults is { } results)
+                        {
+                            ev["domains"] = string.Join(",", results.Select(result => result.Domain));
+                            ev["statuses"] = string.Join(",", results.Select(result => $"{result.Domain}={result.Code}"));
+                        }
                         break;
                     case GuardianCheckIds.IpRepScore:
                         ev["configured"] = config.IpReputation is not null && !string.IsNullOrWhiteSpace(config.IpReputation.Url) ? "true" : "false";
@@ -1536,7 +1551,8 @@ public sealed class GuardianCheckEngine
                 }
             }
 
-            var observation = network.Observations?.GetValueOrDefault(check.Id);
+            var observation = check.Id == GuardianCheckIds.ClaudeDomains && check.HttpsResults is null
+                ? null : network.Observations?.GetValueOrDefault(check.Id);
             var observedAt = check.Status == CheckStatus.Skip ? null : observation?.ObservedAt;
             ev["collection_state"] = check.Status == CheckStatus.Skip ? "disabled" : observation is null ? "not-collected"
                 : observation.Succeeded ? "collected" : "failed";

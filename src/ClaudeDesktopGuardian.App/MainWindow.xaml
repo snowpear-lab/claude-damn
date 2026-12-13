@@ -156,8 +156,13 @@
                                               StrokeLineJoin="Round" VerticalAlignment="Center" Margin="7,0,2,0"/>
                                     </StackPanel>
                                 </Button>
+                                <Button x:Name="BtnEnableWfpHome" DockPanel.Dock="Right" Content="启用 WFP" Margin="0,0,8,0"
+                                        ui:ButtonVisuals.Icon="{StaticResource ShieldIcon}" Style="{StaticResource MiniRowButtonStyle}"
+                                        Click="EnableWfpButton_Click" ToolTip="按当前设置启用或刷新 Claude 的 WFP 出站锁，完成后自动复检"/>
                                 <TextBlock Text="全部检测" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="2,0,0,0"/>
                                 <TextBlock x:Name="DashboardTotal" Text="{Binding Total}" Foreground="{StaticResource MutedBrush}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="HomeWfpErrorText" Style="{StaticResource MetricStatusTextStyle}" Foreground="{StaticResource StatusErrorBrush}" MaxHeight="22"
+                                           AutomationProperties.LiveSetting="Polite" TextAlignment="Right" VerticalAlignment="Center" Margin="10,0"/>
                             </DockPanel>
                             <ItemsControl Grid.Row="1" x:Name="DashboardGroups" ItemsSource="{Binding Groups}" Margin="-6,0" AutomationProperties.Name="全部检测状态">
                                 <ItemsControl.ItemsPanel>
@@ -317,7 +322,17 @@
                                             </Border>
                                             <DockPanel Grid.Row="1" Grid.ColumnSpan="3" Margin="0,4,0,0" ToolTip="{Binding Check.Detail}">
                                                 <TextBlock Text="{Binding Source}" DockPanel.Dock="Right" Style="{StaticResource MetricStatusTextStyle}" Margin="8,0,0,0"/>
-                                                <TextBlock Text="{Binding Reading}" Style="{StaticResource MetricStatusTextStyle}" Typography.NumeralAlignment="Tabular"/>
+                                                <TextBlock Text="{Binding Reading}" Typography.NumeralAlignment="Tabular">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource MetricStatusTextStyle}">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Check.Id}" Value="{x:Static core:GuardianCheckIds.ClaudeDomains}">
+                                                                    <Setter Property="TextWrapping" Value="Wrap"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
                                             </DockPanel>
                                             <Button Grid.Column="2" Content="复检" Tag="{Binding Check.Id}" VerticalAlignment="Center"
                                                     AutomationProperties.Name="{Binding Check.Title, StringFormat='复检{0}'}"
@@ -338,7 +353,7 @@
                                     <TextBlock x:Name="SelectedEvidenceHeaderText" Text="检查详情" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <TextBox x:Name="SelectedEvidenceText" IsReadOnly="True" TextWrapping="Wrap" Style="{StaticResource GuardianTextBoxStyle}"
-                                         AutomationProperties.Name="检查详情" MinHeight="82" MaxHeight="150" VerticalScrollBarVisibility="Auto"
+                                         AutomationProperties.Name="检查详情" MinHeight="82" MaxHeight="220" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
                                          Text="选择左侧检查项，查看完整读数和采集详情。"/>
                                 <TextBlock Text="阻断原因" Style="{StaticResource MetricLabelTextStyle}" Margin="0,12,0,4"/>
                                 <TextBlock x:Name="TripReasonText" Text="暂无" TextWrapping="Wrap" Foreground="{StaticResource StatusWarnBrush}"/>

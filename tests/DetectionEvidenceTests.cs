@@ -1,3 +1,4 @@
+using ClaudeDesktopGuardian.App;
 using ClaudeDesktopGuardian.Core;
 using ClaudeDesktopGuardian.Helper;
 using System.Net;
@@ -101,7 +102,10 @@ internal static class DetectionEvidenceTests
         Check(web401.Status == CheckStatus.Warn && !web401.Blocking, "仅预期 API 401 可作为正常的需认证响应，且 401 警告默认不阻断");
         var partialHttps = await Evaluate(GuardianCheckIds.ClaudeDomains,
             healthy with { ClaudeHttps = new Dictionary<string, string> { ["api.anthropic.com"] = "200" } });
-        Check(partialHttps.Status == CheckStatus.Unknown, "缺少必要域名响应不得误绿");
+        Check(partialHttps.Status == CheckStatus.Unknown && partialHttps.Blocking &&
+            partialHttps.Evidence["statuses"].Contains("claude.ai=missing") && partialHttps.Detail.Contains("通过 1/5"),
+            "缺少必要域名响应时须标出缺项并保留已成功的结果");
+        await VerifyHttpsDetails(healthy, warnOnlyReport, failures);
         var disabled = await Evaluate(GuardianCheckIds.TcpOnlyPolicy, healthy);
         Check(disabled.Status == CheckStatus.Skip && !disabled.Blocking, "TCP-only 默认关闭显示 Skip");
         foreach (var (state, expected) in new[] { ("active", CheckStatus.Ok), ("off", CheckStatus.Fail),
@@ -575,6 +579,91 @@ internal static class DetectionEvidenceTests
         finally
         {
             if (File.Exists(guiCfgPath)) File.Delete(guiCfgPath);
+        }
+    }
+
+    private static async Task VerifyHttpsDetails(NetworkSnapshot healthy, GuardianReport warning, List<string> failures)
+    {
+        const string id = GuardianCheckIds.ClaudeDomains;
+        var config = new GuardianConfig();
+        void Check(bool condition, string message) { if (!condition) failures.Add(message); }
+        MonitorRow Row(GuardianReport report) => new MonitorSnapshot(report, config).Rows.Single(row => row.Check.Id == id);
+        var probe = new SnapshotProbe(healthy);
+        var engine = new GuardianCheckEngine(probe, new FakeInspector());
+        var normal = Row(await engine.RunAsync(config, true, default));
+        Check(normal.Check.Status == CheckStatus.Ok && normal.Value == "5/5" &&
+            normal.Check.HttpsResults!.Any(result => result.Code == "401" && result.Status == CheckStatus.Ok),
+            "预期的 API 401 应计入正常域名数");
+        var warn = Row(warning);
+        var warningText = UiPresentationState.FormatCheckEvidence(warn.Check);
+        Check(warn.Value == "403" && warn.Reading.Contains("claude.ai 403") && warn.Reading.Contains("通过 4/5") &&
+            warningText.StartsWith("claude.ai 403（拒绝访问）") && warningText.Contains("本项不阻断启动") &&
+            warningText.Contains("api.anthropic.com 401（API 需要认证，符合预期）"),
+            "警告必须先显示异常主机、状态码与原因，不能把 403 计入通过数");
+        var cached = new Dictionary<string, CollectionObservation>(healthy.Observations!)
+        {
+            [id] = new(false, warning.ObservedAt, IsCached: true)
+        };
+        probe.Snapshot = warning.Network with
+        {
+            ClaudeHttps = new Dictionary<string, string>(warning.Network.ClaudeHttps)
+            {
+                ["platform.claude.com"] = "timeout",
+                ["anthropic.com"] = "cooldown"
+            },
+            Observations = cached
+        };
+        var mixed = Row(await engine.RunSingleCheckAsync(warning, id, config, default));
+        var mixedText = UiPresentationState.FormatCheckEvidence(mixed.Check);
+        Check(mixed.Check.Status == CheckStatus.Unknown && mixed.Check.Blocking && mixed.Value == "超时" &&
+            mixed.Source.Contains("缓存") && mixedText.Contains("platform.claude.com 请求超时") &&
+            mixedText.Contains("claude.ai 403") && mixedText.Contains("冷却中") && mixedText.Contains("通过 2/5"),
+            "传输失败与异常响应并存时须展示每个主机并标明缓存");
+        var stale = Row(EvidenceFreshness.AfterSingleCheckFailure(warning, id, 25000, true));
+        Check(stale.Value == "已过期" && stale.Reading.Contains("超时") &&
+            UiPresentationState.FormatCheckEvidence(stale.Check).Contains("以下为上次结果，已过期"),
+            "复检超时不能将上轮状态码作为当前结果");
+
+        probe.Snapshot = healthy with
+        {
+            ProxyPathSkipped = true, LocalPolicyPending = true, WfpPolicyState = "off", Observations = cached,
+            DestinationRoutes = [new DestinationRoute("203.0.113.11", 4, 27, true)]
+        };
+        var strict = config with { WfpStrictEnabled = true };
+        var skipped = Row(await engine.RunAsync(strict, true, default));
+        Check(skipped.Check.Status == CheckStatus.Fail && skipped.Value == "未发起" &&
+            skipped.Reading.Contains("目标最佳路由") && skipped.Reading.Contains("WFP") &&
+            !skipped.Reading.Contains("出口 IP") && !skipped.Check.IsCached && skipped.Check.ObservedAt is null &&
+            skipped.Check.HttpsResults is null && !skipped.Check.Evidence.ContainsKey("statuses"),
+            "本地保护失败须明确写出前置检查，不能归因于未执行的出口探测或复用旧状态码");
+        var downgraded = Row(await engine.RunAsync(strict with { AllowOptionalFailures = true }, true, default));
+        Check(downgraded.Check.Status == CheckStatus.Warn && !downgraded.Check.Blocking && downgraded.Value == "未发起",
+            "可选降级不能覆盖未发起原因");
+        probe.Snapshot = healthy with { LocalPolicyPending = true, ExitIp = "" };
+        var external = Row(await engine.RunAsync(config, true, default));
+        Check(external.Check.Status == CheckStatus.Unknown && external.Value == "未发起" && external.Reading.Contains("出口 IP"),
+            "外部出口前置验证缺失时应保持未验证并给出原因");
+        probe.Snapshot = healthy with { Observations = null };
+        var missing = Row(await engine.RunAsync(config, true, default));
+        Check(missing.Value == "未采集" && missing.Check.Status == CheckStatus.Unknown, "无观测记录不得展示旧的通过数");
+        var disabled = Row(await engine.RunAsync(config with { DisabledOptionalChecks = [id] }, true, default));
+        Check(disabled.Check.Status == CheckStatus.Skip && disabled.Check.HttpsResults is null && disabled.Reading == "已关闭",
+            "禁用 HTTPS 时不应显示响应或前置失败");
+
+        foreach (var (exception, code) in new (Exception, string)[]
+        {
+            (new TaskCanceledException(), "timeout"),
+            (new HttpRequestException("wrapper", new ProbeRouteException("sensitive")), "route"),
+            (new SocketException((int)SocketError.HostNotFound), "dns"),
+            (new HttpRequestException(HttpRequestError.SecureConnectionError), "tls"),
+            (new HttpRequestException(HttpRequestError.ProxyTunnelError), "proxy"),
+            (new SocketException((int)SocketError.ConnectionRefused), "connect"),
+            (new IOException("sensitive"), "transport")
+        })
+        {
+            var result = ClaudeHttpsResult.Classify("claude.ai", ClaudeHttpsResult.FailureCode(exception));
+            Check(result.Code == code && result.Status == CheckStatus.Unknown && !result.Display.Contains("sensitive"),
+                $"HTTPS {code} 应使用固定错误分类");
         }
     }
 

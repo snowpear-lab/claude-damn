@@ -130,6 +130,23 @@ internal static class UiPresentationState
             return "点击左侧检查矩阵任意一行，查看完整详情与结构化 Evidence。";
         }
 
+        if (check.Id == GuardianCheckIds.ClaudeDomains)
+        {
+            var details = new List<string>
+            {
+                check.Detail,
+                $"{check.StatusLabel} · {(check.Blocking && !check.Passed ? "本项阻断启动" : "本项不阻断启动")}"
+            };
+            if (check.HttpsResults is { } results)
+            {
+                if (check.Evidence.GetValueOrDefault("stale") == "true") details.Add("以下为上次结果，已过期");
+                else if (check.IsCached) details.Add("以下为缓存结果");
+                details.AddRange(results.OrderByDescending(result => result.Status).Select(result => result.Display));
+            }
+            details.Add("仅检查 HTTPS 可达性。只有 api.anthropic.com 的 401 符合预期。未测试登录、发消息或指定出口 IP。");
+            return string.Join(Environment.NewLine, details);
+        }
+
         var lines = new List<string>
         {
             $"检查项：{check.Title} ({check.Id})",

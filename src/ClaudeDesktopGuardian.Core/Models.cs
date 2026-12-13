@@ -159,6 +159,9 @@ public sealed record CheckResult(
     DateTimeOffset? ObservedAt = null,
     bool IsCached = false)
 {
+    [JsonIgnore]
+    public IReadOnlyList<ClaudeHttpsResult>? HttpsResults { get; init; }
+
     public bool Passed =>
         Status == CheckStatus.Ok ||
         Status == CheckStatus.Skip ||

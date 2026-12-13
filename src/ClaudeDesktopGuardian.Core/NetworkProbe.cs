@@ -394,6 +394,9 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             }
             case GuardianCheckIds.ClaudeDomains:
             {
+                var current = CompleteEvidence(snapshot);
+                if (!GuardianCheckEngine.LocalPolicyReady(config, current) || !GuardianCheckEngine.ExternalPolicyReady(config, current))
+                    return await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
                 var https = await ProbeClaudeHttpsAsync(config.EffectiveClaudeDomains, cancellationToken, force: true);
                 _lastClaudeHttps = https;
                 MarkObserved(GuardianCheckIds.ClaudeDomains, HasHttpResponses(config, https));
@@ -1629,7 +1632,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         {
             if (!force && _httpsCooldown.IsCooling(domain, _clock.UtcNow))
             {
-                results[domain] = "冷却中，可单项复检";
+                results[domain] = "cooldown";
                 return;
             }
             var status = string.Empty;
@@ -1649,13 +1652,9 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                     status = ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture);
                     break;
                 }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    status = "timeout";
-                }
                 catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {
-                    status = exception.GetType().Name;
+                    status = ClaudeHttpsResult.FailureCode(exception);
                 }
 
                 if (attempt == 0)
@@ -1665,7 +1664,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             }
 
             token.ThrowIfCancellationRequested();
-            _httpsCooldown.Record(domain, int.TryParse(status, out _), _clock.UtcNow);
+            _httpsCooldown.Record(domain, ClaudeHttpsResult.HasResponse(status), _clock.UtcNow);
             results[domain] = status;
         });
         return results;
@@ -1863,7 +1862,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 .Distinct()
                 .ToArray();
             if (addresses.Length == 0)
-                throw new HttpRequestException($"没有找到 {addressFamily} 出口地址");
+                throw new HttpRequestException(HttpRequestError.NameResolutionError, $"没有找到 {addressFamily} 出口地址");
 
             Exception? lastException = null;
             foreach (var address in addresses)

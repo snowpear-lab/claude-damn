@@ -125,7 +125,9 @@ public static class GuardianCliRunner
                     {
                         foreach (var c in report.Checks)
                         {
-                            ctx.Out.WriteLine($"{c.Id}={c.Status.ToString().ToLowerInvariant()}:{c.Detail}");
+                            var statuses = c.Id == GuardianCheckIds.ClaudeDomains && c.Evidence.TryGetValue("statuses", out var codes)
+                                ? $" · {codes}" : "";
+                            ctx.Out.WriteLine($"{c.Id}={c.Status.ToString().ToLowerInvariant()}:{c.Detail}{statuses}");
                         }
                     }
                     else
@@ -164,6 +166,9 @@ public static class GuardianCliRunner
 
                     checks = new[] { found };
                     ctx.Out.WriteLine($"{found.Id}={found.Status.ToString().ToLowerInvariant()}:{found.Detail}");
+                    if (found.HttpsResults is { } results)
+                        foreach (var result in results.OrderByDescending(result => result.Status))
+                            ctx.Out.WriteLine(result.Display);
                     if (found.Id == GuardianCheckIds.ClaudeRouting && report.Network.ClaudeEgress is { } evidence)
                         ctx.Out.WriteLine(RoutingPresentation.Details(evidence, config.ExpectedExitIp));
                     exitCode = found.Blocking && found.Status is CheckStatus.Fail or CheckStatus.Unknown ? 1 : 0;

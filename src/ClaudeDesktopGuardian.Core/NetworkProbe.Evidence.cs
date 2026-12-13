@@ -65,7 +65,7 @@ public sealed partial class WindowsEnvironmentProbe
             var result = Native.InspectRoute(address,
                 address.AddressFamily == AddressFamily.InterNetwork ? Ipv4Index : Ipv6Index);
             lock (Results) Results.Add(result);
-            if (!result.Matches) throw new HttpRequestException("具体目标最佳路由不经已识别 TUN，已在发送前拒绝连接");
+            if (!result.Matches) throw new ProbeRouteException("具体目标最佳路由不经已识别 TUN，已在发送前拒绝连接");
         }
     }
 
@@ -197,13 +197,12 @@ public sealed partial class WindowsEnvironmentProbe
     }
 
     private static bool HasHttpResponses(GuardianConfig config, IReadOnlyDictionary<string, string> responses) =>
-        config.EffectiveClaudeDomains.All(domain => responses.TryGetValue(domain, out var value) &&
-            int.TryParse(value, out var status) && status is >= 100 and <= 599);
+        config.EffectiveClaudeDomains.All(domain => ClaudeHttpsResult.HasResponse(responses.GetValueOrDefault(domain)));
 
     private static void ValidateProbeRoute(IPAddress address, bool systemProxy)
     {
         var context = ActiveProbeRoute.Value;
-        if (context is null) throw new HttpRequestException("尚未验证 TUN 路径");
+        if (context is null) throw new ProbeRouteException("尚未验证 TUN 路径");
         context.Validate(address, systemProxy);
     }
 }
