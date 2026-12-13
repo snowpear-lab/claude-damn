@@ -5,7 +5,6 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
-using System.Windows.Markup;
 using System.Windows.Media;
 using System.Xml.Linq;
 using ClaudeDesktopGuardian.App;
@@ -13,6 +12,17 @@ using ClaudeDesktopGuardian.Core;
 using ClaudeDesktopGuardian.Helper;
 
 var failures = new List<string>();
+if (args.SequenceEqual(new[] { "--routing-perf" }))
+{
+    ClaudeRoutingTests.MeasureSimulation();
+    return 0;
+}
+await ClaudeRoutingTests.RunAsync();
+if (args.SequenceEqual(new[] { "--routing" }))
+{
+    Console.WriteLine("Claude 分流专项测试通过");
+    return 0;
+}
 
 var releaseMetadata = """
 [
@@ -496,6 +506,7 @@ try
 finally
 {
     if (File.Exists(cfgPath)) File.Delete(cfgPath);
+    if (File.Exists(cfgPath + ".previous")) File.Delete(cfgPath + ".previous");
 }
 
 // =========================================================================
@@ -789,8 +800,9 @@ try
     using var zip = ZipFile.OpenRead(zipPath);
     var entryNames = zip.Entries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
     Assert(entryNames.Contains("environment.json") && entryNames.Contains("recent-status.json") &&
-           entryNames.Contains("config-redacted.json") && entryNames.Contains("guardian.log"),
-        "诊断包应包含全部 4 个标准文件", failures);
+           entryNames.Contains("config-redacted.json") && entryNames.Contains("guardian.log") &&
+           entryNames.Contains("network-events.log"),
+        "诊断包应包含全部 5 个标准文件", failures);
     foreach (var entry in zip.Entries)
     {
         using var sr = new StreamReader(entry.Open(), Encoding.UTF8);
@@ -1275,6 +1287,8 @@ var statusResp = ParseResp(await dispatcher.HandleLineAsync(
     JsonSerializer.Serialize(new { token = fakeExec.Token, command = "status", allowLoopback = true })));
 Assert(statusResp.GetProperty("ok").GetBoolean() &&
        statusResp.GetProperty("group").GetString() == "ClaudeDesktopGuardian.S-1-5-21-fake" &&
+       statusResp.GetProperty("helperDetail").GetString()!.Contains("版本") &&
+       statusResp.GetProperty("helperDetail").GetString()!.Contains("观测于") &&
        statusResp.GetProperty("firewallApiOk").GetBoolean() &&
        statusResp.GetProperty("wfpState").GetString() == "active",
     "Helper status 应返回真实组名、防火墙 API 与 WFP 状态", failures);
@@ -1401,10 +1415,12 @@ var staThread = new Thread(() =>
             dictEl = new XElement(
                 wpfNs + "ResourceDictionary",
                 new XAttribute(XNamespace.Xmlns + "x", xNs.NamespaceName),
+                new XAttribute(XNamespace.Xmlns + "ui", xdoc.Root!.GetNamespaceOfPrefix("ui")!),
                 appResourcesEl.Elements());
         }
 
-        var dict = (ResourceDictionary)XamlReader.Parse(dictEl.ToString());
+        var dict = (ResourceDictionary)MonitorLayoutTests.ParseAppXaml(dictEl);
+        MonitorLayoutTests.Run(evidenceReport, dict, Path.Combine(Path.GetDirectoryName(appXamlPath)!, "MainWindow.xaml"), failures);
         foreach (var key in UiPresentationState.RequiredStatusBrushKeys)
         {
             if (!dict.Contains(key) || dict[key] is not SolidColorBrush)
@@ -1416,7 +1432,7 @@ var staThread = new Thread(() =>
     }
     catch (Exception ex)
     {
-        wpfResourceError = $"加载 App.xaml 资源字典失败：{ex.Message}";
+        wpfResourceError = $"WPF 资源或监控布局验证失败：{ex}";
     }
 });
 staThread.SetApartmentState(ApartmentState.STA);
@@ -1880,6 +1896,8 @@ using (var pipeCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
         rules = ClashInspector.PinnedDomains
             .Select(d => new { type = "DomainSuffix", payload = d, proxy = "US-Node" })
             .Concat(ClashInspector.PinnedPorts.Select(p => new { type = "AND", payload = $"((NETWORK,UDP),(DST-PORT,{p}))", proxy = "US-Node" }))
+            .Cast<object>()
+            .Prepend(new { type = "DomainSuffix", payload = "claude.ai", proxy = "DIRECT", extra = new { disabled = true } })
             .ToArray()
     });
     var rulesBytes = Encoding.UTF8.GetBytes(rulesJson);

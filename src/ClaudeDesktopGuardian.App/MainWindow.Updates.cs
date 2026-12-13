@@ -15,7 +15,7 @@ public partial class MainWindow
             return;
         }
 
-        if (_operationInProgress)
+        if (OperationInProgress)
         {
             WpfMessageBox.Show(
                 "当前正在执行其他操作，请完成后再检查或安装更新。",
@@ -51,6 +51,7 @@ public partial class MainWindow
 
         _updateCheckInProgress = true;
         UpdateButton.IsEnabled = false;
+        ButtonVisuals.SetIsBusy(UpdateButton, true);
         UpdateStatusText.Text = "正在检查 GitHub 更新…";
         try
         {
@@ -84,13 +85,15 @@ public partial class MainWindow
         finally
         {
             _updateCheckInProgress = false;
-            UpdateButton.IsEnabled = !_operationInProgress && !_exiting && !_allowExit;
+            ButtonVisuals.SetIsBusy(UpdateButton, false);
+            UpdateButton.IsEnabled = !OperationInProgress && !_exiting && !_allowExit;
         }
     }
 
     private async Task InstallUpdateAsync(GuardianUpdate update)
     {
         _updateInstallInProgress = true;
+        ButtonVisuals.SetIsBusy(UpdateButton, true);
         SetOperationControlsEnabled(false);
         var packageDirectory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -145,7 +148,6 @@ public partial class MainWindow
         catch (Exception ex)
         {
             UpdateStatusText.Text = "更新未完成，当前版本保持不变";
-            UpdateButton.IsEnabled = !_operationInProgress && !_exiting && !_allowExit;
             WpfMessageBox.Show(
                 $"安装更新失败：{ex.Message}",
                 "更新失败",
@@ -174,6 +176,7 @@ public partial class MainWindow
             }
 
             _updateInstallInProgress = false;
+            ButtonVisuals.SetIsBusy(UpdateButton, false);
             if (!_allowExit && !_exiting)
             {
                 SetOperationControlsEnabled(true);

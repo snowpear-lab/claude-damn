@@ -96,6 +96,7 @@ public static class GuardianCheckIds
     public const string ClientLanguage = "client-language";
     public const string Asn = "asn";
     public const string ClaudeDomains = "claude-domains";
+    public const string ClaudeRouting = "claude-routing";
     public const string IpRepScore = "ip-rep-score";
     public const string IpRepProxy = "ip-rep-proxy";
     public const string IpRepHosting = "ip-rep-hosting";
@@ -325,7 +326,10 @@ public sealed record NetworkSnapshot(
     bool ContextChanged = false,
     bool? FirewallPolicyEffective = null,
     string? TcpOnlyState = null,
-    string TcpOnlyDetail = "");
+    string TcpOnlyDetail = "",
+    ClaudeEgressEvidence? ClaudeEgress = null,
+    bool LocalPolicyPending = false,
+    IReadOnlyList<TransportEndpoint>? TcpEndpoints = null);
 
 public sealed record LaunchGateDecision(
     bool Allowed,
@@ -404,20 +408,13 @@ public sealed record GuardianConfig(
     IReadOnlyList<string>? DisabledOptionalChecks = null,
     IpReputationConfig? IpReputation = null,
     string WebRtcPolicy = WebRtcPolicies.Proxy,
-    bool TcpOnlyEnabled = false)
+    bool TcpOnlyEnabled = false,
+    bool ClaudeRoutingEnabled = false,
+    string? RoutingGatewayPublicKey = null)
 {
     [JsonIgnore]
     public IReadOnlyList<string> EffectiveClaudeDomains =>
-        ClaudeDomains is { Count: > 0 }
-            ? ClaudeDomains
-            : new[]
-            {
-                "api.anthropic.com",
-                "platform.claude.com",
-                "claude.ai",
-                "claude.com",
-                "anthropic.com"
-            };
+        ClaudeDomainCatalog.ProbeHostsFor(this);
 
     [JsonIgnore]
     public IReadOnlyList<(string Host, int Port)> EffectiveStunServers =>

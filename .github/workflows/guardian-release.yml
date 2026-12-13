@@ -81,7 +81,12 @@ jobs:
             gh release upload $tag $package $checksums --repo $env:GH_REPO --clobber
           }
           else {
-            gh release create $tag $package $checksums --repo $env:GH_REPO `
+            $notesFile = "docs/releases/$tag.md"
+            $notesArgs = @()
+            if (Test-Path -LiteralPath $notesFile -PathType Leaf) {
+              $notesArgs = @('--notes-file', $notesFile)
+            }
+            gh release create $tag $package $checksums --repo $env:GH_REPO @notesArgs `
               --generate-notes --title "claude-damn v$env:VERSION"
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -33,12 +33,7 @@ public sealed record ClashRuleFixResult(
 
 public sealed class ClashInspector
 {
-    public static readonly IReadOnlyList<string> PinnedDomains = new[]
-    {
-        "claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com",
-        "challenges.cloudflare.com", "datadoghq.com", "segment.io", "stripe.com",
-        "stripe.network", "stripecdn.com", "intercom.io", "intercomcdn.com", "intercomassets.com"
-    };
+    public static readonly IReadOnlyList<string> PinnedDomains = ClaudeDomainCatalog.LegacySuffixes;
 
     public static readonly IReadOnlyList<string> PinnedPorts = new[] { "3478", "5349", "19302" };
 
@@ -47,7 +42,7 @@ public sealed class ClashInspector
     private const string LegacyManagedStart = "// >>> claude-switcher managed rules >>>";
     private const string LegacyManagedEnd = "// <<< claude-switcher managed rules <<<";
 
-    private static readonly HttpClient LoopbackHttp = new(new SocketsHttpHandler { UseProxy = false })
+    private static readonly HttpClient LoopbackHttp = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromSeconds(6)
     };
@@ -344,6 +339,8 @@ public sealed class ClashInspector
             return new ClashRuleFixResult(false, false, $"未找到 Clash Verge 配置目录：{dir}");
         }
 
+        var domainRules = ClaudeDomainCatalog.Rules(config);
+        var pinnedCount = domainRules.Count + PinnedPorts.Count;
         var cleanup = CleanupLegacyMergeRules(dir);
         var endpoint = await ResolveEndpointAsync(config, preferFlClash: false, cancellationToken);
         var mode = await DetectClashModeAsync(endpoint, isFlClash: false, cancellationToken);
@@ -384,7 +381,7 @@ public sealed class ClashInspector
             ? DetectDefaultProxyGroup(dir)
             : config.ClashProxyGroup.Trim();
 
-        var write = WriteClashVergePinnedRules(proxyGroup, policy, dir);
+        var write = WriteClashVergePinnedRules(proxyGroup, policy, dir, domainRules);
         if (!write.Success)
         {
             return write;
@@ -402,7 +399,7 @@ public sealed class ClashInspector
             var verified = await WaitForPinnedRulesVerificationAsync(config, policy, cancellationToken);
             if (verified == true)
             {
-                details.Add($"内核 /rules 前 16 条置顶规则验证通过（策略 {policy}）");
+                details.Add($"内核 /rules 前 {pinnedCount} 条置顶规则验证通过（策略 {policy}）");
                 return new ClashRuleFixResult(true, true, string.Join("；", details), write.BackupPath, write.FileExisted);
             }
 
@@ -412,7 +409,7 @@ public sealed class ClashInspector
                 return new ClashRuleFixResult(
                     false,
                     false,
-                    "重启 Clash Verge 后内核 /rules 未加载全部 16 条置顶规则（请确认已启用「全局扩展脚本」且代理组名有效），已自动回滚 Script.js",
+                    $"重启 Clash Verge 后内核 /rules 未加载全部 {pinnedCount} 条置顶规则（请确认已启用「全局扩展脚本」且代理组名有效），已自动回滚 Script.js",
                     write.BackupPath,
                     write.FileExisted);
             }
@@ -422,9 +419,9 @@ public sealed class ClashInspector
         else if (endpoint is not null)
         {
             var (ok, _, rules) = await FetchRulesAsync(endpoint, cancellationToken);
-            if (ok && ArePinnedRulesLoaded(rules, policy))
+            if (ok && ArePinnedRulesLoaded(rules, policy, domainRules))
             {
-                details.Add($"内核 /rules 前 16 条已确认加载（策略 {policy}）");
+                details.Add($"内核 /rules 前 {pinnedCount} 条已确认加载（策略 {policy}）");
             }
             else if (write.Changed)
             {
@@ -456,7 +453,7 @@ public sealed class ClashInspector
                 continue;
             }
 
-            if (ArePinnedRulesLoaded(rules, webrtcPolicy))
+            if (ArePinnedRulesLoaded(rules, webrtcPolicy, ClaudeDomainCatalog.Rules(config)))
             {
                 return true;
             }
@@ -557,6 +554,43 @@ public sealed class ClashInspector
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    internal static async Task<ClaudeRouteRow[]> InspectRoutingAsync(GuardianConfig config, CancellationToken cancellationToken)
+    {
+        var mode = "unknown";
+        IReadOnlyList<ClashRuleEntry> rules = Array.Empty<ClashRuleEntry>();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            var modeKey = ProxyClientModes.Normalize(config.ProxyClientMode);
+            if (modeKey is not (ProxyClientModes.ClashVerge or ProxyClientModes.FlClash or ProxyClientModes.Auto))
+                return ClaudeRouting.Inspect(config, mode, rules, default);
+            var endpoint = await ResolveEndpointAsync(config, IsFlClashActive(modeKey), deadline.Token);
+            if (endpoint is null || (!endpoint.IsNamedPipe &&
+                (!Uri.TryCreate(endpoint.BaseUrl, UriKind.Absolute, out var uri) || !uri.IsLoopback)))
+                return ClaudeRouting.Inspect(config, mode, rules, default);
+            var timeout = TimeSpan.FromSeconds(2);
+            var settings = await SendApiGetAsync(endpoint, "/configs", timeout, deadline.Token);
+            if (settings.StatusCode != 200) return ClaudeRouting.Inspect(config, mode, rules, default);
+            using var document = JsonDocument.Parse(settings.Body);
+            mode = document.RootElement.GetProperty("mode").GetString()?.ToLowerInvariant() ?? "unknown";
+            if (mode == "direct") return ClaudeRouting.Inspect(config, mode, rules, default);
+            if (mode == "rule") rules = (await FetchRulesAsync(endpoint, deadline.Token)).Rules;
+            var groups = await SendApiGetAsync(endpoint, "/proxies", timeout, deadline.Token);
+            if (groups.StatusCode == 200)
+            {
+                using var payload = JsonDocument.Parse(groups.Body);
+                return ClaudeRouting.Inspect(config, mode, rules, payload.RootElement.GetProperty("proxies"));
+            }
+        }
+        catch (Exception exception) when (exception is IOException or HttpRequestException or JsonException or
+            InvalidOperationException or KeyNotFoundException or OperationCanceledException or TimeoutException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        return ClaudeRouting.Inspect(config, mode, rules, default);
+    }
+
     public async Task<ClashAuditResult> InspectAsync(
         GuardianConfig config,
         CancellationToken cancellationToken)
@@ -620,13 +654,15 @@ public sealed class ClashInspector
         var (ok, reason, rules) = await FetchRulesAsync(endpoint, cancellationToken);
         if (ok)
         {
-            var pinned = ArePinnedRulesLoaded(rules, webrtcPolicy);
-            var headPreview = rules.Take(18).Select(rule => $"{rule.Type},{rule.Payload},{rule.Proxy}").ToArray();
+            var domainRules = ClaudeDomainCatalog.Rules(config);
+            var pinnedCount = domainRules.Count + PinnedPorts.Count;
+            var pinned = ArePinnedRulesLoaded(rules, webrtcPolicy, domainRules);
+            var headPreview = rules.Take(pinnedCount + 2).Select(rule => $"{rule.Type},{rule.Payload},{rule.Proxy}").ToArray();
             return pinned
                 ? new ClashAuditResult(
                     "rule",
                     "ok",
-                    $"规则模式：内核前 16 条已加载全部 13 个 Claude 域名 + 3 个 STUN UDP 端口（策略 {webrtcPolicy}，来源 {endpoint?.Source}）",
+                    $"规则模式：内核前 {pinnedCount} 条已加载全部 {domainRules.Count} 个 Claude 域名 + {PinnedPorts.Count} 个 STUN UDP 端口（策略 {webrtcPolicy}，来源 {endpoint?.Source}）",
                     true,
                     endpoint?.Source ?? string.Empty,
                     endpoint?.BaseUrl ?? string.Empty,
@@ -634,7 +670,7 @@ public sealed class ClashInspector
                 : new ClashAuditResult(
                     "rule",
                     "fail",
-                    $"规则模式：内核前 16 条未加载完整 Claude 置顶规则或端口目标不符合策略（{webrtcPolicy}）",
+                    $"规则模式：内核前 {pinnedCount} 条未加载完整 Claude 置顶规则或端口目标不符合策略（{webrtcPolicy}）",
                     false,
                     endpoint?.Source ?? string.Empty,
                     endpoint?.BaseUrl ?? string.Empty,
@@ -666,10 +702,13 @@ public sealed class ClashInspector
 
     public static bool ArePinnedRulesLoaded(
         IReadOnlyList<ClashRuleEntry> rules,
-        string webrtcPolicy = WebRtcPolicies.Proxy)
+        string webrtcPolicy = WebRtcPolicies.Proxy,
+        IReadOnlyList<ClaudeDomainCatalog.DomainRule>? domainRules = null)
     {
-        var head = rules.Take(16).ToArray();
-        if (head.Length < 16)
+        var domains = domainRules ?? ClaudeDomainCatalog.Rules(new GuardianConfig());
+        var pinnedCount = domains.Count + PinnedPorts.Count;
+        var head = rules.Take(pinnedCount).ToArray();
+        if (head.Length < pinnedCount)
         {
             return false;
         }
@@ -686,12 +725,14 @@ public sealed class ClashInspector
             var normalizedType = rule.Type.Replace("-", string.Empty, StringComparison.Ordinal)
                 .Replace("_", string.Empty, StringComparison.Ordinal)
                 .ToLowerInvariant();
-            if (normalizedType == "domainsuffix" &&
-                PinnedDomains.Contains(rule.Payload, StringComparer.OrdinalIgnoreCase))
+            var domain = domains.FirstOrDefault(item =>
+                (item.IsSuffix ? "domainsuffix" : "domain").Equals(normalizedType, StringComparison.Ordinal) &&
+                item.Host.Equals(rule.Payload, StringComparison.OrdinalIgnoreCase));
+            if (domain is not null)
             {
                 if (!isDirect && !isReject && !string.IsNullOrEmpty(proxyTarget))
                 {
-                    domainHits.Add(rule.Payload);
+                    domainHits.Add(domain.Pattern);
                 }
             }
             else if (normalizedType == "dstport" &&
@@ -717,7 +758,7 @@ public sealed class ClashInspector
             }
         }
 
-        return domainHits.Count == PinnedDomains.Count && portHits.Count == PinnedPorts.Count;
+        return domainHits.Count == domains.Count && portHits.Count == PinnedPorts.Count;
     }
 
     public static bool HasManagedScriptRules(string? clashDirOverride = null)
@@ -743,7 +784,8 @@ public sealed class ClashInspector
     public static ClashRuleFixResult WriteClashVergePinnedRules(
         string proxyGroup,
         string webrtcPolicy = WebRtcPolicies.Proxy,
-        string? clashDirOverride = null)
+        string? clashDirOverride = null,
+        IReadOnlyList<ClaudeDomainCatalog.DomainRule>? domainRules = null)
     {
         if (string.IsNullOrWhiteSpace(proxyGroup) || proxyGroup.IndexOfAny(new[] { ',', '\r', '\n' }) >= 0)
         {
@@ -764,7 +806,10 @@ public sealed class ClashInspector
 
         try
         {
-            var rules = PinnedDomains.Select(d => $"DOMAIN-SUFFIX,{d},{proxyGroup.Trim()}")
+            var domains = domainRules ?? ClaudeDomainCatalog.Rules(new GuardianConfig());
+            var pinnedCount = domains.Count + PinnedPorts.Count;
+            var rules = domains.Select(domain =>
+                    $"{domain.Type},{domain.Host},{proxyGroup.Trim()}")
                 .Concat(PinnedPorts.Select(p => $"AND,((NETWORK,UDP),(DST-PORT,{p})),{portTarget}"))
                 .ToArray();
             var json = JsonSerializer.Serialize(rules);
@@ -788,7 +833,7 @@ public sealed class ClashInspector
                 Directory.CreateDirectory(Path.GetDirectoryName(scriptPath)!);
                 var content = $"function main(config, profileName) {{\r\n  return config;\r\n}}\r\n\r\n{wrapperBlock}\r\n";
                 File.WriteAllText(scriptPath, content, new UTF8Encoding(false));
-                return new ClashRuleFixResult(true, true, $"已创建 profiles\\Script.js 并写入 16 条置顶规则（代理组：{proxyGroup.Trim()}，STUN 策略：{normalizedPolicy}）", FileExisted: false);
+                return new ClashRuleFixResult(true, true, $"已创建 profiles\\Script.js 并写入 {pinnedCount} 条置顶规则（代理组：{proxyGroup.Trim()}，STUN 策略：{normalizedPolicy}）", FileExisted: false);
             }
 
             var existing = File.ReadAllText(scriptPath, Encoding.UTF8);
@@ -811,7 +856,7 @@ public sealed class ClashInspector
             backupPath = $"{scriptPath}.bak.{DateTime.Now:yyyyMMddHHmmss}";
             File.Copy(scriptPath, backupPath, overwrite: true);
             File.WriteAllText(scriptPath, updated, new UTF8Encoding(false));
-            return new ClashRuleFixResult(true, true, $"已写入 Script.js 置顶规则（代理组：{proxyGroup.Trim()}，STUN 策略：{normalizedPolicy}，已备份到 {Path.GetFileName(backupPath)}）", backupPath, FileExisted: true);
+            return new ClashRuleFixResult(true, true, $"已写入 Script.js {pinnedCount} 条置顶规则（代理组：{proxyGroup.Trim()}，STUN 策略：{normalizedPolicy}，已备份到 {Path.GetFileName(backupPath)}）", backupPath, FileExisted: true);
         }
         catch (Exception ex)
         {
@@ -1291,6 +1336,7 @@ public sealed class ClashInspector
             using var handler = new SocketsHttpHandler
             {
                 UseProxy = false,
+                AllowAutoRedirect = false,
                 ConnectCallback = async (_, ct) =>
                 {
                     var pipe = new NamedPipeClientStream(".", endpoint.PipeName!, PipeDirection.InOut, PipeOptions.Asynchronous);
@@ -1421,16 +1467,7 @@ public sealed class ClashInspector
                 return (false, "invalid-payload", Array.Empty<ClashRuleEntry>());
             }
 
-            var list = new List<ClashRuleEntry>();
-            foreach (var item in rulesProp.EnumerateArray())
-            {
-                var type = item.TryGetProperty("type", out var t) ? t.GetString() ?? string.Empty : string.Empty;
-                var payload = item.TryGetProperty("payload", out var p) ? p.GetString() ?? string.Empty : string.Empty;
-                var proxy = item.TryGetProperty("proxy", out var pr) ? pr.GetString() ?? string.Empty : string.Empty;
-                list.Add(new ClashRuleEntry(type, payload, proxy));
-            }
-
-            return (true, string.Empty, list);
+            return (true, string.Empty, ClaudeRouting.ReadRules(rulesProp));
         }
         catch (TimeoutException)
         {

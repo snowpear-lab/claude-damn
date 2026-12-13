@@ -7,7 +7,7 @@
 <p><strong>Windows 平台 Claude Desktop 内核级网络守护与多账号安全隔离工作台</strong></p>
 
 <p>
-  原生 <code>.NET 8 / WPF</code> &middot; WFP <code>ALE_AUTH_CONNECT</code> 内核锁 &middot; 24 项实时环境体检矩阵 &middot; <code>A–D</code> 原子账号隔离 &middot; GitHub Release OTA
+  原生 <code>.NET 8 / WPF</code> &middot; WFP <code>ALE_AUTH_CONNECT</code> 内核锁 &middot; 24 项实时环境体检矩阵（严格出口模式 25 项） &middot; <code>A–D</code> 原子账号隔离 &middot; GitHub Release OTA
 </p>
 
 <p>
@@ -44,6 +44,8 @@
 
 ## 核心能力
 
+新增可选的 [Claude 分流与指定出口验证](docs/Claude分流与网络守护实施计划.md)。可先在「维护工具」中只读预检，也可以预检未保存的设置草稿。启用严格出口验证后，在原有 24 项检查上增加 `claude-routing` 硬检查。通过严格检查需要[受控网关证明服务](docs/指定出口网关接口.md)，普通代理规则和通用 IP 探针无法单独证明实际公网出口。详见 [第一轮评测](docs/Claude分流与网络守护评测.md) 与 [第二轮评测及双出口验收](docs/网络守护第二轮评测.md)。
+
 ### 1. 内核级双层网络防护与 Fail-Closed 门禁
 
 | 防护机制 | 核心说明 |
@@ -66,7 +68,7 @@
   - 原生 STUN UDP（`stun.cloudflare.com`、`stun.l.google.com`、`stun.miwifi.com`、`stun.chat.bilibili.com`）+ 内置 WebView2 浏览器 ICE 双层 WebRTC 检测（支持 `proxy` / `reject` 策略；确认非 VPN 公网泄露**永不降级**）
   - 出口时区自动同步与退出恢复 + 系统 Locale + Claude 客户端 `config.json` 语言检查
   - **一键重新适配出口地区（`set-region`）**：切换国家节点后一键重新探测出口国家、时区与期望 Locale（拒绝 `CN` 出口）并同步系统时区
-  - Clash Verge / FlClash 运行模式与前 16 条内核置顶规则审计（13 个 Claude 相关域名 + 3 个仅 UDP STUN 端口；FlClash 支持自动探测本机监听端口）
+  - Clash Verge / FlClash 运行模式与置顶规则审计。标准模式保留默认 16 条。指定出口模式默认 16 个后缀、8 个共享资源精确主机、3 个 UDP STUN 端口。补充域名后动态计数。手动修复共享配置会影响其他应用访问同一域名时的分流
   - 出口 ASN 网络类型审计（`ipinfo.io` + `PeeringDB`）与 Claude HTTPS 生态可达性
   - 可插拔 4 项 IP 信誉检测（`IP 纯净度`、`IP 代理标记`、`IP 机房属性`、`IP 黑名单`，仅 HTTPS + `{ip}` 模板或 `?ip=` 参数 + `X-API-Key` 请求头 + 本地 TTL 缓存）
 
@@ -81,7 +83,7 @@
 - **一键修复环境**：经由已提权的管理员助手完成 DNS 缓存刷新、时区同步、仅针对泄漏非 VPN 网卡禁用 IPv6 绑定、按 Clash 模式修复 Clash Verge `Script.js`（自动识别代理组、保留已有 `main`、重启并校验 `/rules`、失败自动回滚）及清理旧 `Merge.yaml`、刷新 WFP 策略。
 - **只读体检工具**：设备指纹体检（中文字体/GPU/分辨率/虚拟化特征）、Claude Code CLI 体检、独立代理传输诊断（`diagnose-proxy`，支持 URL 或私有 JSON `--config`，不写客户端日志、不创账号状态，退出码 `0`/`1`/`2`）。
 - **一次性安全隔离浏览器**：强制禁用扩展与非代理 UDP（`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`），关闭窗口自动销毁临时配置目录。
-- **持久化配置与脱敏诊断包**：`%LOCALAPPDATA%\ClaudeDesktopGuardian\config.json`、512 KiB 自动轮转脱敏日志 `logs\guardian.log` 及一键导出剔除 IP/密钥的诊断 `.zip`。
+- **持久化配置与脱敏诊断包** 结构化网络历史仅含时间和事件类型。诊断 ZIP 包含 `network-events.log`。本机回退快照 `config.json.previous` 去除了 IP 信誉 API Key，仍含目标 IP 和域名，不随诊断包导出。
 
 ---
 
@@ -153,7 +155,7 @@ flowchart TB
 | 13 | `helper-service` | 管理员助手 | 5 秒 | **硬检查** | 受限命名管道在线且返回有效状态 |
 | 14 | `wfp-policy` | WFP 内核出站锁 | 5 秒 | **硬检查** *(严格)* | 严格模式开启时状态为 `active`（`off`/`stale`/`unavailable` 阻断） |
 | 15 | `firewall-readiness` | 防火墙保护 | 5 秒 | **硬检查** | `BFE`/`MpsSvc` 正常、活动配置启用、本地策略有效且规则可读 |
-| 16 | `clash-rules` | Clash 置顶路由 | 30 分钟 / 手动 | 可选 | 规则模式下内核前 16 条匹配 13 域名 + 3 UDP STUN 及策略目标 |
+| 16 | `clash-rules` | Clash 置顶路由 | 30 分钟 / 手动 | 可选 | 按合并后的域名清单与 3 个 UDP STUN 端口核对内核置顶规则 |
 | 17 | `client-language` | 客户端语言 | 30 分钟 / 手动 | 可选 | Claude `config.json` 的 `locale` 前缀匹配目标（不匹配记 `Warn`） |
 | 18 | `asn` | ASN 网络类型 | 30 分钟 / 手动 | 可选 | `ipinfo.io` + `PeeringDB` 确认为 `Cable/DSL/ISP`（其他记 `Warn`） |
 | 19 | `claude-domains` | Claude HTTPS | 30 分钟 / 变化 | 可选 | 完整数字响应（`2xx`/`3xx` 正常，预期 API `401` 需认证，`403`/`429` 记 `Warn`） |
@@ -231,7 +233,7 @@ Guardian 的「安全启动 Claude」及切换账号后的自动启动会传入 
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `check` / `checkdetail` | 执行完整 24 项检测（输出 `OK`/`FAIL` 摘要或逐项明细） |
+| `check` / `checkdetail` | 执行完整 24 项检测，启用严格出口时增加 `claude-routing` 第 25 项 |
 | `check-item <check-id>` | 真单项复检并按最小依赖刷新关联项 |
 | `status` / `switch <A\|B\|C\|D> [--no-launch]` | 查询当前槽位或执行 Fail-Closed 原子账号切换 |
 | `set-region` | 切换节点后重新探测出口国家、时区与期望 Locale |
@@ -241,6 +243,11 @@ Guardian 的「安全启动 Claude」及切换账号后的自动启动会传入 
 | `rules-status` / `fingerprint` / `cli-info` | 审计 Clash 置顶规则、设备指纹特征与 Claude Code CLI 环境 |
 | `open-safe <http(s)://url>` | 启动禁用扩展与非代理 UDP 的一次性安全隔离浏览器 |
 | `diagnose-proxy [--proxy <url> \| --config <file.json>]` | 独立代理传输诊断（零状态副作用，退出码 `0`/`1`/`2`） |
+| `routing-preview [json]` | 只读预检已保存配置或 JSON 草稿 |
+| `routing-scope` | 输出 Claude 保护范围、进程、规则和出口证明状态 |
+| `routing-simulate <current.json> [proposed.json]` | 离线比较分流规则，不修改配置或阻断状态 |
+| `routing-acceptance <records.json>` | 检查脱敏双出口验收记录，退出码 `0`/`1`/`2` |
+| `network-history [1\|7\|30]` | 读取结构化网络事件历史 |
 | `snapshot-export <A\|B\|C\|D> <file.csnap>` | 导出 `CSNAP001` 加密快照 *（密码经 stdin 传入）* |
 | `snapshot-import <file.csnap> <A\|B\|C\|D>` | 导入 `CSNAP001` 加密快照 *（密码经 stdin 传入）* |
 | `get-check-config` / `set-check-config '<json>'` | 读取或更新检查策略配置（`tcpOnlyEnabled`、`disabled`、`webrtcPolicy`、`ipReputation` 等） |
@@ -282,6 +289,8 @@ dotnet run --project src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csp
 *回归测试包含独立 STA / WPF Dispatcher 验证（确保完整、轻量与单项检查执行期间仍能响应界面操作且 WebView2 留在界面线程），以及基于随机本机测试管道的 Clash TUN 诊断回归（不触碰真实代理或系统设置）。*
 
 ### GitHub Release 自动更新（OTA）
+
+> **从 1.0.5 升级**：仓库迁移后，旧版更新器无法跟随原地址的重定向。请按 [1.0.6 升级说明](./docs/releases/guardian-v1.0.6.md) 手动更新一次。新版使用 `snowpear-lab/claude-damn` 检查更新。
 
 - Guardian 启动后会只读检查 GitHub 正式 Release，也可以在主窗口点击「检查更新」。
 - 安装更新前会下载共享运行目录压缩包、核对 `SHA256SUMS-release.txt` 中的 **SHA-256**，并请求管理员确认；确认后先恢复时区与网络策略，再原子替换程序文件。

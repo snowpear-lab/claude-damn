@@ -14,7 +14,8 @@ namespace ClaudeDesktopGuardian.App;
 
 public partial class MainWindow : Window
 {
-    private readonly ObservableCollection<CheckResult> _checks = new();
+    private MonitorSnapshot? _monitor;
+    private readonly ObservableCollection<MonitorRow> _visibleRows = new();
     private readonly WindowsEnvironmentProbe _environmentProbe;
     private readonly GuardianCheckEngine _engine;
     private readonly WebRtcBrowserProbe _browserProbe;
@@ -36,7 +37,7 @@ public partial class MainWindow : Window
     private GuardianConfig _config;
     private GuardianConfig _uiBaselineConfig;
     private string? _configFingerprint;
-    private bool _settingsResetPending;
+    private GuardianConfig? _settingsDraftBase;
     private GuardianReport? _lastReport;
     private MiniStatusWindow? _compactWindow;
     private bool _blocked;
@@ -44,7 +45,8 @@ public partial class MainWindow : Window
     private bool _compactWindowEnabled;
     private bool _allowExit;
     private bool _exiting;
-    private bool _operationInProgress;
+    private WpfButton? _operationButton;
+    private bool OperationInProgress => _operationButton is not null;
     private bool _timezoneRecoveryReady;
     private bool _updateCheckInProgress;
     private bool _updateInstallInProgress;
@@ -59,8 +61,15 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ChecksList.ItemsSource = _visibleRows;
+        CheckFilters.ItemsSource = CheckFilter.Options;
+        CheckFilters.SelectedItem = CheckFilter.All;
+        RenderDashboard(0);
 
         _config = _configStore.Load(out _configFingerprint);
+        _networkHistory = new NetworkHistory(_logger);
+        HistoryRangeBox.SelectionChanged += (_, _) => RefreshNetworkHistory();
+        RefreshNetworkHistory();
         _uiBaselineConfig = _config;
         _browserProbe = new WebRtcBrowserProbe(WebRtcWebView);
         _environmentProbe = new WindowsEnvironmentProbe(helperStatusProvider: QueryHelperStatusAsync);
@@ -119,6 +128,10 @@ public partial class MainWindow : Window
         {
             _closedSignal.TrySetResult(true);
             _timer?.Stop();
+            _networkTimer.Stop();
+            _proofTimer.Stop();
+            _networkChanges.Dispose();
+            _networkCycle.Dispose();
             _compactWindow?.Close();
             _processMonitor.Dispose();
             _checkGate.Dispose();
@@ -127,14 +140,13 @@ public partial class MainWindow : Window
             _trayIcon.Dispose();
         };
 
-        ChecksList.ItemsSource = _checks;
         _timer = new System.Windows.Threading.DispatcherTimer
         {
-            Interval = TimeSpan.FromSeconds(_config.LightIntervalSeconds)
+            Interval = MonitorInterval(_config)
         };
         _timer.Tick += async (_, _) =>
         {
-            if (_exiting || _checkGate.CurrentCount == 0)
+            if (_exiting || _networkTimer.IsEnabled || _checkGate.CurrentCount == 0)
             {
                 return;
             }
@@ -160,6 +172,7 @@ public partial class MainWindow : Window
                 return;
             }
 
+            StartNetworkEvents();
             _timer.Start();
             await RunCheckAsync(true);
 
@@ -175,14 +188,15 @@ public partial class MainWindow : Window
         };
     }
 
-    private bool TryBeginOperation(string statusHint)
+    private bool TryBeginOperation(object sender, string statusHint)
     {
-        if (_operationInProgress || _exiting || _allowExit)
+        if (OperationInProgress || _exiting || _allowExit || sender is not WpfButton button)
         {
             return false;
         }
 
-        _operationInProgress = true;
+        _operationButton = button;
+        ButtonVisuals.SetIsBusy(button, true);
         SetOperationControlsEnabled(false);
         if (!string.IsNullOrWhiteSpace(statusHint))
         {
@@ -194,7 +208,11 @@ public partial class MainWindow : Window
 
     private void EndOperation()
     {
-        _operationInProgress = false;
+        if (_operationButton is not null)
+        {
+            ButtonVisuals.SetIsBusy(_operationButton, false);
+            _operationButton = null;
+        }
         SetOperationControlsEnabled(true);
     }
 
@@ -203,7 +221,6 @@ public partial class MainWindow : Window
         var buttons = new WpfButton[]
         {
             CheckButton,
-            UpdateButton,
             RecoverButton,
             BtnEnableWfpQuick,
             BtnDisableWfpQuick,
@@ -223,6 +240,8 @@ public partial class MainWindow : Window
             BtnDisableWfpTool,
             BtnSyncLocale,
             BtnClashStatus,
+            BtnPreviewRouting,
+            BtnPreviewDraft,
             BtnWriteClashRules,
             BtnFingerprint,
             BtnCliInfo,
@@ -232,14 +251,17 @@ public partial class MainWindow : Window
             BtnDiagnoseProxy,
             BtnDetectProxyGroup,
             BtnResetSettings,
+            BtnPreviousSettings,
             BtnSaveSettings,
             BtnLaunchClaude
         };
         foreach (var btn in buttons)
         {
-            btn.IsEnabled = enabled;
+            if (enabled) btn.ClearValue(IsEnabledProperty);
+            else btn.IsEnabled = false;
         }
 
+        UpdateButton.IsEnabled = enabled && !_updateCheckInProgress && !_updateInstallInProgress;
         IgnoreWebRtcCheckBox.IsEnabled = enabled;
     }
 
@@ -337,7 +359,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_operationInProgress)
+        if (OperationInProgress)
         {
             ShowFromTray();
             WpfMessageBox.Show(
@@ -414,6 +436,7 @@ public partial class MainWindow : Window
 
         if (_allowExit)
         {
+            await _networkHistory.FlushAsync();
             _trayIcon.Visible = false;
             Close();
         }
@@ -421,12 +444,80 @@ public partial class MainWindow : Window
 
     private void ChecksList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ChecksList.SelectedItem is CheckResult selected)
+        if (ChecksList.SelectedItem is MonitorRow row)
         {
-            _selectedCheckId = selected.Id;
-            SelectedEvidenceHeaderText.Text = $"选中项：{selected.Title} ({selected.Id})";
-            SelectedEvidenceText.Text = UiPresentationState.FormatCheckEvidence(selected);
+            _selectedCheckId = row.Check.Id;
+            SelectedEvidenceHeaderText.Text = row.Check.Title;
+            SelectedEvidenceText.Text = $"{row.Reading} · {row.Source}\n{UiPresentationState.FormatCheckEvidence(row.Check)}";
+            if (row.Check.Id == GuardianCheckIds.ClaudeRouting && _lastReport?.Network.ClaudeEgress is { } evidence &&
+                !row.Check.Evidence.ContainsKey("stale"))
+                SelectedEvidenceText.AppendText("\n" + RoutingPresentation.Details(evidence, _config.ExpectedExitIp));
+            BtnCopyEvidence.IsEnabled = true;
         }
+        else
+        {
+            SelectedEvidenceHeaderText.Text = "检查详情";
+            SelectedEvidenceText.Text = "选择左侧检查项，查看完整读数和采集详情。";
+            BtnCopyEvidence.IsEnabled = false;
+        }
+    }
+
+    private void CheckFilters_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (CheckFilters.SelectedItem is null)
+        {
+            CheckFilters.SelectedItem = CheckFilter.All;
+            return;
+        }
+        RefreshCheckRows();
+        RevealSelectedCheck();
+    }
+
+    private void DashboardCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is WpfButton { Tag: string id }) OpenChecks(CheckFilter.All, id);
+    }
+
+    private void DashboardCounter_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is WpfButton { Tag: CheckFilter filter }) OpenChecks(filter);
+    }
+
+    private void ViewIssues_Click(object sender, RoutedEventArgs e) => OpenChecks(CheckFilter.Issues);
+
+    private void OpenChecks(CheckFilter filter, string? id = null)
+    {
+        _selectedCheckId = id;
+        MainTabControl.SelectedItem = ChecksTab;
+        if (!Equals(CheckFilters.SelectedItem, filter))
+            CheckFilters.SelectedItem = filter;
+        else
+        {
+            RefreshCheckRows();
+            RevealSelectedCheck();
+        }
+    }
+
+    private void RevealSelectedCheck()
+    {
+        EvidenceScroll.ScrollToTop();
+        if (ChecksList.SelectedItem is MonitorRow selected) ChecksList.ScrollIntoView(selected);
+    }
+
+    private void RefreshCheckRows()
+    {
+        if (_monitor is null) return;
+        var (rows, selected, summary, empty) = _monitor.SelectRows(CheckFilters.SelectedItem as CheckFilter ?? CheckFilter.All, _selectedCheckId);
+        for (var index = 0; index < rows.Count; index++)
+        {
+            if (index < _visibleRows.Count) _visibleRows[index] = rows[index];
+            else _visibleRows.Add(rows[index]);
+        }
+        while (_visibleRows.Count > rows.Count) _visibleRows.RemoveAt(_visibleRows.Count - 1);
+        ChecksPlaceholder.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ChecksPlaceholder.Text = empty;
+        CheckSummaryText.Text = summary;
+        ChecksList.SelectedItem = selected;
     }
 
     private void CopyEvidenceButton_Click(object sender, RoutedEventArgs e)
@@ -437,7 +528,7 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(text))
             {
                 System.Windows.Clipboard.SetText(text);
-                LastCheckText.Text = $"已复制选中项 Evidence 到剪贴板（{DateTime.Now:HH:mm:ss}）";
+                LastCheckText.Text = $"已复制检测详情（{DateTime.Now:HH:mm:ss}）";
             }
         }
         catch (Exception ex)
@@ -448,44 +539,54 @@ public partial class MainWindow : Window
 
     private async void CheckButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在执行完整环境检查…"))
+        if (!TryBeginOperation(sender, "正在执行完整环境检查…"))
         {
             return;
         }
 
+        var originalLabel = CheckButton.Content;
         try
         {
+            CheckButton.Content = "正在检查…";
             await RunCheckAsync(true);
         }
         finally
         {
+            CheckButton.Content = originalLabel;
             EndOperation();
         }
     }
 
     private async void RetestCheckButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_operationInProgress || sender is not WpfButton { Tag: string checkId } || string.IsNullOrWhiteSpace(checkId))
+        if (OperationInProgress || sender is not WpfButton { Tag: string checkId } button || string.IsNullOrWhiteSpace(checkId))
         {
             return;
         }
 
+        ButtonVisuals.SetIsBusy(button, true);
         if (!await EnterCheckAsync())
         {
+            ButtonVisuals.SetIsBusy(button, false);
             return;
         }
 
         var sw = Stopwatch.StartNew();
+        var version = _networkChanges.Version;
         try
         {
             SyncExternalConfigIfChanged();
-            LastCheckText.Text = $"正在单项复检 {checkId}…";
-            using var retestTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token);
+            var checkedConfig = _config;
+            var title = _monitor?.Rows.FirstOrDefault(row => row.Check.Id == checkId)?.Check.Title ?? checkId;
+            LastCheckText.Text = $"正在复检「{title}」…";
+            using var retestTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token, _networkCycle.Token);
             retestTimeout.CancelAfter(TimeSpan.FromSeconds(25));
-            var report = _lastReport is null
+            var report = _lastReport is null || _fullCheckPending
                 ? await _engine.RunAsync(_config, full: true, retestTimeout.Token)
                 : await _engine.RunSingleCheckAsync(_lastReport, checkId, _config, retestTimeout.Token);
             retestTimeout.Token.ThrowIfCancellationRequested();
+            if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return;
+            report = report with { Network = report.Network with { LastCycleDurationMs = sw.ElapsedMilliseconds, LastCycleTimedOut = false } };
             _lastReport = report;
             _selectedCheckId = checkId;
             Render(report);
@@ -499,7 +600,7 @@ public partial class MainWindow : Window
                 report.Checks,
                 _config.LoggingEnabled);
         }
-        catch (OperationCanceledException) when (_exiting)
+        catch (OperationCanceledException) when (_exiting || !NetworkCurrent(version))
         {
         }
         catch (Exception ex)
@@ -516,6 +617,7 @@ public partial class MainWindow : Window
         finally
         {
             _checkGate.Release();
+            ButtonVisuals.SetIsBusy(button, false);
         }
     }
 
@@ -529,7 +631,7 @@ public partial class MainWindow : Window
 
     private async void RecoverButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在执行完整检查以确认解除阻断…"))
+        if (!TryBeginOperation(sender, "正在执行完整检查以确认解除阻断…"))
         {
             return;
         }
@@ -603,7 +705,27 @@ public partial class MainWindow : Window
                 return;
             }
 
+            var recoveryVersion = _networkChanges.Version;
+            if (!NetworkCurrent(recoveryVersion) || !ReferenceEquals(report, _lastReport) ||
+                !_configStore.IsCurrent(_configFingerprint) ||
+                !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow))
+            {
+                TripReasonText.Text = "网络或配置变化，或出口证明过期，请重新检查后解除阻断";
+                return;
+            }
             var helperResult = await SendHelperAsync("clear-block", report);
+            if (!NetworkCurrent(recoveryVersion) ||
+                !ReferenceEquals(report, _lastReport) ||
+                !_configStore.IsCurrent(_configFingerprint) ||
+                !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow))
+            {
+                var restored = await SendHelperAsync("apply-block", report);
+                _blocked = true;
+                if (!restored.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
+                TripReasonText.Text = restored.Success ? "解除阻断时网络或配置变化，已重新阻断" : "恢复过程中状态变化，未能确认防火墙阻断";
+                SaveGuardianState(true, TripReasonText.Text, DateTimeOffset.UtcNow, report.ObservedAt);
+                return;
+            }
             if (!helperResult.Success)
             {
                 TripReasonText.Text = $"解除阻断失败：{helperResult.Detail}";
@@ -617,6 +739,8 @@ public partial class MainWindow : Window
 
             _blocked = false;
             SaveGuardianState(false, string.Empty, null, report.ObservedAt);
+            RecordNetworkEvent(NetworkEventKind.Recovered);
+            _trayIcon.ShowBalloonTip(3000, "Claude 网络守护", "已手动解除阻断", ToolTipIcon.Info);
             TripReasonText.Text = "暂无";
             SetProtectionState("已恢复", "StatusOkBackgroundBrush", "StatusOkBrush");
             _logger.LogAction("recover", "ok", 0, report.Checks, _config.LoggingEnabled);
@@ -672,21 +796,26 @@ public partial class MainWindow : Window
 
     private async Task<GuardianReport?> RunCheckCoreAsync(bool full)
     {
+        var version = _networkChanges.Version;
+        if (!NetworkCurrent(version)) return null;
+        full |= _fullCheckPending;
         if (SyncExternalConfigIfChanged())
         {
             full = true;
         }
 
+        var checkedConfig = _config;
         var sw = Stopwatch.StartNew();
         try
         {
             LastCheckText.Text = full
                 ? "正在执行完整检查（VPN / WFP / DNS / IPv6 / WebRTC / Clash / ASN / 信誉）…"
                 : "正在执行轻量网络与进程检查…";
-            using var cycleTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token);
+            using var cycleTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token, _networkCycle.Token);
             cycleTimeout.CancelAfter(TimeSpan.FromSeconds(full ? 45 : 20));
             var report = await _engine.RunAsync(_config, full, cycleTimeout.Token);
             cycleTimeout.Token.ThrowIfCancellationRequested();
+            if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
             if (full || report.Network.ContextChanged)
             {
                 _lastFullCheck = DateTimeOffset.UtcNow;
@@ -705,6 +834,7 @@ public partial class MainWindow : Window
             Render(report);
             await ApplyProtectionDecisionAsync(report, allowClearBlock: false);
 
+            if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
             if (string.Equals(report.Network.WfpPolicyState, "active", StringComparison.OrdinalIgnoreCase))
             {
                 _lastAutoWfpRefreshAdapterGuid = null;
@@ -726,6 +856,7 @@ public partial class MainWindow : Window
                 if (wfpRes.Success)
                 {
                     report = await _engine.RunSingleCheckAsync(report, GuardianCheckIds.WfpPolicy, _config, cycleTimeout.Token);
+                    if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
                     _lastReport = report;
                     Render(report);
                     await ApplyProtectionDecisionAsync(report, allowClearBlock: false);
@@ -738,7 +869,7 @@ public partial class MainWindow : Window
 
             if (effectiveFull &&
                 _timezoneRecoveryReady &&
-                !report.Network.ProxyPathSkipped &&
+                !report.Network.ProxyPathSkipped && !report.Network.LocalPolicyPending &&
                 report.Network.HelperAlive &&
                 !_config.IsCheckDisabled(GuardianCheckIds.Timezone))
             {
@@ -756,9 +887,9 @@ public partial class MainWindow : Window
                     _config.LoggingEnabled);
             }
 
-            return _lastReport;
+            return NetworkCurrent(version) && ReferenceEquals(checkedConfig, _config) ? _lastReport : null;
         }
-        catch (OperationCanceledException) when (_exiting)
+        catch (OperationCanceledException) when (_exiting || !NetworkCurrent(version))
         {
             return null;
         }
@@ -767,6 +898,7 @@ public partial class MainWindow : Window
             _fullCheckPending = true;
             sw.Stop();
             var timeoutMsg = $"监控循环超时（{(full ? "完整检查 >45s" : "轻量检查 >20s")}），已将旧证据标为未验证并执行安全评估";
+            RecordNetworkEvent(NetworkEventKind.CheckTimeout);
             LastCheckText.Text = timeoutMsg;
             if (_lastReport is not null)
             {
@@ -779,6 +911,11 @@ public partial class MainWindow : Window
             {
                 SetProtectionState("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
             }
+            else if (_lastReport is null)
+            {
+                SetProtectionState("检查超时", "StatusWarnBackgroundBrush", "StatusWarnBrush");
+                ChecksPlaceholder.Text = "首次检查超时，请重试完整检查";
+            }
 
             _logger.LogAction(full ? "full-check-timeout" : "light-check-timeout", "timeout", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
             return _lastReport;
@@ -786,17 +923,25 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             _fullCheckPending = true;
+            RecordNetworkEvent(NetworkEventKind.CheckFailed);
             if (_lastReport is not null)
             {
                 _lastReport = EvidenceFreshness.AfterFailedCheck(_lastReport, sw.ElapsedMilliseconds, false);
                 Render(_lastReport);
             }
             var detail = $"后台检查失败：{exception.Message}";
+            if (_lastReport is null)
+            {
+                LastCheckText.Text = "检查失败，请重试完整检查";
+                ChecksPlaceholder.Text = LastCheckText.Text;
+            }
             if (!_blocked && _lastReport is { ProtectedProcesses.Count: > 0 } lastReport)
             {
                 var helperResult = await SendHelperAsync("apply-block", lastReport);
                 await TerminateClaudeWithLocalFallbackAsync(lastReport);
                 _blocked = true;
+                RecordNetworkEvent(NetworkEventKind.Blocked);
+                if (!helperResult.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
                 if (helperResult.Success)
                 {
                     TripReasonText.Text = detail;
@@ -855,6 +1000,8 @@ public partial class MainWindow : Window
                 var helperResult = await SendHelperAsync("apply-block", report);
                 await TerminateClaudeWithLocalFallbackAsync(report);
                 _blocked = true;
+                RecordNetworkEvent(NetworkEventKind.Blocked);
+                if (!helperResult.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
                 if (helperResult.Success)
                 {
                     TripReasonText.Text = decision.TripReason;
@@ -870,6 +1017,8 @@ public partial class MainWindow : Window
                     SetProtectionState("阻断失败", "StatusErrorBackgroundBrush", "StatusErrorBrush");
                     _logger.LogAction("trip-block", "block-failed-terminated", 0, report.Checks, _config.LoggingEnabled);
                 }
+                _trayIcon.ShowBalloonTip(5000, "Claude 网络守护",
+                    helperResult.Success ? "已阻断，请在检测详情中检查原因" : "未能确认防火墙阻断，请查看检测详情", ToolTipIcon.Warning);
 
                 break;
             }
@@ -935,38 +1084,17 @@ public partial class MainWindow : Window
 
     private void Render(GuardianReport report)
     {
-        var previousSelectedId = _selectedCheckId;
-        _checks.Clear();
-        CheckResult? restoredSelection = null;
-        foreach (var check in report.Checks)
-        {
-            _checks.Add(check);
-            if (!string.IsNullOrEmpty(previousSelectedId) &&
-                string.Equals(check.Id, previousSelectedId, StringComparison.OrdinalIgnoreCase))
-            {
-                restoredSelection = check;
-            }
-        }
-
-        if (restoredSelection is not null)
-        {
-            ChecksList.SelectedItem = restoredSelection;
-            SelectedEvidenceHeaderText.Text = $"选中项：{restoredSelection.Title} ({restoredSelection.Id})";
-            SelectedEvidenceText.Text = UiPresentationState.FormatCheckEvidence(restoredSelection);
-        }
-
-        var okCount = report.Checks.Count(c => c.Status == CheckStatus.Ok);
-        var warnCount = report.Checks.Count(c => c.Status == CheckStatus.Warn);
-        var failCount = report.Checks.Count(c => c.Status == CheckStatus.Fail);
-        var skipCount = report.Checks.Count(c => c.Status == CheckStatus.Skip);
-        var unknownCount = report.Checks.Count(c => c.Status == CheckStatus.Unknown);
-        CheckSummaryText.Text = $"{okCount} 通过 · {warnCount} 警告 · {failCount} 失败" +
-                                (unknownCount > 0 ? $" · {unknownCount} 未验证" : string.Empty) +
-                                (skipCount > 0 ? $" · {skipCount} 跳过" : string.Empty);
-
+        ScheduleProofExpiry(report);
+        RoutingScopeText.Text = RoutingPresentation.Coverage(_config, report, DateTimeOffset.UtcNow);
+        if (!_networkChanges.RouteNotificationsActive)
+            RoutingScopeText.Text += "\n路由监听不可用，使用定时巡检";
+        TrackNetworkStatus(report);
+        _monitor = new MonitorSnapshot(report, _config);
+        RefreshCheckRows();
         var issues = GetEffectiveBlockingFailures(report)
             .Select(check => $"{check.Title}（{check.Status}）：{check.Detail}")
             .ToArray();
+        RenderDashboard(issues.Length);
         if (_blocked && issues.Length > 0)
         {
             TripReasonText.Text = string.Join("；", issues);
@@ -994,7 +1122,7 @@ public partial class MainWindow : Window
         BtnLaunchClaude.ToolTip = uiDecision.LaunchGateReason;
 
         ExitIpv6Text.Text = report.Network.PublicIpv6Routes is { Count: > 0 }
-            ? $"IPv6 风险：{string.Join("、", report.Network.PublicIpv6Routes)}"
+            ? $"IPv6 旁路网卡 {report.Network.PublicIpv6Routes.Count} 个 · {string.Join("、", report.Network.PublicIpv6Routes)}"
             : string.IsNullOrWhiteSpace(report.Network.ExitIpv6)
                 ? report.Network.HasIpv6
                     ? $"IPv6 出口：未取得{FormatProbeDetail(report.Network.Ipv6ProbeDetail)}"
@@ -1011,17 +1139,25 @@ public partial class MainWindow : Window
                 ? (WpfBrush)FindResource("StatusWarnBrush")
                 : (WpfBrush)FindResource("MutedBrush");
 
-        DnsText.Text = report.Network.DnsServers.Count == 0
-            ? "未取得"
-            : string.Join(", ", report.Network.DnsServers);
-        DnsSubText.Text = !string.IsNullOrWhiteSpace(report.Network.DnsProbeDetail)
-            ? report.Network.DnsProbeDetail
-            : !string.IsNullOrWhiteSpace(report.Network.ClashRulesDetail)
-                ? report.Network.ClashRulesDetail
-                : "DNS 列表已读取";
+        DnsText.Text = report.Network.DnsServers.Count > 0 ? $"{report.Network.DnsServers.Count} 个服务器" : "未取得";
+        DnsSubText.Text = report.Network.DnsServers.Count > 0 ? string.Join(", ", report.Network.DnsServers)
+            : _monitor.Caption(GuardianCheckIds.Dns, "未返回服务器地址");
 
         ProcessText.Text = $"{report.ProtectedProcesses.Count} 个进程";
-        RenderWfpBadge(report.Network.WfpPolicyState, report.Network.WfpPolicyDetail);
+        RenderWfpBadge(
+            _monitor.ExpiredFor(GuardianCheckIds.WfpPolicy) ? "stale" : report.Network.WfpPolicyState,
+            report.Network.WfpPolicyDetail,
+            _monitor.FirewallRules);
+        if (_monitor.ExpiredFor(GuardianCheckIds.VpnAdapter)) AdapterText.Text = "网卡数据已过期";
+        if (_monitor.ExpiredFor(GuardianCheckIds.ProxyClient)) ProxyClientText.Text = "客户端状态已过期";
+        if (_monitor.ExpiredFor(GuardianCheckIds.EgressIp)) ExitIpText.Text = "IPv4 数据已过期";
+        if (_monitor.ExpiredFor(GuardianCheckIds.Ipv6)) ExitIpv6Text.Text = "IPv6 数据已过期";
+        if (_monitor.ExpiredFor(GuardianCheckIds.ClaudeProcess)) ProcessText.Text = "进程数据已过期";
+        if (_monitor.ExpiredFor(GuardianCheckIds.Dns))
+        {
+            DnsText.Text = "已过期";
+            DnsSubText.Text = "请复检 DNS";
+        }
 
         TimezoneText.Text = string.IsNullOrWhiteSpace(report.Network.ExitWindowsTimezone)
             ? "未取得出口时区"
@@ -1037,16 +1173,20 @@ public partial class MainWindow : Window
             : $"系统 Locale：{report.Network.CurrentLocale}" +
               (string.IsNullOrWhiteSpace(report.Network.ExpectedLocale) ? string.Empty : $"（目标 {report.Network.ExpectedLocale}）");
 
-        WebRtcText.Text = string.Join(
-            Environment.NewLine,
-            BuildWebRtcLines(report));
+        var browser = report.Network.BrowserWebRtc;
+        WebRtcSummary.Text = browser is { Supported: true } && !_monitor.ExpiredFor(GuardianCheckIds.WebRtc)
+            ? $"ICE 候选 {browser.Candidates.Count} · 公网 {browser.Candidates.Count(candidate => candidate.Kind == "public")} · 错误 {browser.Errors?.Count.ToString() ?? "—"}"
+            : "WebRTC STUN 与浏览器 ICE";
+        WebRtcText.Text = _monitor.ExpiredFor(GuardianCheckIds.WebRtc)
+            ? "WebRTC 数据已过期，请复检" : string.Join(Environment.NewLine, BuildWebRtcLines(report));
         IgnoreWebRtcCheckBox.ToolTip = _ignoreWebRtc
             ? "当前仅忽略 WebRTC 未验证状态，检测结果仍显示在面板中。确认泄露时仍会阻断网络。"
             : "WebRTC 未验证不会被当作泄露。发现非 VPN 出口的公网候选地址时会触发阻断。";
-        ConnectionsText.Text = report.Network.ActiveConnections.Count == 0
-            ? "暂无已建立 TCP 连接"
-            : string.Join(Environment.NewLine, report.Network.ActiveConnections);
-        LastCheckText.Text = $"最近检查：{report.ObservedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}（{report.Network.LastCycleDurationMs} ms）";
+        ConnectionsText.Text = _monitor.TcpCount is null ? _monitor.Caption(GuardianCheckIds.ActiveConnections, "未采集")
+            : string.Join(Environment.NewLine, report.Network.ActiveConnections.Prepend(_monitor.Connections));
+        LastCheckText.Text = _monitor.Expired > 0
+            ? $"{_monitor.Expired} 项已过期，请复检 · 上次报告 {report.ObservedAt.ToLocalTime():HH:mm:ss}"
+            : $"最近报告 {report.ObservedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss} · {_monitor.Duration}";
         UpdateCompactWindow();
 
         if (_blocked)
@@ -1059,9 +1199,14 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RenderWfpBadge(string state, string detail)
+    private void RenderDashboard(int blockingCount) =>
+        DashboardScroll.DataContext = new DashboardView(_monitor, blockingCount, key => (WpfBrush)FindResource(key));
+
+    private void RenderWfpBadge(string state, string detail, string ruleSummary)
     {
-        WfpDetailText.Text = string.IsNullOrWhiteSpace(detail) ? $"WFP 状态：{state}" : detail;
+        WfpDetailText.Text = string.IsNullOrWhiteSpace(detail)
+            ? $"WFP 状态：{state} · {ruleSummary}"
+            : $"{detail} · {ruleSummary}";
         switch (state?.Trim().ToLowerInvariant())
         {
             case "active":
@@ -1073,6 +1218,12 @@ public partial class MainWindow : Window
                 WfpBadgeText.Text = "WFP：已过期";
                 WfpBadgeText.Foreground = (WpfBrush)FindResource("StatusWarnBrush");
                 WfpBadgeBorder.Background = (WpfBrush)FindResource("StatusWarnBackgroundBrush");
+                break;
+            case "unknown":
+            case "unavailable":
+                WfpBadgeText.Text = "WFP：未验证";
+                WfpBadgeText.Foreground = (WpfBrush)FindResource("StatusUnknownBrush");
+                WfpBadgeBorder.Background = (WpfBrush)FindResource("StatusUnknownBackgroundBrush");
                 break;
             default:
                 WfpBadgeText.Text = _config.WfpStrictEnabled ? "WFP：待启用" : "WFP：未启用";
@@ -1298,13 +1449,13 @@ public partial class MainWindow : Window
                 _stateStore.Save(state);
             }
 
-            Render(report);
+            if (ReferenceEquals(_lastReport, report)) Render(report);
             return;
         }
 
         _timezoneOperationError = string.Empty;
         TimezoneStatusText.Text = $"已临时切换：{target}，退出时恢复 {originalTimezone}";
-        ApplyTimezoneResultToReport(report, target);
+        if (ReferenceEquals(_lastReport, report)) ApplyTimezoneResultToReport(report, target);
     }
 
     private void ApplyTimezoneResultToReport(GuardianReport report, string target)

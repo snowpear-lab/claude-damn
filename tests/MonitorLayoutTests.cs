@@ -1,0 +1,373 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Threading;
+using System.Xml.Linq;
+using ClaudeDesktopGuardian.App;
+using ClaudeDesktopGuardian.Core;
+
+internal static class MonitorLayoutTests
+{
+    internal static object ParseAppXaml(XElement root)
+    {
+        var appAssembly = typeof(DashboardView).Assembly.GetName().Name;
+        var localNamespace = $"clr-namespace:{typeof(DashboardView).Namespace}";
+        return XamlReader.Parse(root.ToString().Replace($"\"{localNamespace}\"", $"\"{localNamespace};assembly={appAssembly}\""));
+    }
+
+    internal static void Run(GuardianReport report, ResourceDictionary resources, string path, List<string> failures)
+    {
+        var config = GuardianConfig.CreateDefault();
+        var checks = report.Checks.Select(check => check with
+        {
+            Evidence = new Dictionary<string, string> { ["collection_state"] = "collected" },
+            ObservedAt = report.ObservedAt
+        }).ToArray();
+        var sample = report with
+        {
+            Checks = checks,
+            Network = report.Network with
+            {
+                IpDriftCount48h = 1,
+                LastCycleDurationMs = 1230,
+                UdpEndpoints = null,
+                StunResults = new[]
+                {
+                    new StunResult("example", 3478, "ok", "203.0.113.10", ""),
+                    new StunResult("example", 19302, "unknown", "", "")
+                }
+            }
+        };
+        var metrics = new MonitorSnapshot(sample, config);
+        if (metrics.TcpCount != 0 || metrics.UdpCount is not null || metrics.UniqueIps != 1 || metrics.StunRate != "50%")
+            failures.Add("监控应区分零连接和未知 UDP 端点，按不同 IP 数和 STUN 结果统计");
+        var expired = new MonitorSnapshot(EvidenceFreshness.AfterTimeout(sample, 45000), config);
+        if (expired.TcpCount is not null || expired.UniqueIps is not null || expired.StunRate != "—")
+            failures.Add("超时后不得继续展示旧连接、出口数量和 STUN 比例");
+        var mixed = Enum.GetValues<CheckStatus>().Select((status, index) => checks[index] with { Status = status }).ToArray();
+        var summary = new MonitorSnapshot(sample with { Checks = mixed }, config);
+        if (summary.PassRate != "25%" || summary.Included != 4 || summary.Rows.Count(row => row.IsIssue) != 3)
+            failures.Add("通过率应排除跳过项，异常筛选应保留未验证、警告和失败");
+        var issues = summary.SelectRows(CheckFilter.Issues, null);
+        if (issues.Rows.Count != 3 || issues.Selected?.Check.Status != CheckStatus.Fail ||
+            summary.Rows.Any(row => summary.SelectRows(CheckFilter.All, row.Check.Id).Selected != row))
+            failures.Add("查看异常应优先定位失败项，直接进入检测项应准确选中对应记录");
+        foreach (var filter in CheckFilter.Options.Where(option => option.Status.HasValue))
+        {
+            var filtered = summary.SelectRows(filter, mixed[0].Id);
+            if (filtered.Rows.Count != 1 || filtered.Selected?.Check.Status != filter.Status ||
+                !filtered.Summary.Contains("1 / 5"))
+                failures.Add($"{filter.Title} 筛选应只展示对应状态并更新计数和选中项");
+        }
+        var disabled = new MonitorSnapshot(sample with { Checks = checks.Select(check => check with { Status = CheckStatus.Skip }).ToArray() }, config);
+        if (disabled.PassRate != "—" || disabled.StunRate != "—" || disabled.UniqueIps.HasValue)
+            failures.Add("全部跳过时不应显示通过率或推断数值");
+        var empty = disabled.SelectRows(CheckFilter.Issues, mixed[0].Id);
+        if (empty.Selected is not null || empty.Rows.Count != 0 || !empty.EmptyMessage.Contains("没有警告"))
+            failures.Add("异常已消除时应清空选中项并显示提示");
+        var readings = new MonitorSnapshot(sample with
+        {
+            Network = sample.Network with
+            {
+                CurrentWindowsTimezone = "UTC",
+                ExitWindowsTimezone = "India Standard Time",
+                IpReputation = new IpReputationRecord(report.ObservedAt, Score: 0, IsHosting: false, BlacklistCount: 0)
+            }
+        }, config).Rows.ToDictionary(row => row.Check.Id);
+        if (readings[GuardianCheckIds.Timezone].Value != $"相差 {5.5:0.##} h" ||
+            readings[GuardianCheckIds.IpRepScore].Value != "0 分" ||
+            readings[GuardianCheckIds.IpRepHosting].Value != "否" ||
+            readings[GuardianCheckIds.IpRepBlacklist].Value != "0 项")
+            failures.Add("时差应保留半小时偏移，零风险分、零命中与否定标记应正常显示");
+        var cached = new MonitorSnapshot(sample with
+        {
+            Checks = checks.Select(check => check.Id == GuardianCheckIds.WebRtc ? check with { IsCached = true } : check).ToArray()
+        }, config);
+        if (cached.Cached != 1 || !cached.Caption(GuardianCheckIds.WebRtc, "1/2").Contains("缓存") ||
+            !cached.Rows.Single(row => row.Check.Id == GuardianCheckIds.WebRtc).Source.Contains("缓存"))
+            failures.Add("缓存的 STUN 结果必须在摘要与检查行标明来源");
+        var partial = new MonitorSnapshot(EvidenceFreshness.AfterSingleCheckFailure(sample, GuardianCheckIds.ActiveConnections, 800, false), config);
+        if (partial.TcpCount.HasValue || partial.StunRate != "50%")
+            failures.Add("单项复检失败只影响对应读数");
+
+        XNamespace wpf = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        var window = XElement.Load(path);
+        if (window.Element(wpf + "WindowChrome.WindowChrome") is not null ||
+            window.Attribute("WindowStyle")?.Value is not (null or "SingleBorderWindow") ||
+            window.Attribute("ResizeMode")?.Value is not (null or "CanResize" or "CanResizeWithGrip"))
+            failures.Add("主窗口应保留 Windows 原生标题栏及最小化、最大化和关闭按钮");
+        var root = window.Element(wpf + "Grid")!;
+        foreach (var field in root.Descendants().Where(element => element.Name.LocalName is "TextBox" or "PasswordBox" or "ComboBox"))
+            if (field.Attribute("AutomationProperties.Name") is null && field.Attribute("AutomationProperties.LabeledBy") is null)
+                failures.Add($"输入框缺少可供屏幕阅读器识别的名称：{field.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName == "Name")}");
+        root.Add(new XAttribute(XNamespace.Xmlns + "x", "http://schemas.microsoft.com/winfx/2006/xaml"));
+        root.Add(new XAttribute(XNamespace.Xmlns + "core", window.GetNamespaceOfPrefix("core")!));
+        root.Add(new XAttribute(XNamespace.Xmlns + "ui", window.GetNamespaceOfPrefix("ui")!));
+        root.Elements().Where(element => element.Name.LocalName == "WebView2").Remove();
+        root.Descendants().Attributes().Where(attribute => attribute.Name.LocalName is "Click" or "SelectionChanged").Remove();
+        root.Descendants(wpf + "Image").Attributes("Source").Remove();
+        var app = new Application { Resources = resources };
+        try
+        {
+            var grid = (Grid)ParseAppXaml(root);
+            grid.Background = (Brush)resources["WindowBrush"];
+            TextElement.SetForeground(grid, (Brush)resources["TextBrush"]);
+            TextElement.SetFontFamily(grid, new FontFamily(window.Attribute("FontFamily")!.Value));
+            TextElement.SetFontSize(grid, 13);
+            TextOptions.SetTextFormattingMode(grid, TextFormattingMode.Display);
+            grid.UseLayoutRounding = true;
+            var list = (ListView)grid.FindName("ChecksList");
+            var filters = (ListBox)grid.FindName("CheckFilters");
+            filters.ItemsSource = CheckFilter.Options;
+            filters.SelectedItem = CheckFilter.All;
+            var tabs = (TabControl)grid.FindName("MainTabControl");
+            var home = (TabItem)grid.FindName("HomeTab");
+            var details = (TabItem)grid.FindName("ChecksTab");
+            var dashboard = (ScrollViewer)grid.FindName("DashboardScroll");
+            var groups = (ItemsControl)grid.FindName("DashboardGroups");
+            DashboardView View(MonitorSnapshot? snapshot) => new(snapshot, 0, key => (Brush)resources[key]);
+            var pending = View(null);
+            if (pending.Groups.SelectMany(group => group.Items).Count(item => !item.HasResult) != 24 ||
+                pending.PassRate != "—" || pending.Counts.Any(counter => counter.Value != "—" || counter.HasResult) ||
+                pending.Metrics.Any(metric => metric.HasResult))
+                failures.Add("未开始检测时应展示全部待检测项，不能给出推测读数");
+            if (View(disabled).Counts.Count(counter => counter.HasResult) != 1)
+                failures.Add("状态计数为零时不应开放无结果的入口");
+            if (View(expired).Ring[0] != 0 || !View(expired).Summary.Contains("超时") || View(disabled).Ring[0] != 0)
+                failures.Add("超时或全部跳过时不应绘制通过率进度");
+            var dashboardSnapshot = new MonitorSnapshot(sample with { Checks = mixed.Concat(checks.Skip(mixed.Length)).ToArray() }, config);
+            var complete = View(dashboardSnapshot);
+            var extra = View(new MonitorSnapshot(sample with { Checks = checks.Append(checks[0] with { Id = "extra" }).ToArray() }, config));
+            if (!extra.Groups.SelectMany(group => group.Items).Any(item => item.Id == "extra" && item.HasResult))
+                failures.Add("报告中新增的检测项也应在首页显示");
+            var items = complete.Groups.SelectMany(group => group.Items).ToArray();
+            if (items.Length != 24 || items.Any(item => !item.HasResult) || !items.Select(item => item.Id).Order().SequenceEqual(checks.Select(check => check.Id).Order()))
+                failures.Add("首页每个检测项都应对应唯一的报告结果");
+            dashboard.DataContext = complete;
+            list.ItemsSource = dashboardSnapshot.Rows;
+            ((TextBlock)grid.FindName("ChecksPlaceholder")).Visibility = Visibility.Collapsed;
+            ((TextBlock)grid.FindName("CheckSummaryText")).Text = dashboardSnapshot.SelectRows(CheckFilter.All, null).Summary;
+            ((TextBlock)grid.FindName("LastCheckText")).Text = "最近报告 2026-12-12 10:20:30 · 1.23 s";
+            ((TextBlock)grid.FindName("WfpBadgeText")).Text = "WFP：未启用";
+            var strip = (ItemsControl)grid.FindName("MetricStrip");
+            var checkButton = (Button)grid.FindName("CheckButton");
+            ((TextBlock)grid.FindName("DnsText")).Text = "1 个服务器";
+            ((TextBlock)grid.FindName("AdapterText")).Text = "WireGuard";
+            ((TextBlock)grid.FindName("ProcessText")).Text = "1 个进程";
+            ((TextBlock)grid.FindName("ExitIpText")).Text = "203.0.113.10 / US";
+            ((TextBlock)grid.FindName("DnsSubText")).Text = "192.0.2.10";
+            ((TextBlock)grid.FindName("ExitIpv6Text")).Text = "IPv6 出口：未启用";
+            ((TextBlock)grid.FindName("ProxyClientText")).Text = "代理客户端运行中";
+            ((TextBlock)grid.FindName("ProtectionStateText")).Text = "异常";
+            ((TextBlock)grid.FindName("ProtectionStateText")).Foreground = (Brush)resources["StatusErrorBrush"];
+            ((Border)grid.FindName("ProtectionStateBorder")).Background = (Brush)resources["StatusErrorBackgroundBrush"];
+            ((TextBlock)grid.FindName("UpdateStatusText")).Text = "已启用自动检查更新";
+            var policy = (ComboBox)grid.FindName("WebRtcPolicyCombo");
+            var policyTitle = WebRtcPolicies.DisplayName(WebRtcPolicies.Proxy);
+            policy.ItemsSource = new[] { new { Label = policyTitle, Key = WebRtcPolicies.Proxy } };
+            policy.SelectedIndex = 0;
+            var mini = XElement.Load(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path)!, "MiniStatusWindow.xaml"));
+            var miniRoot = mini.Element(wpf + "Border")!;
+            miniRoot.Add(new XAttribute(XNamespace.Xmlns + "x", mini.GetNamespaceOfPrefix("x")!));
+            miniRoot.Attribute("MouseLeftButtonDown")!.Remove();
+            miniRoot.Descendants().Attributes("Click").Remove();
+            var panel = (Border)ParseAppXaml(miniRoot);
+            var miniSize = new Size((double)mini.Attribute("Width")!, (double)mini.Attribute("Height")!);
+            panel.Measure(miniSize);
+            panel.Arrange(new Rect(miniSize));
+            panel.UpdateLayout();
+            var open = (Button)panel.FindName("OpenButton");
+            var last = (TextBlock)panel.FindName("LastCheckText");
+            if (open.ActualHeight < 24 || open.ActualWidth > 100 || last.TranslatePoint(new Point(0, last.ActualHeight), panel).Y > miniSize.Height)
+                failures.Add("小窗面板按钮尺寸或布局异常");
+            foreach (var size in new[] { new Size(904, 601), new Size(1224, 791), new Size(1584, 900) })
+            {
+                tabs.SelectedItem = home;
+                grid.Measure(size);
+                grid.Arrange(new Rect(size));
+                grid.UpdateLayout();
+                var homeHighlight = (Border)home.Template.FindName("TabSelection", home);
+                if (!WaitForRender(() => homeHighlight.Opacity == 1)) failures.Add($"{size} 下首页缺少选中背景");
+                var face = (Grid)checkButton.Template.FindName("Face", checkButton);
+                var tint = (Border)checkButton.Template.FindName("Tint", checkButton);
+                if (!VisualStateManager.GoToState(checkButton, "MouseOver", true) || !WaitForRender(() => tint.Opacity > 0))
+                    failures.Add($"{size} 下检查按钮未显示悬停状态");
+                if (!VisualStateManager.GoToState(checkButton, "Pressed", true) || !WaitForRender(() => ((ScaleTransform)face.RenderTransform).ScaleX == 0.97))
+                    failures.Add($"{size} 下检查按钮按下时没有缩小");
+                if (!VisualStateManager.GoToState(checkButton, "Normal", true) ||
+                    !WaitForRender(() => ((ScaleTransform)face.RenderTransform).ScaleX == 1 && tint.Opacity == 0))
+                    failures.Add($"{size} 下松开检查按钮后未恢复");
+                checkButton.IsEnabled = false;
+                ButtonVisuals.SetIsBusy(checkButton, true);
+                var spinner = (FrameworkElement)checkButton.Template.FindName("Spinner", checkButton);
+                if (spinner.Visibility != Visibility.Visible) failures.Add("检查按钮没有显示加载状态");
+                if (ControlMotion.Enabled && !WaitForRender(() => ((RotateTransform)spinner.RenderTransform).Angle > 0))
+                    failures.Add($"{size} 下加载图标没有旋转");
+                ButtonVisuals.SetIsBusy(checkButton, false);
+                if (spinner.Visibility != Visibility.Collapsed || !WaitForRender(() => !spinner.RenderTransform.HasAnimatedProperties))
+                    failures.Add("检查完成后未停止加载动画并恢复图标");
+                checkButton.ClearValue(UIElement.IsEnabledProperty);
+                var tiles = Children<Button>(groups).ToArray();
+                if (tiles.Length != items.Length || tiles.Any(button => button.ActualHeight < 25 || button.ActualWidth < 160 ||
+                    button.TranslatePoint(new Point(0, button.ActualHeight), dashboard).Y > dashboard.ActualHeight + 0.5 ||
+                    button.Tag is not string id || !items.Any(item => item.Id == id && button.IsEnabled == item.HasResult)))
+                    failures.Add($"{size} 下首页检测项缺失或不可点击");
+                if (tabs.TabStripPlacement != Dock.Left || tabs.Items.Count != 5 ||
+                    tabs.Items.Cast<TabItem>().Any(tab => tab.ActualHeight < 32 ||
+                        tab.TranslatePoint(new Point(tab.ActualWidth, 0), grid).X > grid.ColumnDefinitions[0].ActualWidth))
+                    failures.Add($"{size} 下侧边导航不可用");
+                if (strip.Items.Count != 4 || !Children<TextBlock>(strip).Any(block => block.Text == "50%") ||
+                    ((ItemsControl)grid.FindName("StatusCounts")).Items.Count != 5 ||
+                    ((TextBlock)grid.FindName("PassRateText")).Text != complete.PassRate)
+                    failures.Add($"{size} 下未显示各状态数量、通过率和网络指标");
+                var counters = Children<Button>((ItemsControl)grid.FindName("StatusCounts")).ToArray();
+                if (counters.Length != 5 || counters.Any(button => button.Tag is not CheckFilter filter ||
+                    button.ActualWidth < 46 || !button.IsEnabled || button.DataContext is not DashboardView.Counter counter ||
+                    dashboardSnapshot.SelectRows(filter, null).Rows.Count != counter.Count))
+                    failures.Add($"{size} 下状态计数按钮应能打开对应的检测结果");
+                if (Children<Button>(strip).Count(button => button.IsEnabled && button.Tag is string id &&
+                    items.Any(item => item.Id == id)) != 4)
+                    failures.Add($"{size} 下网络指标应直接定位到相关检测项");
+                tabs.SelectedItem = details;
+                grid.UpdateLayout();
+                if (((TextBlock)grid.FindName("RoutingScopeText")).ActualWidth < 100 ||
+                    ((TextBox)grid.FindName("NetworkHistoryBox")).ActualWidth < 100 ||
+                    ((ComboBox)grid.FindName("HistoryRangeBox")).Items.Count != 3)
+                    failures.Add($"{size} 下保护范围或网络历史不可用");
+                var detailsHighlight = (Border)details.Template.FindName("TabSelection", details);
+                if (!WaitForRender(() => homeHighlight.Opacity == 0 && detailsHighlight.Opacity == 1))
+                    failures.Add($"{size} 下侧栏选中背景未随页面切换");
+                var segments = Children<ListBoxItem>(filters).ToArray();
+                if (segments.Length != CheckFilter.Options.Count || segments.Any(segment =>
+                    segment.ActualHeight < 24 || segment.ActualWidth < 40 ||
+                    segment.TranslatePoint(new Point(segment.ActualWidth, 0), filters).X > filters.ActualWidth + 0.5))
+                    failures.Add($"{size} 下分段筛选项缺失或被裁切");
+                filters.SelectedItem = CheckFilter.Issues;
+                grid.UpdateLayout();
+                var selectedSegment = (ListBoxItem)filters.ItemContainerGenerator.ContainerFromItem(CheckFilter.Issues);
+                var highlight = (Border)selectedSegment.Template.FindName("Selection", selectedSegment);
+                if (!WaitForRender(() => highlight.Opacity == 1)) failures.Add($"{size} 下选中的筛选项未高亮");
+                filters.SelectedItem = CheckFilter.All;
+                if (!WaitForRender(() => highlight.Opacity == 0)) failures.Add($"{size} 下旧的筛选项仍然高亮");
+                var toggle = (CheckBox)grid.FindName("IgnoreWebRtcCheckBox");
+                var thumb = (FrameworkElement)toggle.Template.FindName("Thumb", toggle);
+                toggle.IsChecked = true;
+                if (!WaitForRender(() => ((TranslateTransform)thumb.RenderTransform).X == 13))
+                    failures.Add($"{size} 下开启时滑块没有移至右侧");
+                toggle.IsChecked = false;
+                if (!WaitForRender(() => ((TranslateTransform)thumb.RenderTransform).X == 0))
+                    failures.Add($"{size} 下关闭时滑块没有返回左侧");
+                var buttons = Children<Button>(list).Where(button => button.Content?.ToString() == "复检").ToArray();
+                if (buttons.Length == 0 || buttons.Any(button => button.TranslatePoint(new Point(button.ActualWidth, 0), list).X > list.ActualWidth + 0.5))
+                    failures.Add($"{size} 下复检按钮不可见或超出列表");
+                if (buttons.Length > 0)
+                {
+                    var retest = buttons[0];
+                    var width = retest.ActualWidth;
+                    ButtonVisuals.SetIsBusy(retest, true);
+                    grid.UpdateLayout();
+                    if (retest.IsEnabled || retest.ActualWidth != width || ButtonVisuals.GetIcon(retest) is null)
+                        failures.Add($"{size} 下复检时应保留按钮宽度并禁用重复点击");
+                    ButtonVisuals.SetIsBusy(retest, false);
+                    if (!retest.IsEnabled) failures.Add("复检完成后按钮仍被禁用");
+                }
+                var quick = (Button)grid.FindName("BtnEnableWfpQuick");
+                var quickWidth = quick.ActualWidth;
+                ButtonVisuals.SetIsBusy(quick, true);
+                grid.UpdateLayout();
+                if (quick.ActualWidth != quickWidth || ((ContentPresenter)quick.Template.FindName("Label", quick)).Visibility != Visibility.Hidden)
+                    failures.Add($"{size} 下纯文字按钮的加载状态挤占了其他按钮的位置");
+                ButtonVisuals.SetIsBusy(quick, false);
+                foreach (var button in new[] { "CheckButton", "RecoverButton", "BtnLaunchClaude", "BtnCopyEvidence" })
+                {
+                    var control = (Button)grid.FindName(button);
+                    var end = control.TranslatePoint(new Point(control.ActualWidth, control.ActualHeight), grid);
+                    if (control.ActualWidth < 24 || end.X > grid.ActualWidth + 0.5 || end.Y > grid.ActualHeight + 0.5)
+                        failures.Add($"{size} 下 {button} 被裁切，末端 {end.X:R}, {end.Y:R}，容器 {grid.ActualWidth:R}, {grid.ActualHeight:R}");
+                }
+                tabs.SelectedItem = grid.FindName("AccountsTab");
+                grid.UpdateLayout();
+                if (((Button)grid.FindName("BtnRefreshAccounts")).ActualWidth < 70)
+                    failures.Add($"{size} 下刷新槽位按钮被裁切");
+                tabs.SelectedItem = grid.FindName("SettingsTab");
+                grid.UpdateLayout();
+                if (!Children<TextBlock>(policy).Any(text => text.Text == policyTitle) ||
+                    policy.ToolTip?.ToString()?.Contains(policyTitle) != true)
+                    failures.Add($"{size} 下未显示下拉框中的完整选项名称");
+                var disclosure = Children<Expander>(grid).Single();
+                var domainList = (TextBlock)grid.FindName("DomainListText");
+                var disclosureButton = Children<System.Windows.Controls.Primitives.ToggleButton>(disclosure).Single();
+                disclosureButton.IsChecked = true;
+                grid.UpdateLayout();
+                if (!disclosure.IsExpanded || domainList.ActualHeight <= 0)
+                    failures.Add($"{size} 下域名清单无法展开");
+                disclosureButton.IsChecked = false;
+                if (disclosure.IsExpanded) failures.Add($"{size} 下域名清单无法收起");
+                if (((Button)grid.FindName("BtnSaveSettings")).ActualWidth < 120 ||
+                    ((Button)grid.FindName("BtnPreviousSettings")).ActualWidth < 70 ||
+                    ((Button)grid.FindName("BtnPreviewDraft")).ActualWidth < 120 ||
+                    ((TextBox)grid.FindName("ClaudeDomainsBox")).ActualWidth < 50 ||
+                    ((TextBox)grid.FindName("RoutingKeyBox")).ActualWidth < 100 ||
+                    ((TextBox)grid.FindName("ClashProxyGroupBox")).ActualWidth < 50)
+                    failures.Add($"{size} 下防护设置控件宽度不足");
+                tabs.SelectedItem = grid.FindName("ToolsTab");
+                grid.UpdateLayout();
+                var tools = (ScrollViewer)grid.FindName("ToolScroll");
+                var actions = Children<Button>(tools).Where(button => button.Style == resources["ToolActionStyle"]).ToArray();
+                if (actions.Length != 12 || actions.Any(button => ButtonVisuals.GetIcon(button) is null ||
+                    Children<ContentPresenter>(button).Any(presenter =>
+                        presenter.TranslatePoint(new Point(presenter.ActualWidth, 0), button).X > button.ActualWidth + 0.5)))
+                    failures.Add($"{size} 下维护工具的图标或操作名称缺失");
+                var console = (TextBox)grid.FindName("ToolOutputTextBox");
+                tools.ScrollToEnd();
+                grid.UpdateLayout();
+                var bottom = console.TranslatePoint(new Point(0, console.ActualHeight), tools).Y;
+                if (console.ActualHeight < 36 || bottom > tools.ActualHeight + 0.5)
+                    failures.Add($"{size} 下维护工具的输出区域不可读，高度 {console.ActualHeight}，底部 {bottom}，可见高度 {tools.ActualHeight}");
+                tabs.SelectedItem = details;
+                grid.UpdateLayout();
+            }
+            var brushNames = new[] { "Ok", "Warn", "Error", "Unknown", "Skip" };
+            for (var index = 0; index < mixed.Length; index++)
+            {
+                var badge = Children<TextBlock>(list).First(block => block.Text == mixed[index].StatusLabel);
+                var key = "Status" + brushNames[index];
+                if (badge.Foreground != resources[key + "Brush"] || badge.Parent is not Border border ||
+                    border.Background != resources[key + "BackgroundBrush"])
+                    failures.Add($"{mixed[index].StatusLabel} 的前景或背景未应用对应状态颜色");
+            }
+        }
+        finally
+        {
+            app.Shutdown();
+        }
+    }
+
+    private static bool WaitForRender(Func<bool> ready)
+    {
+        if (ready()) return true;
+        var frame = new DispatcherFrame();
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        timer.Tick += (_, _) =>
+        {
+            if (ready() || elapsed.ElapsedMilliseconds > 1500) frame.Continue = false;
+        };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+        timer.Stop();
+        return ready();
+    }
+
+    private static IEnumerable<Target> Children<Target>(DependencyObject parent) where Target : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is Target match) yield return match;
+            foreach (var descendant in Children<Target>(child)) yield return descendant;
+        }
+    }
+}

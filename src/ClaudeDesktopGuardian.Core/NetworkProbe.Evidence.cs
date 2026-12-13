@@ -15,6 +15,8 @@ public sealed partial class WindowsEnvironmentProbe
     private DateTimeOffset _cycleStartedAt;
     private IReadOnlyList<string> _connections = Array.Empty<string>();
     private IReadOnlyList<TransportEndpoint> _udpEndpoints = Array.Empty<TransportEndpoint>();
+    private IReadOnlyList<TransportEndpoint> _tcpEndpoints = Array.Empty<TransportEndpoint>();
+    private IReadOnlyList<ClaudeRouteRow>? _lastRoutingRows;
     private IReadOnlyList<string> _publicIpv6Routes = Array.Empty<string>();
     private IReadOnlyList<string> _lastProbeDestinations = Array.Empty<string>();
     private bool _adapterHasIpv6Route;
@@ -93,6 +95,7 @@ public sealed partial class WindowsEnvironmentProbe
         _observations[GuardianCheckIds.ActiveConnections] = connections.Observation;
         _observations[GuardianCheckIds.Ipv6] = routeTable.Observation;
         _udpEndpoints = connections.Udp;
+        _tcpEndpoints = connections.Tcp;
         _connections = connections.Tcp.Select(endpoint =>
             $"{endpoint.ProcessId} [{endpoint.RemoteAddress}]:{endpoint.RemotePort}").ToArray();
         var ipv4Index = adapter is null ? -1 : GetIpv4InterfaceIndex(adapter);
@@ -123,6 +126,7 @@ public sealed partial class WindowsEnvironmentProbe
 
     private void InvalidateCachedEvidence()
     {
+        _httpsCooldown.Reset();
         _lastIpv4Trace = TraceResolution.Empty;
         _lastTunDirectTrace = TraceResolution.Empty;
         _lastIpv6Trace = TraceResolution.Empty;
@@ -133,6 +137,7 @@ public sealed partial class WindowsEnvironmentProbe
         _lastClaudeHttps = new Dictionary<string, string>();
         _lastAsn = ("", "", "尚未采集");
         _lastClashAudit = null;
+        _lastRoutingRows = null;
         _lastIpReputation = null;
         _lastIpReputationError = "网络上下文已变化，等待刷新";
         _lastProbeDestinations = Array.Empty<string>();
@@ -158,18 +163,19 @@ public sealed partial class WindowsEnvironmentProbe
 
     private NetworkSnapshot CompleteEvidence(NetworkSnapshot snapshot)
     {
+        var observations = new Dictionary<string, CollectionObservation>(_observations);
         if (snapshot.HasIpv6 && _publicIpv6Routes.Count == 0 &&
             _observations.TryGetValue(GuardianCheckIds.Ipv6, out var routeObservation))
         {
             var exitObservation6 = _observations.GetValueOrDefault("ipv6-egress");
-            _observations[GuardianCheckIds.Ipv6] = new(routeObservation.Succeeded && exitObservation6?.Succeeded == true,
+            observations[GuardianCheckIds.Ipv6] = new(routeObservation.Succeeded && exitObservation6?.Succeeded == true,
                 exitObservation6 is not null && exitObservation6.ObservedAt < routeObservation.ObservedAt
                     ? exitObservation6.ObservedAt : routeObservation.ObservedAt,
                 !routeObservation.Succeeded ? routeObservation.Error : exitObservation6?.Error ?? "缺少 IPv6 出口证据",
                 exitObservation6?.IsCached == true);
         }
         if (_observations.TryGetValue(GuardianCheckIds.EgressIp, out var exitObservation))
-            _observations[GuardianCheckIds.IpConsistency] = exitObservation;
+            observations[GuardianCheckIds.IpConsistency] = exitObservation;
         DestinationRoute[] routes;
         lock (_routeContext?.Results ?? new List<DestinationRoute>())
             routes = _routeContext?.Results.ToArray() ?? Array.Empty<DestinationRoute>();
@@ -180,9 +186,10 @@ public sealed partial class WindowsEnvironmentProbe
             .ToArray();
         return snapshot with
         {
-            Observations = new Dictionary<string, CollectionObservation>(_observations),
+            Observations = observations,
             CapturedAt = _clock.UtcNow,
             UdpEndpoints = _udpEndpoints,
+            TcpEndpoints = _tcpEndpoints,
             DestinationRoutes = routes,
             NetworkContext = _networkContext,
             ContextChanged = _contextChanged

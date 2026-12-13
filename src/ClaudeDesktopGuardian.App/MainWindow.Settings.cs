@@ -10,6 +10,18 @@ public partial class MainWindow
 {
     private void InitializeSettingsUi()
     {
+        ClaudeDomainsBox.TextChanged += (_, _) => RefreshDomainList();
+        RoutingCheckBox.Checked += (_, _) => RefreshDomainList();
+        RoutingCheckBox.Unchecked += (_, _) => RefreshDomainList();
+        foreach (var field in new[] { ClaudeDomainsBox, RoutingKeyBox, ExpectedIpBox, VpnPatternBox, FlClashControllerBox, ClashProxyGroupBox })
+            field.TextChanged += (_, _) => InvalidateDraft();
+        foreach (var field in new[] { RoutingCheckBox, WfpStrictCheckBox, WfpLoopbackCheckBox, TcpOnlyCheckBox })
+        {
+            field.Checked += (_, _) => InvalidateDraft();
+            field.Unchecked += (_, _) => InvalidateDraft();
+        }
+        ProxyClientModeCombo.SelectionChanged += (_, _) => InvalidateDraft();
+        RefreshDomainList();
         ProxyClientModeCombo.ItemsSource = ProxyClientModes.All
             .Select(key => new ProxyModeOption(key, ProxyClientModes.DisplayName(key)))
             .ToArray();
@@ -39,7 +51,7 @@ public partial class MainWindow
 
     private void MainTabControl_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
-        if (!ReferenceEquals(e.OriginalSource, MainTabControl) || _operationInProgress)
+        if (!ReferenceEquals(e.OriginalSource, MainTabControl) || OperationInProgress)
         {
             return;
         }
@@ -59,10 +71,13 @@ public partial class MainWindow
         ClashProxyGroupBox.Text = cfg.ClashProxyGroup;
         LightIntervalBox.Text = cfg.LightIntervalSeconds.ToString(CultureInfo.InvariantCulture);
         FullIntervalBox.Text = cfg.FullIntervalMinutes.ToString(CultureInfo.InvariantCulture);
+        ClaudeDomainsBox.Text = string.Join(Environment.NewLine, cfg.ClaudeDomains ?? Array.Empty<string>());
 
         WfpStrictCheckBox.IsChecked = cfg.WfpStrictEnabled;
         WfpLoopbackCheckBox.IsChecked = cfg.WfpAllowLoopback;
         TcpOnlyCheckBox.IsChecked = cfg.TcpOnlyEnabled;
+        RoutingCheckBox.IsChecked = cfg.ClaudeRoutingEnabled;
+        RoutingKeyBox.Text = cfg.RoutingGatewayPublicKey ?? "";
         AllowOptionalFailuresCheckBox.IsChecked = cfg.AllowOptionalFailures;
         LoggingEnabledCheckBox.IsChecked = cfg.LoggingEnabled;
 
@@ -79,16 +94,14 @@ public partial class MainWindow
         IpRepThresholdBox.Text = (cfg.IpReputation?.Threshold ?? 25).ToString("0.#", CultureInfo.InvariantCulture);
         IpRepCacheDaysBox.Text = (cfg.IpReputation?.CacheDays ?? 7).ToString(CultureInfo.InvariantCulture);
 
-        if (updateBaseline)
-        {
-            _uiBaselineConfig = cfg;
-            _settingsResetPending = false;
-        }
+        _settingsDraftBase = updateBaseline ? null : cfg;
+        if (updateBaseline) _uiBaselineConfig = cfg;
+        InvalidateDraft();
     }
 
     private bool HasUnsavedSettingsEdits(GuardianConfig baseline)
     {
-        if (_settingsResetPending)
+        if (_settingsDraftBase is not null)
         {
             return true;
         }
@@ -103,9 +116,12 @@ public partial class MainWindow
             !string.Equals(ClashProxyGroupBox.Text, baseline.ClashProxyGroup, StringComparison.Ordinal) ||
             !string.Equals(LightIntervalBox.Text, baseline.LightIntervalSeconds.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal) ||
             !string.Equals(FullIntervalBox.Text, baseline.FullIntervalMinutes.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal) ||
+            !string.Equals(ClaudeDomainsBox.Text, string.Join(Environment.NewLine, baseline.ClaudeDomains ?? Array.Empty<string>()), StringComparison.Ordinal) ||
             (WfpStrictCheckBox.IsChecked == true) != baseline.WfpStrictEnabled ||
             (WfpLoopbackCheckBox.IsChecked == true) != baseline.WfpAllowLoopback ||
             (TcpOnlyCheckBox.IsChecked == true) != baseline.TcpOnlyEnabled ||
+            (RoutingCheckBox.IsChecked == true) != baseline.ClaudeRoutingEnabled ||
+            RoutingKeyBox.Text != (baseline.RoutingGatewayPublicKey ?? "") ||
             (AllowOptionalFailuresCheckBox.IsChecked == true) != baseline.AllowOptionalFailures ||
             (LoggingEnabledCheckBox.IsChecked == true) != baseline.LoggingEnabled ||
             !string.Equals(IpRepUrlBox.Text, baseline.IpReputation?.Url ?? string.Empty, StringComparison.Ordinal) ||
@@ -135,9 +151,15 @@ public partial class MainWindow
         }
 
         _config = reloaded;
+        if (_lastReport is not null)
+        {
+            _lastReport = EvidenceFreshness.AfterFailedCheck(_lastReport, 0, false);
+            Render(_lastReport);
+        }
+        RecordNetworkEvent(NetworkEventKind.SettingsChanged);
         if (_timer is not null)
         {
-            _timer.Interval = TimeSpan.FromSeconds(_config.LightIntervalSeconds);
+            _timer.Interval = MonitorInterval(_config);
         }
 
         if (!HasUnsavedSettingsEdits(_uiBaselineConfig))
@@ -159,7 +181,7 @@ public partial class MainWindow
 
     private async void SaveSettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在保存设置并重新检查…"))
+        if (!TryBeginOperation(sender, "正在保存设置并重新检查…"))
         {
             return;
         }
@@ -198,33 +220,24 @@ public partial class MainWindow
                 .Select(pair => pair.Key)
                 .ToArray();
 
-            var latestDisk = _configStore.Load(out _configFingerprint);
-            _config = latestDisk;
+            var latestDisk = _configStore.Load();
             var previousWfpStrict = latestDisk.WfpStrictEnabled;
             var previousWfpLoopback = latestDisk.WfpAllowLoopback;
 
-            var uiCandidate = _uiBaselineConfig with
+            var uiCandidate = RoutingDraft() with
             {
-                ProxyClientMode = ProxyClientModeCombo.SelectedValue?.ToString() ?? ProxyClientModes.Auto,
                 WebRtcPolicy = WebRtcPolicyCombo.SelectedValue?.ToString() ?? WebRtcPolicies.Proxy,
                 ExpectedExitCountry = ExpectedCountryBox.Text.Trim(),
-                ExpectedExitIp = ExpectedIpBox.Text.Trim(),
                 ExpectedLocale = ExpectedLocaleBox.Text.Trim(),
-                VpnAdapterPattern = VpnPatternBox.Text.Trim(),
-                FlClashController = FlClashControllerBox.Text.Trim(),
-                ClashProxyGroup = ClashProxyGroupBox.Text.Trim(),
                 LightIntervalSeconds = lightSec,
                 FullIntervalMinutes = fullMin,
-                WfpStrictEnabled = WfpStrictCheckBox.IsChecked == true,
-                WfpAllowLoopback = WfpLoopbackCheckBox.IsChecked == true,
-                TcpOnlyEnabled = TcpOnlyCheckBox.IsChecked == true,
                 AllowOptionalFailures = AllowOptionalFailuresCheckBox.IsChecked == true,
                 LoggingEnabled = LoggingEnabledCheckBox.IsChecked == true,
                 DisabledOptionalChecks = disabledOptional,
                 IpReputation = ipRep
             };
 
-            var candidate = _settingsResetPending
+            var candidate = _settingsDraftBase is not null
                 ? GuardianConfigStore.SanitizeAndValidate(uiCandidate, throwOnError: true)
                 : MergeUiEditsOverLatestConfig(_uiBaselineConfig, latestDisk, uiCandidate);
 
@@ -234,8 +247,9 @@ public partial class MainWindow
                 _configStore,
                 cmd => SendHelperAsync(cmd, null));
             _config = savedConfig;
+            RecordNetworkEvent(NetworkEventKind.SettingsChanged);
             _configFingerprint = _configStore.CaptureFingerprint();
-            _timer.Interval = TimeSpan.FromSeconds(_config.LightIntervalSeconds);
+            _timer.Interval = MonitorInterval(_config);
             LoadConfigToUi(_config, updateBaseline: true);
             if (!string.IsNullOrEmpty(tcpOnlyNotice) && tcpOnlyNotice.Contains("未确认", StringComparison.Ordinal))
             {
@@ -265,7 +279,6 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            TcpOnlyCheckBox.IsChecked = _config.TcpOnlyEnabled;
             SettingsStatusText.Text = $"✕ 保存失败：{ex.Message}";
             SettingsStatusText.Foreground = (WpfBrush)FindResource("StatusErrorBrush");
         }
@@ -324,6 +337,9 @@ public partial class MainWindow
             FullIntervalMinutes = candidate.FullIntervalMinutes != baseline.FullIntervalMinutes
                 ? candidate.FullIntervalMinutes
                 : disk.FullIntervalMinutes,
+            ClaudeDomains = !(candidate.ClaudeDomains ?? []).SequenceEqual(baseline.ClaudeDomains ?? [])
+                ? candidate.ClaudeDomains
+                : disk.ClaudeDomains,
             WfpStrictEnabled = candidate.WfpStrictEnabled != baseline.WfpStrictEnabled
                 ? candidate.WfpStrictEnabled
                 : disk.WfpStrictEnabled,
@@ -333,6 +349,10 @@ public partial class MainWindow
             TcpOnlyEnabled = candidate.TcpOnlyEnabled != baseline.TcpOnlyEnabled
                 ? candidate.TcpOnlyEnabled
                 : disk.TcpOnlyEnabled,
+            ClaudeRoutingEnabled = candidate.ClaudeRoutingEnabled != baseline.ClaudeRoutingEnabled
+                ? candidate.ClaudeRoutingEnabled : disk.ClaudeRoutingEnabled,
+            RoutingGatewayPublicKey = (candidate.RoutingGatewayPublicKey ?? "") != (baseline.RoutingGatewayPublicKey ?? "")
+                ? candidate.RoutingGatewayPublicKey : disk.RoutingGatewayPublicKey,
             AllowOptionalFailures = candidate.AllowOptionalFailures != baseline.AllowOptionalFailures
                 ? candidate.AllowOptionalFailures
                 : disk.AllowOptionalFailures,
@@ -346,6 +366,16 @@ public partial class MainWindow
                 ? candidate.IpReputation
                 : disk.IpReputation
         };
+    }
+
+    private static string[]? ParseClaudeDomainsInput(string value)
+    {
+        var domains = value
+            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(item => item.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        return domains.Length == 0 ? null : domains;
     }
 
     private static bool IpReputationChangedInUi(IpReputationConfig? baseline, IpReputationConfig? candidate)
@@ -400,9 +430,27 @@ public partial class MainWindow
         return (saved, string.Empty);
     }
 
+    private void PreviousSettings_Click(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            var previous = _configStore.LoadPrevious();
+            if (HasUnsavedSettingsEdits(_uiBaselineConfig) &&
+                System.Windows.MessageBox.Show("要用上次保存的配置替换当前草稿吗？", "载入旧设置",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            LoadConfigToUi(previous, updateBaseline: false);
+            SettingsStatusText.Text = "已载入上次设置，保存后生效。旧快照不含 API 密钥，数据源变更时请重新填写。";
+            SettingsStatusText.Foreground = (WpfBrush)FindResource("AccentHoverBrush");
+        }
+        catch (Exception)
+        {
+            SettingsStatusText.Text = "暂无可用的上次配置，当前设置未改变。";
+            SettingsStatusText.Foreground = (WpfBrush)FindResource("StatusWarnBrush");
+        }
+    }
+
     private void ResetSettingsButton_Click(object sender, RoutedEventArgs e)
     {
-        _settingsResetPending = true;
         LoadConfigToUi(GuardianConfig.CreateDefault(), updateBaseline: false);
         SettingsStatusText.Text = "已加载默认参数，点击「保存设置并重新检查」后生效。";
         SettingsStatusText.Foreground = (WpfBrush)FindResource("AccentHoverBrush");

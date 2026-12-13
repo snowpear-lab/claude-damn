@@ -198,7 +198,7 @@ internal sealed class HelperCommandDispatcher
                     firewallPolicyEffective = fw.PolicyEffective,
                     tcpOnlyState = tcpOnly.State,
                     tcpOnlyDetail = tcpOnly.Detail,
-                    helperDetail = $"受限命名管道在线（PID={_executor.CurrentProcessId}，组={groupName}）"
+                    helperDetail = $"受限命名管道在线（PID={_executor.CurrentProcessId}，版本 {typeof(HelperCommandDispatcher).Assembly.GetName().Version}，观测于 {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}）"
                 };
             }
 

@@ -107,14 +107,16 @@ public sealed class AccountSlotManager
         string targetSlot,
         bool environmentHealthy,
         string? environmentBlockReason,
-        bool launchAfterSwitch = true) =>
-        RunSerialized(() => SwitchToSlotCore(targetSlot, environmentHealthy, environmentBlockReason, launchAfterSwitch));
+        bool launchAfterSwitch = true,
+        Func<bool>? canLaunch = null) =>
+        RunSerialized(() => SwitchToSlotCore(targetSlot, environmentHealthy, environmentBlockReason, launchAfterSwitch, canLaunch));
 
     private AccountOperationResult SwitchToSlotCore(
         string targetSlot,
         bool environmentHealthy,
         string? environmentBlockReason,
-        bool launchAfterSwitch)
+        bool launchAfterSwitch,
+        Func<bool>? canLaunch)
     {
         var claudeDataDir = ClaudeDataDir;
         targetSlot = targetSlot?.Trim().ToUpperInvariant() ?? string.Empty;
@@ -194,6 +196,7 @@ public sealed class AccountSlotManager
 
             if (launchAfterSwitch)
             {
+                if (canLaunch?.Invoke() == false) return LaunchDeferred(targetSlot);
                 StartClaude();
             }
 
@@ -240,12 +243,16 @@ public sealed class AccountSlotManager
             return restoreKeep;
         }
 
+        if (launchAfterSwitch && canLaunch?.Invoke() == false) return LaunchDeferred(targetSlot);
         var launched = !launchAfterSwitch || StartClaude();
         var suffix = launchAfterSwitch
             ? launched ? "并已启动 Claude" : "（未找到 Claude 启动入口，请手动启动）"
             : string.Empty;
         return new AccountOperationResult(true, $"已切换到账号 {targetSlot} {suffix}".Trim());
     }
+
+    private static AccountOperationResult LaunchDeferred(string slot) =>
+        new(true, $"当前账号为 {slot}，网络状态变化或出口证明过期，未启动 Claude，请重新执行安全启动");
 
     public AccountOperationResult ExportEncryptedSnapshot(string slot, string destinationFile, string password) =>
         RunSerialized(() => ExportEncryptedSnapshotCore(slot, destinationFile, password));

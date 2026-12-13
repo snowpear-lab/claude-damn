@@ -62,7 +62,8 @@ internal static class DetectionEvidenceTests
                      ("403", CheckStatus.Warn), ("429", CheckStatus.Warn), ("500", CheckStatus.Warn) })
         {
             var result = await Evaluate(GuardianCheckIds.ClaudeDomains,
-                healthy with { ClaudeHttps = new Dictionary<string, string> { ["api.anthropic.com"] = value } },
+                healthy with { ClaudeHttps = ClaudeDomainCatalog.ProbeHosts.ToDictionary(host => host,
+                    host => host == "api.anthropic.com" ? value : "200") },
                 config with { ClaudeDomains = new[] { "api.anthropic.com" } });
             Check(result.Status == expected, "HTTPS " + value + " 分类错误");
             if (expected == CheckStatus.Warn)
@@ -94,7 +95,8 @@ internal static class DetectionEvidenceTests
         Check(!ProtectionPolicyEvaluator.EvaluateLaunchGate(blockOnWarnReport, false, false).Allowed,
             "显式开启 BlockOnWarning 时，OptionalResult 的 Warn 应按配置阻断启动");
         var web401 = await Evaluate(GuardianCheckIds.ClaudeDomains,
-            healthy with { ClaudeHttps = new Dictionary<string, string> { ["claude.ai"] = "401" } },
+            healthy with { ClaudeHttps = ClaudeDomainCatalog.ProbeHosts.ToDictionary(host => host,
+                host => host == "claude.ai" ? "401" : "200") },
             config with { ClaudeDomains = new[] { "claude.ai" } });
         Check(web401.Status == CheckStatus.Warn && !web401.Blocking, "仅预期 API 401 可作为正常的需认证响应，且 401 警告默认不阻断");
         var partialHttps = await Evaluate(GuardianCheckIds.ClaudeDomains,

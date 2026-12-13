@@ -1,5 +1,6 @@
 ﻿param(
-    [string]$Version = ''
+    [string]$Version = '',
+    [switch]$Isolated
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,7 +24,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         $Version = $Matches[1]
     }
     else {
-        $Version = '1.0.5'
+        $Version = '1.0.6'
     }
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
@@ -79,20 +80,31 @@ foreach ($psScript in @(
 }
 
 $publish = Join-Path $root 'publish\win-x64'
-$publishRootPrefix = (Join-Path $root 'publish') + '\'
-$lockingProcesses = Get-Process -Name 'ClaudeDesktopGuardian.App', 'ClaudeDesktopGuardian.Helper', 'ClaudeDesktopGuardian.Cli' -ErrorAction SilentlyContinue |
-    Where-Object {
-        $procPath = try { $_.Path } catch { $null }
-        -not [string]::IsNullOrWhiteSpace($procPath) -and $procPath.StartsWith($publishRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)
-    }
-if ($lockingProcesses) {
-    $names = $lockingProcesses.ProcessName -join ', '
-    throw "请先退出占用 publish 目录的 Guardian 进程后再构建：$names"
+if ($Isolated) {
+    $publish = Join-Path $root ('build\verify-' + [guid]::NewGuid().ToString('N') + '\win-x64')
 }
+else {
+    $publishRootPrefix = (Join-Path $root 'publish') + '\'
+    $lockingProcesses = Get-Process -Name 'ClaudeDesktopGuardian.App', 'ClaudeDesktopGuardian.Helper', 'ClaudeDesktopGuardian.Cli' -ErrorAction SilentlyContinue |
+        Where-Object {
+            $procPath = try { $_.Path } catch { $null }
+            -not [string]::IsNullOrWhiteSpace($procPath) -and $procPath.StartsWith($publishRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+        }
+    if ($lockingProcesses) {
+        $names = $lockingProcesses.ProcessName -join ', '
+        throw "请先退出占用 publish 目录的 Guardian 进程后再构建：$names"
+    }
 
-foreach ($dir in @($publish, (Join-Path $root 'publish\helper-win-x64'), (Join-Path $root 'publish\cli-win-x64'))) {
-    if (Test-Path -LiteralPath $dir) {
-        Remove-Item -LiteralPath $dir -Recurse -Force
+    foreach ($dir in @($publish, (Join-Path $root 'publish\helper-win-x64'), (Join-Path $root 'publish\cli-win-x64'))) {
+        if (Test-Path -LiteralPath $dir) {
+            $resolved = (Resolve-Path -LiteralPath $dir).ProviderPath
+            if (-not $resolved.StartsWith($publishRootPrefix, [System.StringComparison]::OrdinalIgnoreCase) -or
+                ((Get-Item -LiteralPath $publishRootPrefix).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or
+                ((Get-Item -LiteralPath $dir).Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                throw "拒绝清理发布目录以外的路径或链接"
+            }
+            Remove-Item -LiteralPath $dir -Recurse -Force
+        }
     }
 }
 
@@ -139,6 +151,10 @@ $totalBytes = (Get-ChildItem -LiteralPath $publish -Recurse -File | Measure-Obje
 $totalMb = [math]::Round($totalBytes / 1MB, 1)
 if ($totalMb -ge 195) {
     throw "共享运行时发布目录体积异常偏大：$totalMb MB（预期 < 195 MB）"
+}
+
+if ($Isolated) {
+    & (Join-Path $root 'tests\verify-routing-package.ps1') -PublishDir $publish
 }
 
 Write-Host "构建完成：$publish（共享单目录运行时，总体积 $totalMb MB）" -ForegroundColor Green

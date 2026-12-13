@@ -23,6 +23,14 @@ public sealed record ProtectionDecision(
 /// </summary>
 public static class ProtectionPolicyEvaluator
 {
+    public static bool RoutingEvidenceCurrent(GuardianConfig config, GuardianReport? report, DateTimeOffset now) =>
+        !config.ClaudeRoutingEnabled || (report is not null &&
+            report.Checks.Any(item => item.Id == GuardianCheckIds.ClaudeRouting && item.Status == CheckStatus.Ok &&
+                !item.Evidence.ContainsKey("stale")) &&
+            ClaudeEgress.Evaluate(config, report.Network, now).Passed);
+
+    public static TimeSpan RoutingValidity => ClaudeEgress.Validity;
+
     public static IReadOnlyList<CheckResult> GetEffectiveBlockingFailures(
         GuardianReport report,
         bool ignoreWebRtc = false) =>
@@ -82,7 +90,7 @@ public static class ProtectionPolicyEvaluator
     public static bool ShouldAutoRefreshStaleWfp(GuardianConfig config, GuardianReport report) =>
         config.WfpStrictEnabled &&
         report.Network.HelperAlive &&
-        !report.Network.ProxyPathSkipped &&
+        (!report.Network.ProxyPathSkipped || report.Network.LocalPolicyPending) &&
         !string.IsNullOrWhiteSpace(report.Network.AdapterGuid) &&
         string.Equals(report.Network.WfpPolicyState, "stale", StringComparison.OrdinalIgnoreCase) &&
         report.ProtectedProcesses.Count == 0;
@@ -91,7 +99,7 @@ public static class ProtectionPolicyEvaluator
         GuardianConfig config,
         GuardianReport report)
     {
-        if (!report.Network.HelperAlive || report.Network.ProxyPathSkipped)
+        if (!report.Network.HelperAlive || (report.Network.ProxyPathSkipped && !report.Network.LocalPolicyPending))
         {
             return (false, false);
         }
@@ -155,7 +163,8 @@ public static class ProtectionPolicyEvaluator
             var skippedFailures = GetEffectiveBlockingFailures(report, ignoreWebRtc);
             return new LaunchGateDecision(
                 false,
-                "代理客户端或 VPN/TUN 网卡未就绪，已拒绝启动 Claude 以防直连暴露",
+                skippedFailures.FirstOrDefault(check => check.Id == GuardianCheckIds.ClaudeRouting)?.Detail ??
+                    "代理客户端或 VPN/TUN 网卡未就绪，已拒绝启动 Claude 以防直连暴露",
                 skippedFailures);
         }
 
@@ -233,6 +242,7 @@ public sealed class GuardianCheckEngine
             network = network with { BrowserWebRtc = _lastBrowserWebRtc };
         }
 
+        network = await RecheckRoutingAsync(config, network, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (full || network.ContextChanged)
         {
@@ -289,9 +299,21 @@ public sealed class GuardianCheckEngine
             network = network with { BrowserWebRtc = previousReport.Network.BrowserWebRtc };
         }
 
+        network = await RecheckRoutingAsync(config, network, cancellationToken);
         var evaluated = EvaluateAllChecks(config, network, processes, includeFullChecks: true);
         cancellationToken.ThrowIfCancellationRequested();
         return new GuardianReport(_clock.UtcNow, evaluated, network, processes);
+    }
+
+    private async Task<NetworkSnapshot> RecheckRoutingAsync(GuardianConfig config, NetworkSnapshot network,
+        CancellationToken cancellationToken)
+    {
+        if (!config.ClaudeRoutingEnabled || _probe is not WindowsEnvironmentProbe ||
+            network.ClaudeEgress is not { Enforced: true } ||
+            config.ProxyClientMode is ProxyClientModes.WireGuard or ProxyClientModes.Other or ProxyClientModes.SingBox)
+            return network;
+        var latest = await Task.Run(() => ClashInspector.InspectRoutingAsync(config, cancellationToken), cancellationToken);
+        return ClaudeEgress.CompareRoutes(network, latest);
     }
 
     private List<CheckResult> EvaluateAllChecks(
@@ -354,6 +376,8 @@ public sealed class GuardianCheckEngine
 
         // 5. Egress IP (critical, including System Proxy vs TUN divergence detection)
         checks.Add(EvaluateEgressIp(config, network));
+        if (config.ClaudeRoutingEnabled)
+            checks.Add(ClaudeEgress.Evaluate(config, network, _clock.UtcNow));
 
         // 6. IP Consistency + 48h drift (optional)
         checks.Add(EvaluateIpConsistency(config, network));
@@ -416,7 +440,8 @@ public sealed class GuardianCheckEngine
                 "出口 IP",
                 CheckStatus.Fail,
                 blocking: true,
-                "代理路径失效，已跳过外网探测（避免真实 IP 直连暴露）");
+                network.ClaudeEgress is not null || network.LocalPolicyPending
+                    ? network.Ipv4ProbeDetail : "代理路径失效，已跳过外网探测（避免真实 IP 直连暴露）");
         }
 
         if (string.IsNullOrWhiteSpace(network.ExitIp))
@@ -630,8 +655,16 @@ public sealed class GuardianCheckEngine
     private static bool Collected(NetworkSnapshot network, string id) =>
         network.Observations?.TryGetValue(id, out var observation) == true && observation.Succeeded;
 
-    private static bool CanProbeBrowser(NetworkSnapshot network) => Collected(network, GuardianCheckIds.DefaultRoute) &&
+    private static bool CanProbeBrowser(NetworkSnapshot network) => !network.LocalPolicyPending && Collected(network, GuardianCheckIds.DefaultRoute) &&
         network.DestinationRoutes is { Count: > 0 } && network.DestinationRoutes.All(route => route.Matches);
+
+    internal static bool LocalPolicyReady(GuardianConfig config, NetworkSnapshot network) =>
+        CanProbeBrowser(network) && network.PublicIpv6Routes is not { Count: > 0 } &&
+        EvaluateFirewallReadiness(network).Passed && EvaluateWfpPolicy(config, network).Passed &&
+        EvaluateTcpOnly(config, network).Passed;
+
+    internal static bool ExternalPolicyReady(GuardianConfig config, NetworkSnapshot network) =>
+        EvaluateEgressIp(config, network).Passed && EvaluateIpv6(config, network).Passed;
 
     private static bool TrySplitEndpoint(string endpoint, out string host, out int port)
     {
@@ -809,6 +842,9 @@ public sealed class GuardianCheckEngine
 
     private static CheckResult EvaluateIpv6(GuardianConfig config, NetworkSnapshot network)
     {
+        if (config.ClaudeRoutingEnabled && !string.IsNullOrWhiteSpace(network.ExitIpv6))
+            return Result(GuardianCheckIds.Ipv6, "IPv6 出口", CheckStatus.Fail, true,
+                "指定 IPv4 出口模式下仍探测到公网 IPv6 出口");
         var leakingNonTunAdapters = network.PublicIpv6Routes ?? Array.Empty<string>();
         if (leakingNonTunAdapters.Count > 0)
         {
@@ -1471,6 +1507,11 @@ public sealed class GuardianCheckEngine
                     case GuardianCheckIds.Asn:
                         ev["org"] = network.AsnOrg;
                         ev["type"] = network.AsnType;
+                        break;
+                    case GuardianCheckIds.ClaudeRouting:
+                        ev["routes"] = (network.ClaudeEgress?.Routes.Count ?? 0).ToString();
+                        ev["flows"] = (network.ClaudeEgress?.Flows.Count ?? 0).ToString();
+                        ev["enforced"] = network.ClaudeEgress?.Enforced == true ? "true" : "false";
                         break;
                     case GuardianCheckIds.ClaudeDomains:
                         ev["domains"] = string.Join(",", network.ClaudeHttps.Keys);

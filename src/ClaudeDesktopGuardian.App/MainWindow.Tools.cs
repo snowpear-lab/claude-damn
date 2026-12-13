@@ -12,7 +12,7 @@ public partial class MainWindow
 {
     private async void ReconnectHelperButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在启动 / 重连管理员助手…"))
+        if (!TryBeginOperation(sender, "正在启动 / 重连管理员助手…"))
         {
             return;
         }
@@ -59,7 +59,7 @@ public partial class MainWindow
 
     private async void EnableWfpButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在启用/刷新 WFP 内核出站锁…"))
+        if (!TryBeginOperation(sender, "正在启用/刷新 WFP 内核出站锁…"))
         {
             return;
         }
@@ -99,7 +99,7 @@ public partial class MainWindow
 
     private async void DisableWfpButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在移除 WFP 内核出站锁…"))
+        if (!TryBeginOperation(sender, "正在移除 WFP 内核出站锁…"))
         {
             return;
         }
@@ -127,7 +127,7 @@ public partial class MainWindow
 
     private async void AdaptRegionButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在按当前出口重新适配国家、时区与 Locale…"))
+        if (!TryBeginOperation(sender, "正在按当前出口重新适配国家、时区与 Locale…"))
         {
             return;
         }
@@ -222,7 +222,7 @@ public partial class MainWindow
 
     private async void OneClickFixButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在执行一键修复环境…"))
+        if (!TryBeginOperation(sender, "正在执行一键修复环境…"))
         {
             return;
         }
@@ -321,7 +321,7 @@ public partial class MainWindow
 
     private async void SyncLocaleButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在同步当前用户区域格式…"))
+        if (!TryBeginOperation(sender, "正在同步当前用户区域格式…"))
         {
             return;
         }
@@ -363,6 +363,7 @@ public partial class MainWindow
 
     private async void ClashStatusButton_Click(object sender, RoutedEventArgs e)
     {
+        ButtonVisuals.SetIsBusy(BtnClashStatus, true);
         try
         {
             SyncExternalConfigIfChanged();
@@ -395,11 +396,15 @@ public partial class MainWindow
         {
             ToolOutputTextBox.Text = $"[失败] 查询 Clash 状态失败：{ex.Message}";
         }
+        finally
+        {
+            ButtonVisuals.SetIsBusy(BtnClashStatus, false);
+        }
     }
 
     private async void WriteClashRulesButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryBeginOperation("正在按运行模式修复 Clash Verge 置顶规则…"))
+        if (!TryBeginOperation(sender, "正在按运行模式修复 Clash Verge 置顶规则…"))
         {
             return;
         }
@@ -429,23 +434,32 @@ public partial class MainWindow
         }
     }
 
-    private async void FingerprintButton_Click(object sender, RoutedEventArgs e)
+    private async void FingerprintButton_Click(object sender, RoutedEventArgs e) =>
+        await RunInspectionAsync(BtnFingerprint, "设备指纹", "fingerprint-check", FingerprintInspector.RunReport);
+
+    private async void CliInfoButton_Click(object sender, RoutedEventArgs e) =>
+        await RunInspectionAsync(BtnCliInfo, "Claude Code CLI", "cli-check", CliInspector.RunReport);
+
+    private async Task RunInspectionAsync(System.Windows.Controls.Button button, string title, string action, Func<string> inspect)
     {
-        ToolOutputTextBox.Text = "正在执行只读设备指纹体检…";
-        var report = await Task.Run(FingerprintInspector.RunReport);
-        ToolOutputTextBox.Text = report;
-        _logger.LogAction("fingerprint-check", "ok", 0, enabled: _config.LoggingEnabled);
+        ButtonVisuals.SetIsBusy(button, true);
+        try
+        {
+            ToolOutputTextBox.Text = $"正在执行只读{title}体检…";
+            ToolOutputTextBox.Text = await Task.Run(inspect);
+            _logger.LogAction(action, "ok", 0, enabled: _config.LoggingEnabled);
+        }
+        catch (Exception ex)
+        {
+            ToolOutputTextBox.Text = $"[失败] {title}体检失败：{ex.Message}";
+        }
+        finally
+        {
+            ButtonVisuals.SetIsBusy(button, false);
+        }
     }
 
-    private async void CliInfoButton_Click(object sender, RoutedEventArgs e)
-    {
-        ToolOutputTextBox.Text = "正在执行只读 Claude Code CLI 体检…";
-        var report = await Task.Run(CliInspector.RunReport);
-        ToolOutputTextBox.Text = report;
-        _logger.LogAction("cli-check", "ok", 0, enabled: _config.LoggingEnabled);
-    }
-
-    private void ExportDiagnosticsButton_Click(object sender, RoutedEventArgs e)
+    private async void ExportDiagnosticsButton_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
@@ -461,13 +475,14 @@ public partial class MainWindow
         try
         {
             SyncExternalConfigIfChanged();
+            await _networkHistory.FlushAsync();
             DiagnosticsExporter.ExportZip(
                 dialog.FileName,
                 _config,
                 _stateStore.Load(),
                 _lastReport,
                 _logger);
-            ToolOutputTextBox.Text = $"[通过] 脱敏诊断包已导出至：{dialog.FileName}\r\n包含：environment.json、recent-status.json、config-redacted.json（已剔除 IP 与 API Key）、guardian.log（严格脱敏）。";
+            ToolOutputTextBox.Text = $"[通过] 脱敏诊断包已导出至 {dialog.FileName}\r\n包含 environment.json、recent-status.json、config-redacted.json、guardian.log 和 network-events.log。";
             _logger.LogAction("export-diagnostics", "ok", 0, enabled: _config.LoggingEnabled);
         }
         catch (Exception ex)
@@ -492,13 +507,14 @@ public partial class MainWindow
 
     private async Task LaunchClaudeSafeAsync()
     {
-        if (!TryBeginOperation("正在执行安全启动前环境校验…"))
+        if (!TryBeginOperation(BtnLaunchClaude, "正在执行安全启动前环境校验…"))
         {
             return;
         }
 
         try
         {
+            var version = _networkChanges.Version;
             var report = await RunCheckAsync(_lastReport is null || _fullCheckPending);
             var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(report, _blocked, _ignoreWebRtc);
             if (!gate.Allowed)
@@ -525,7 +541,14 @@ public partial class MainWindow
                 return;
             }
 
-            await Task.Run(() => ClaudeLauncher.Launch(target));
+            await Task.Run(() =>
+            {
+                if (!NetworkCurrent(version) || _blocked || !ReferenceEquals(report, _lastReport) ||
+                    !_configStore.IsCurrent(_configFingerprint) ||
+                    !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow))
+                    throw new InvalidOperationException("网络、配置或检查结果发生变化，或出口证明过期，请重新执行安全启动");
+                ClaudeLauncher.Launch(target);
+            });
             _logger.LogAction("safe-launch", "ok", 0, report?.Checks, _config.LoggingEnabled);
             LastCheckText.Text = $"已通过安全门禁并启动 Claude（绕过系统代理，由 TUN 接管；{DateTime.Now:HH:mm:ss}）";
         }
@@ -556,6 +579,7 @@ public partial class MainWindow
     private async void DiagnoseProxyButton_Click(object sender, RoutedEventArgs e)
     {
         var input = ProxyDiagUrlBox.Text?.Trim() ?? string.Empty;
+        ButtonVisuals.SetIsBusy(BtnDiagnoseProxy, true);
         ToolOutputTextBox.Text = "正在通过指定代理探测 api.anthropic.com 与 claude.ai（不写入客户端日志或账号状态）…";
         try
         {
@@ -568,6 +592,10 @@ public partial class MainWindow
         catch (Exception ex)
         {
             ToolOutputTextBox.Text = $"[失败] 代理诊断异常：{ex.Message}";
+        }
+        finally
+        {
+            ButtonVisuals.SetIsBusy(BtnDiagnoseProxy, false);
         }
     }
 

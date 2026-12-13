@@ -54,7 +54,7 @@ public partial class MainWindow
             return;
         }
 
-        if (!TryBeginOperation($"正在执行切换前安全复检（目标槽位 {targetSlot}）…"))
+        if (!TryBeginOperation(sender, $"正在执行切换前安全复检（目标槽位 {targetSlot}）…"))
         {
             return;
         }
@@ -63,7 +63,9 @@ public partial class MainWindow
         var sw = Stopwatch.StartNew();
         try
         {
+            var version = _networkChanges.Version;
             var report = await RunCheckAsync(true);
+            var checkedConfig = _config;
             var failures = report is null ? Array.Empty<CheckResult>() : GetEffectiveBlockingFailures(report);
             var healthy = !_blocked && report is not null && !report.Network.ProxyPathSkipped && failures.Count == 0;
             var reason = _blocked
@@ -74,7 +76,10 @@ public partial class MainWindow
                         ? "代理或 TUN 路径不可用"
                         : FormatTripReason(failures);
 
-            var result = await Task.Run(() => _accountManager.SwitchToSlot(targetSlot, healthy, reason, launchAfterSwitch: true));
+            var result = await Task.Run(() => _accountManager.SwitchToSlot(targetSlot, healthy, reason, launchAfterSwitch: true,
+                canLaunch: () => NetworkCurrent(version) && !_blocked &&
+                    ReferenceEquals(checkedConfig, _config) && _configStore.IsCurrent(_configFingerprint) &&
+                    ProtectionPolicyEvaluator.RoutingEvidenceCurrent(checkedConfig, report, DateTimeOffset.UtcNow)));
             sw.Stop();
             AccountActionStatusText.Text = result.Success
                 ? $"✓ {result.Message}"
@@ -132,7 +137,7 @@ public partial class MainWindow
             return;
         }
 
-        if (!TryBeginOperation($"正在加密导出槽位 {slot}…"))
+        if (!TryBeginOperation(sender, $"正在加密导出槽位 {slot}…"))
         {
             return;
         }
@@ -173,7 +178,7 @@ public partial class MainWindow
             return;
         }
 
-        if (!TryBeginOperation($"正在校验并解密导入到槽位 {slot}…"))
+        if (!TryBeginOperation(sender, $"正在校验并解密导入到槽位 {slot}…"))
         {
             return;
         }

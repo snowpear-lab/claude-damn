@@ -26,23 +26,58 @@ public sealed class GuardianConfigStore
     }
 
     public string ConfigPath => _path;
+    private string PreviousPath => _path + ".previous";
+
+    public GuardianConfig LoadPrevious()
+    {
+        if (!File.Exists(PreviousPath)) throw new InvalidOperationException("暂无上次保存的配置");
+        var previous = JsonSerializer.Deserialize<GuardianConfig>(File.ReadAllText(PreviousPath, Encoding.UTF8), JsonOptions)
+            ?? throw new InvalidOperationException("上次配置无法读取");
+        return WithoutApiKey(SanitizeAndValidate(previous, true));
+    }
+
+    private static GuardianConfig WithoutApiKey(GuardianConfig config) =>
+        config.IpReputation is { } reputation ? config with { IpReputation = reputation with { Key = "" } } : config;
+
+    private void SavePrevious(string temp, GuardianConfig next)
+    {
+        if (!TryReadRawContent(out var raw) || string.IsNullOrWhiteSpace(raw)) return;
+        GuardianConfig previous;
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<GuardianConfig>(raw, JsonOptions);
+            if (parsed is null) return;
+            previous = SanitizeAndValidate(parsed, true);
+        }
+        catch (Exception error) when (error is ArgumentException or JsonException) { return; }
+        var snapshot = JsonSerializer.Serialize(WithoutApiKey(previous), JsonOptions);
+        if (snapshot == JsonSerializer.Serialize(WithoutApiKey(next), JsonOptions)) return;
+        File.WriteAllText(temp, snapshot, new UTF8Encoding(false));
+        File.Move(temp, PreviousPath, true);
+    }
 
     public GuardianConfig Load() => Load(out _);
 
     public GuardianConfig Load(out string fingerprint)
     {
-        if (!TryReadRawContent(out var raw))
+        if (!TryReadRawContent(out var raw) || !TryParseConfig(raw, out var loaded))
         {
-            fingerprint = string.Empty;
+            fingerprint = InvalidFingerprint;
             return GuardianConfig.CreateDefault();
         }
 
         fingerprint = raw;
-        return ParseAndValidate(raw);
+        return loaded;
     }
 
+    private const string InvalidFingerprint = "\0";
+
     public string CaptureFingerprint() =>
-        TryReadRawContent(out var raw) ? raw : string.Empty;
+        TryReadRawContent(out var raw) && TryParseConfig(raw, out _) ? raw : InvalidFingerprint;
+
+    public bool IsCurrent(string? fingerprint) =>
+        fingerprint is not null and not InvalidFingerprint && TryReadRawContent(out var raw) &&
+        string.Equals(fingerprint, raw, StringComparison.Ordinal);
 
     public bool TryReloadIfChanged(ref string? lastFingerprint, out GuardianConfig config)
     {
@@ -52,13 +87,12 @@ public sealed class GuardianConfigStore
             return false;
         }
 
-        if (string.Equals(raw, lastFingerprint, StringComparison.Ordinal))
+        if (string.Equals(raw, lastFingerprint, StringComparison.Ordinal) || !TryParseConfig(raw, out config))
         {
             return false;
         }
 
         lastFingerprint = raw;
-        config = ParseAndValidate(raw);
         return true;
     }
 
@@ -66,14 +100,18 @@ public sealed class GuardianConfigStore
     {
         try
         {
-            if (!File.Exists(_path))
+            using var input = new StreamReader(_path, Encoding.UTF8);
+            if (input.BaseStream.Length > 4 * 65536 + 4)
             {
                 raw = string.Empty;
-                return true;
+                return false;
             }
-
-            var content = File.ReadAllText(_path, Encoding.UTF8);
-            raw = content.Length > 65536 ? string.Empty : content;
+            raw = input.ReadToEnd();
+            return raw.Length is > 0 and <= 65536;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            raw = string.Empty;
             return true;
         }
         catch
@@ -83,21 +121,24 @@ public sealed class GuardianConfigStore
         }
     }
 
-    private static GuardianConfig ParseAndValidate(string raw)
+    private static bool TryParseConfig(string raw, out GuardianConfig config)
     {
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return GuardianConfig.CreateDefault();
-        }
-
+        config = default!;
         try
         {
+            if (raw.Length == 0)
+            {
+                config = GuardianConfig.CreateDefault();
+                return true;
+            }
             var loaded = JsonSerializer.Deserialize<GuardianConfig>(raw, JsonOptions);
-            return loaded is null ? GuardianConfig.CreateDefault() : SanitizeAndValidate(loaded, throwOnError: false);
+            if (loaded is null) return false;
+            config = SanitizeAndValidate(loaded, throwOnError: false);
+            return true;
         }
-        catch
+        catch (Exception error) when (error is JsonException or ArgumentException)
         {
-            return GuardianConfig.CreateDefault();
+            return false;
         }
     }
 
@@ -125,10 +166,13 @@ public sealed class GuardianConfigStore
             Directory.CreateDirectory(directory);
         }
 
+        var serialized = JsonSerializer.Serialize(validated, JsonOptions);
+        if (serialized.Length > 65536) throw new ArgumentException("配置超过 65536 个字符，请缩减自定义域名等设置");
         var temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(validated, JsonOptions), new UTF8Encoding(false));
+            SavePrevious(temp, validated);
+            File.WriteAllText(temp, serialized, new UTF8Encoding(false));
             File.Move(temp, _path, true);
         }
         finally
@@ -175,6 +219,27 @@ public sealed class GuardianConfigStore
             }
 
             expectedIp = null;
+        }
+
+        var configuredDomains = new List<string>();
+        foreach (var value in input.ClaudeDomains ?? Array.Empty<string>())
+        {
+            var parsed = ClaudeDomainCatalog.ParseConfigured(value);
+            if (parsed is null)
+            {
+                if (throwOnError) throw new ArgumentException("Claude 域名格式无效，请填写精确主机或 *.example.com");
+                configuredDomains.Add(value ?? "");
+                continue;
+            }
+
+            if (!configuredDomains.Contains(parsed.Pattern, StringComparer.Ordinal))
+                configuredDomains.Add(parsed.Pattern);
+        }
+
+        if (throwOnError && input.ClaudeRoutingEnabled)
+        {
+            var issues = ClaudeEgress.ConfigurationIssues(input with { ExpectedExitIp = expectedIp });
+            if (issues.Count > 0) throw new ArgumentException(string.Join("。", issues));
         }
 
         var expectedLocale = string.IsNullOrWhiteSpace(input.ExpectedLocale)
@@ -305,6 +370,7 @@ public sealed class GuardianConfigStore
             VpnAdapterPattern = string.IsNullOrWhiteSpace(input.VpnAdapterPattern) ? null : input.VpnAdapterPattern.Trim(),
             ExpectedExitCountry = expectedCountry,
             ExpectedExitIp = expectedIp,
+            ClaudeDomains = configuredDomains.Count == 0 ? null : configuredDomains,
             ExpectedLocale = expectedLocale,
             FlClashController = flClash,
             ClashProxyGroup = proxyGroup,
@@ -637,6 +703,8 @@ public static class DiagnosticsExporter
                 blocked = state.Blocked,
                 timezone_override_active = state.TimezoneOverrideActive,
                 wfp_policy_state = report?.Network.WfpPolicyState ?? "unknown",
+                routing_rule_count = report?.Network.ClaudeEgress?.Routes.Count,
+                routing_flow_count = report?.Network.ClaudeEgress?.Flows.Count,
                 proxy_client_mode = config.ProxyClientMode,
                 checks = checkStatuses
             };
@@ -651,6 +719,8 @@ public static class DiagnosticsExporter
                 proxy_client_mode = config.ProxyClientMode,
                 expected_exit_country = config.ExpectedExitCountry,
                 expected_exit_ip_configured = !string.IsNullOrWhiteSpace(config.ExpectedExitIp),
+                claude_routing_enabled = config.ClaudeRoutingEnabled,
+                routing_key_configured = !string.IsNullOrWhiteSpace(config.RoutingGatewayPublicKey),
                 expected_locale = config.ExpectedLocale,
                 wfp_strict_enabled = config.WfpStrictEnabled,
                 wfp_allow_loopback = config.WfpAllowLoopback,
@@ -675,6 +745,9 @@ public static class DiagnosticsExporter
                 new UTF8Encoding(false));
 
             var logs = logger.ReadSanitizedTail(2000);
+            var events = config.LoggingEnabled ? new NetworkHistory(logger).Recent(30) : [];
+            File.WriteAllLines(Path.Combine(stageDir, "network-events.log"), events.Select(item =>
+                $"{item.Time.UtcDateTime:O} {item.Kind}"), new UTF8Encoding(false));
             File.WriteAllText(
                 Path.Combine(stageDir, "guardian.log"),
                 string.Join("\n", logs) + "\n",
@@ -701,6 +774,7 @@ public static class DiagnosticsExporter
         }
 
         var normalized = Regex.Replace(templateUrl.Trim(), @"\{\{?ip\}?\}", "198.51.100.1", RegexOptions.IgnoreCase);
-        return Uri.TryCreate(normalized, UriKind.Absolute, out var uri) ? uri.Host : string.Empty;
+        return Uri.TryCreate(normalized, UriKind.Absolute, out var uri) && uri.HostNameType == UriHostNameType.Dns
+            ? uri.Host : string.Empty;
     }
 }

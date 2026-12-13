@@ -27,7 +27,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <DockPanel Grid.Row="0">
+            <DockPanel Grid.Row="0" LastChildFill="False">
                 <TextBlock Text="claude-damn"
                            Foreground="{StaticResource TextBrush}"
                            FontSize="13"
@@ -36,8 +36,7 @@
                 <Button x:Name="OpenButton"
                         Content="打开面板"
                         Click="OpenButton_Click"
-                        Style="{StaticResource SecondaryButtonStyle}"
-                        Padding="8,3"
+                        Style="{StaticResource MiniRowButtonStyle}"
                         Margin="8,0,0,0"
                         DockPanel.Dock="Right"/>
             </DockPanel>

@@ -52,15 +52,63 @@ public static class GuardianCliRunner
             return await RunDiagnoseProxyAsync(args[1..], ctx, cancellationToken);
         }
 
+        if (command == "network-history")
+        {
+            if (args.Length > 2 || !int.TryParse(args.ElementAtOrDefault(1) ?? "1", out var days) ||
+                days is not (1 or 7 or 30))
+            {
+                ctx.Error.WriteLine("network-history [1|7|30]");
+                return 2;
+            }
+            var history = new NetworkHistory(ctx.Logger);
+            var recent = history.Recent(days);
+            ctx.Out.WriteLine($"过去 {days} 天 · {recent.Count} 条事件");
+            foreach (var item in recent) ctx.Out.WriteLine(item);
+            if (history.StorageUnavailable) ctx.Error.WriteLine("历史文件不可读");
+            return history.StorageUnavailable ? 2 : 0;
+        }
+
+        if (command == "routing-acceptance")
+            return await RoutingAcceptance.RunAsync(args, ctx.Out, cancellationToken);
+
+        if (command == "routing-simulate")
+        {
+            if (args.Length is not (2 or 3))
+            {
+                ctx.Error.WriteLine("用法: routing-simulate <当前规则.json> [拟议规则.json]");
+                return 2;
+            }
+            try
+            {
+                var current = await File.ReadAllTextAsync(args[1], cancellationToken);
+                var proposed = args.Length == 3 ? await File.ReadAllTextAsync(args[2], cancellationToken) : null;
+                return RoutingPresentation.PrintSimulation(ctx.Out, ctx.ConfigStore.Load(), current, proposed);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException
+                or JsonException or KeyNotFoundException or InvalidOperationException)
+            {
+                ctx.Error.WriteLine("无法读取模拟输入，请检查文件路径、mode、rules 和 proxies。");
+                return 2;
+            }
+        }
+
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var exitCode = 0;
-        var config = ctx.ConfigStore.Load();
+        var config = ctx.ConfigStore.Load(out var configFingerprint);
         IReadOnlyList<CheckResult>? checks = null;
 
         try
         {
             switch (command)
             {
+                case "routing-preview":
+                    if (args.Length > 2) throw new ArgumentException("routing-preview 只接受一个可选 JSON 草稿");
+                    var draft = args.Length == 2 ? ApplyCheckConfigPatch(config, args[1]) : config;
+                    var preview = GuardianConfigStore.SanitizeAndValidate(draft with { ClaudeRoutingEnabled = false }, true);
+                    ctx.Out.WriteLine(await RoutingPresentation.PreviewAsync(
+                        preview with { ClaudeRoutingEnabled = draft.ClaudeRoutingEnabled }, cancellationToken, args.Length == 2));
+                    break;
+                case "routing-scope":
                 case "check":
                 case "checkdetail":
                 {
@@ -69,7 +117,11 @@ public static class GuardianCliRunner
                     checks = report.Checks;
                     var blocking = ProtectionPolicyEvaluator.GetEffectiveBlockingFailures(report, ctx.StateStore.Load().IgnoreWebRtc);
                     exitCode = blocking.Count == 0 && !report.Network.ProxyPathSkipped ? 0 : 1;
-                    if (command == "checkdetail")
+                    if (command == "routing-scope")
+                    {
+                        ctx.Out.WriteLine(RoutingPresentation.Coverage(config, report, DateTimeOffset.UtcNow));
+                    }
+                    else if (command == "checkdetail")
                     {
                         foreach (var c in report.Checks)
                         {
@@ -112,6 +164,8 @@ public static class GuardianCliRunner
 
                     checks = new[] { found };
                     ctx.Out.WriteLine($"{found.Id}={found.Status.ToString().ToLowerInvariant()}:{found.Detail}");
+                    if (found.Id == GuardianCheckIds.ClaudeRouting && report.Network.ClaudeEgress is { } evidence)
+                        ctx.Out.WriteLine(RoutingPresentation.Details(evidence, config.ExpectedExitIp));
                     exitCode = found.Blocking && found.Status is CheckStatus.Fail or CheckStatus.Unknown ? 1 : 0;
                     break;
                 }
@@ -146,7 +200,9 @@ public static class GuardianCliRunner
                     checks = report.Checks;
                     var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(report, state.Blocked, state.IgnoreWebRtc);
                     var launch = !args.Any(a => string.Equals(a, "--no-launch", StringComparison.OrdinalIgnoreCase));
-                    var res = ctx.AccountManager.SwitchToSlot(args[1], gate.Allowed, gate.Reason, launchAfterSwitch: launch);
+                    var res = ctx.AccountManager.SwitchToSlot(args[1], gate.Allowed, gate.Reason, launchAfterSwitch: launch,
+                        canLaunch: () => !ctx.StateStore.Load().Blocked && ctx.ConfigStore.IsCurrent(configFingerprint) &&
+                            ProtectionPolicyEvaluator.RoutingEvidenceCurrent(config, report, DateTimeOffset.UtcNow));
                     if (res.Success)
                     {
                         ctx.Out.WriteLine($"OK:{res.Message}");
@@ -326,6 +382,10 @@ public static class GuardianCliRunner
                         ["wfpStrictEnabled"] = config.WfpStrictEnabled,
                         ["wfpAllowLoopback"] = config.WfpAllowLoopback,
                         ["tcpOnlyEnabled"] = config.TcpOnlyEnabled,
+                        ["claudeRoutingEnabled"] = config.ClaudeRoutingEnabled,
+                        ["claudeDomains"] = config.ClaudeDomains ?? [],
+                        ["routingGatewayKeyConfigured"] = !string.IsNullOrWhiteSpace(config.RoutingGatewayPublicKey),
+                        ["expectedExitIpConfigured"] = !string.IsNullOrWhiteSpace(config.ExpectedExitIp),
                         ["ipReputation"] = config.IpReputation is null
                             ? null
                             : new
@@ -348,7 +408,7 @@ public static class GuardianCliRunner
                         return 1;
                     }
 
-                    var updated = ApplyCheckConfigPatch(config, args[1]);
+                    var updated = GuardianConfigStore.SanitizeAndValidate(ApplyCheckConfigPatch(config, args[1]), true);
                     if (config.TcpOnlyEnabled && !updated.TcpOnlyEnabled)
                     {
                         var response = await ctx.SendHelper("tcp-only-disable", cancellationToken);
@@ -416,7 +476,7 @@ public static class GuardianCliRunner
                 exitCode == 0 ? "ok" : "fail",
                 sw.ElapsedMilliseconds,
                 checks,
-                config.LoggingEnabled);
+                config.LoggingEnabled && command != "routing-preview");
         }
 
         return exitCode;
@@ -468,6 +528,24 @@ public static class GuardianCliRunner
 
         var root = doc.RootElement;
         var updated = current;
+        if (root.TryGetProperty("claudeRoutingEnabled", out var routing))
+            updated = updated with { ClaudeRoutingEnabled = routing.GetBoolean() };
+        if (root.TryGetProperty("routingGatewayPublicKey", out var gatewayKey))
+            updated = updated with { RoutingGatewayPublicKey = gatewayKey.GetString()?.Trim() };
+        if (root.TryGetProperty("expectedExitIp", out var expectedExit))
+            updated = updated with { ExpectedExitIp = expectedExit.GetString()?.Trim() };
+        if (root.TryGetProperty("claudeDomains", out var claudeDomains))
+        {
+            if (claudeDomains.ValueKind != JsonValueKind.Array ||
+                claudeDomains.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
+                throw new ArgumentException("claudeDomains 必须是字符串数组");
+            updated = updated with
+            {
+                ClaudeDomains = claudeDomains.EnumerateArray()
+                    .Select(item => item.GetString() ?? string.Empty)
+                    .ToArray()
+            };
+        }
 
         if (root.TryGetProperty("tcpOnlyEnabled", out var tcpOnly))
         {
@@ -632,6 +710,10 @@ public static class GuardianCliRunner
         var sb = new StringBuilder();
         sb.AppendLine("ClaudeDesktopGuardian.Cli 用法：");
         sb.AppendLine("  check | checkdetail | check-item <check-id>");
+        sb.AppendLine("  routing-preview [json] | routing-scope | check-item claude-routing");
+        sb.AppendLine("  routing-simulate <current.json> [proposed.json]");
+        sb.AppendLine("  routing-acceptance <records.json>");
+        sb.AppendLine("  network-history [1|7|30]");
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");
         sb.AppendLine("  get-flclash-controller | set-flclash-controller <port|127.0.0.1:port|auto>");
