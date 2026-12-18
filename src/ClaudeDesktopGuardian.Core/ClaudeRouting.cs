@@ -89,6 +89,7 @@ public static class ClaudeDomainCatalog
 
     public static string Describe(GuardianConfig config)
     {
+        var hosts = WindowsEnvironmentProbe.AuditTargets(config, []);
         return string.Join(Environment.NewLine,
             $"分流清单 v2 · 预检 {Rules(config, preview: true).Count} 条域名规则 · 当前设置修复时置顶 {Rules(config).Count} 条域名规则",
             "标准后缀 · " + string.Join("、", LegacySuffixes),
@@ -96,7 +97,7 @@ public static class ClaudeDomainCatalog
             "共享资源（精确匹配） · " + string.Join("、", ArtifactHosts),
             "后缀内单列核对 · " + string.Join("、", DesktopHosts),
             "自定义 · " + (config.ClaudeDomains is { Count: > 0 } ? string.Join("、", config.ClaudeDomains) : "无"),
-            $"HTTPS 探测 {config.EffectiveClaudeDomains.Count} 个 · " + string.Join("、", config.EffectiveClaudeDomains));
+            $"HTTPS 探测 {hosts.Length} 个固定主机及动态匹配的子域名 · " + string.Join("、", hosts));
     }
 }
 

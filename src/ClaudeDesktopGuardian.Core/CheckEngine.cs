@@ -1098,16 +1098,29 @@ public sealed class GuardianCheckEngine
         if (network.Observations?.ContainsKey(id) != true)
             return OptionalResult(config, id, title, CheckStatus.Unknown, true, "未采集 HTTPS 结果，请复检");
 
-        var results = config.EffectiveClaudeDomains.Select(domain =>
-            ClaudeHttpsResult.Classify(domain, network.ClaudeHttps.GetValueOrDefault(domain))).ToArray();
-        var issues = results.Where(result => result.Status != CheckStatus.Ok)
+        var core = config.EffectiveClaudeDomains;
+        var results = core.Concat(network.ClaudeHttps.Keys.Order(StringComparer.Ordinal))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Select(domain =>
+                ClaudeHttpsResult.Classify(domain, network.ClaudeHttps.GetValueOrDefault(domain))
+                    .WithExit(network.DomainExits)).ToArray();
+        var issues = results.Where(result => core.Contains(result.Domain) && result.Status != CheckStatus.Ok)
             .OrderByDescending(result => result.Status == CheckStatus.Unknown).ToArray();
         var status = !Collected(network, id) ? CheckStatus.Unknown : issues.FirstOrDefault()?.Status ?? CheckStatus.Ok;
-        var summary = $"通过 {results.Length - issues.Length}/{results.Length}";
+        var summary = $"通过 {core.Count - issues.Length}/{core.Count}";
         if (issues.Length > 0)
             summary = $"{issues[0].Display} · {summary}";
         if (status == CheckStatus.Unknown && !issues.Any(issue => issue.Status == CheckStatus.Unknown))
             summary = "HTTPS 采集未完成，请复检";
+        if (network.DomainExits is { } evidence)
+        {
+            var matched = results.Count(r => r.ExitMatches == true);
+            var different = results.Count(r => r.ExitMatches == false);
+            var responded = results.Count(r => ClaudeHttpsResult.HasResponse(r.Code));
+            if ((different > 0 || responded < results.Length) && status == CheckStatus.Ok) status = CheckStatus.Warn;
+            summary = $"可达 {responded}/{results.Length} · 出口一致 {matched}/{matched + different} · 未验证 {results.Length - matched - different} · 出口异常 {different}" +
+                $" · 核心 {summary} · 基准 {evidence.Baseline}" +
+                (evidence.ControllerAvailable ? "" : " · 动态域名未采集");
+        }
         return OptionalResult(config, id, title, status, blockingWhenFail: true, summary) with { HttpsResults = results };
     }
 

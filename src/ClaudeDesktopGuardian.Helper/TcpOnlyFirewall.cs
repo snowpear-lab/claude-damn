@@ -94,9 +94,24 @@ internal sealed partial class WindowsHelperSystemExecutor
         var policy = _firewall.Read(groupName);
         if (!policy.Readable || policy.Effective != true)
             return Task.FromResult(new HelperTcpOnlyStatus("unknown", policy.Detail));
-        foreach (var existing in policy.Rules.Where(rule => IsManagedUdpRule(rule.Name, groupName)))
-            _firewall.Remove(existing.Name);
-        foreach (var rule in expected) _firewall.Add(rule);
+        var owned = policy.Rules.Where(rule => IsManagedUdpRule(rule.Name, groupName))
+            .ToLookup(rule => rule.Name, StringComparer.OrdinalIgnoreCase);
+        // Install new version paths before retiring the previous version.
+        foreach (var rule in expected.Where(rule => !owned.Contains(rule.Name))) _firewall.Add(rule);
+        foreach (var rule in expected.Where(rule => owned.Contains(rule.Name)))
+        {
+            var matches = owned[rule.Name].ToArray();
+            if (matches.Length == 1 && RuleMatches(matches[0], rule)) continue;
+            foreach (var old in matches) _firewall.Remove(old.Name);
+            _firewall.Add(rule);
+        }
+        var staged = _firewall.Read(groupName);
+        if (!staged.Readable || staged.Effective != true ||
+            expected.Any(rule => !staged.Rules.Any(actual => RuleMatches(actual, rule))))
+            return Task.FromResult(new HelperTcpOnlyStatus("stale", "新规则未通过回读，保留旧路径规则"));
+        var names = expected.Select(rule => rule.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var old in staged.Rules.Where(rule => IsManagedUdpRule(rule.Name, groupName) && !names.Contains(rule.Name)))
+            _firewall.Remove(old.Name);
         return Task.FromResult(QueryTcpOnlyStatus(groupName));
     }
 

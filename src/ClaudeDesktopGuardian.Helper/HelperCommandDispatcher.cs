@@ -167,6 +167,7 @@ internal sealed class HelperCommandDispatcher
                     "wfp-enable" or
                     "wfp-disable" or
                     "tcp-only-enable" or
+                    "tcp-only-refresh" or
                     "tcp-only-status" or
                     "tcp-only-disable" or
                     "flush-dns" or
@@ -235,6 +236,21 @@ internal sealed class HelperCommandDispatcher
             await _mutationLock.WaitAsync();
             try
             {
+                if (request.Command == "tcp-only-refresh")
+                {
+                    var group = groupName + ".TcpOnly";
+                    bool Running() => _executor.FindCurrentUserClaudeProcesses().Any(p =>
+                        string.IsNullOrEmpty(p.UserSid) || string.Equals(p.UserSid, sid, StringComparison.OrdinalIgnoreCase));
+                    var before = TcpOnlyStatus(group);
+                    if (before.State != "stale" || Running())
+                        return new { ok = before.State == "active", tcpOnlyState = before.State, detail = before.Detail };
+                    Interlocked.Exchange(ref _tcpOnlyRefreshPending, 1);
+                    var applied = await _executor.EnableTcpOnlyAsync(group);
+                    var verified = _executor.QueryTcpOnlyStatus(group);
+                    var success = applied.State == "active" && verified.State == "active" && !Running();
+                    if (success) Interlocked.Exchange(ref _tcpOnlyRefreshPending, 0);
+                    return new { ok = success, tcpOnlyState = success ? "active" : "stale", detail = verified.Detail };
+                }
                 if (request.Command == "tcp-only-enable")
                 {
                     Interlocked.Exchange(ref _tcpOnlyRefreshPending, 1);

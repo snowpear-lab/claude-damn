@@ -12,6 +12,18 @@ using ClaudeDesktopGuardian.Core;
 using ClaudeDesktopGuardian.Helper;
 
 var failures = new List<string>();
+var domainAuditConfig = new GuardianConfig(ClaudeDomains: ["*.custom.example", "login.example"]);
+var auditHosts = WindowsEnvironmentProbe.AuditTargets(domainAuditConfig,
+    ["CDN.Claude.Ai.", "cdn.claude.ai", "nested.custom.example", "claude.ai.invalid", "notclaude.ai", "127.0.0.1"]);
+Assert(ClaudeDomainCatalog.Targets(domainAuditConfig).All(auditHosts.Contains) &&
+    auditHosts.Count(x => x == "cdn.claude.ai") == 1 && auditHosts.Contains("nested.custom.example") &&
+    auditHosts.Contains("slack.mcp.claude.com") && !auditHosts.Contains("claude.ai.invalid") &&
+    !auditHosts.Contains("notclaude.ai") && !auditHosts.Contains("127.0.0.1"), "Domain audit coverage", failures);
+Assert(WindowsEnvironmentProbe.TraceIp("claude.ai", "h=claude.ai\nip=1.1.1.1\n") == "1.1.1.1" &&
+    WindowsEnvironmentProbe.TraceIp("claude.ai", "h=other.example\nip=1.1.1.1") is null &&
+    WindowsEnvironmentProbe.TraceIp("claude.ai", "h=claude.ai\nip=198.18.0.1") is null &&
+    WindowsEnvironmentProbe.TraceIp("claude.ai", "h=claude.ai\nip=1.1.1.1\nip=8.8.8.8") is null,
+    "Domain audit trace validation", failures);
 var desktopFields = IsolationAudit.DesktopFields("""{"settings":[{"rawApiBodies":false,"otlpEndpoint":"sensitive"}]}""");
 Assert(desktopFields.Contains("rawApiBodies=false") && desktopFields.Contains("otlpEndpoint") &&
     !desktopFields.Contains("sensitive"), "Desktop audit field detection and redaction", failures);
@@ -1330,6 +1342,18 @@ extProbe.ResetHealthy();
 // =========================================================================
 var fakeExec = new FakeHelperExecutor();
 var dispatcher = new HelperCommandDispatcher(fakeExec);
+var refreshExec = new FakeHelperExecutor { TcpOnlyState = "stale" };
+var refreshDispatcher = new HelperCommandDispatcher(refreshExec);
+async Task<JsonElement> AutoRefreshAsync() => ParseResp(await refreshDispatcher.HandleLineAsync(
+    JsonSerializer.Serialize(new { token = refreshExec.Token, command = "tcp-only-refresh" })));
+Assert(!(await AutoRefreshAsync()).GetProperty("ok").GetBoolean() && refreshExec.TerminatedPids.Count == 0 &&
+    refreshExec.TcpOnlyState == "stale", "自动刷新不能结束正在运行的会话", failures);
+refreshExec.NoProcesses = true;
+Assert((await AutoRefreshAsync()).GetProperty("ok").GetBoolean() && refreshExec.TcpOnlyState == "active",
+    "会话退出后应自动刷新过期 TCP-only 规则并回读", failures);
+refreshExec.TcpOnlyState = "off";
+Assert(!(await AutoRefreshAsync()).GetProperty("ok").GetBoolean() && refreshExec.TcpOnlyState == "off",
+    "自动刷新不能重新开启已关闭的规则", failures);
 
 static JsonElement ParseResp(object response)
 {
@@ -2263,9 +2287,10 @@ sealed class FakeHelperExecutor : IHelperSystemExecutor
         path.Contains("\\AnthropicClaude\\", StringComparison.OrdinalIgnoreCase);
 
     public bool IncludeEmptySidProcess { get; set; }
+    public bool NoProcesses { get; set; }
 
     public IReadOnlyList<ProcessInfo> FindCurrentUserClaudeProcesses() =>
-        IncludeEmptySidProcess
+        NoProcesses ? Array.Empty<ProcessInfo>() : IncludeEmptySidProcess
             ? new[]
             {
                 new ProcessInfo(1001, 1, "Claude.exe", @"C:\Users\Test\AppData\Local\Programs\Claude\Claude.exe", "S-1-5-21-fake"),

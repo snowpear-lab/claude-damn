@@ -31,7 +31,7 @@ public sealed record ClashRuleFixResult(
     string? BackupPath = null,
     bool FileExisted = false);
 
-public sealed class ClashInspector
+public sealed partial class ClashInspector
 {
     public static readonly IReadOnlyList<string> PinnedDomains = ClaudeDomainCatalog.LegacySuffixes;
 

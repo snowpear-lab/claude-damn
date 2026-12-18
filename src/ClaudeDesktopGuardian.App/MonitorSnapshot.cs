@@ -141,6 +141,9 @@ internal sealed class MonitorSnapshot
         if (check.Status == CheckStatus.Skip) return "";
         if (!IsStale(check) && check.HttpsResults is { Count: > 0 } results)
         {
+            if (results.Any(r => r.ExitMatches == false)) return "出口异常";
+            if (results.Any(r => r.ExitChecked))
+                return $"{results.Count(r => r.Responded)}/{results.Count}";
             var issue = results.MaxBy(result => result.Status);
             if (issue?.Status is CheckStatus.Warn or CheckStatus.Unknown)
                 return issue.Code switch

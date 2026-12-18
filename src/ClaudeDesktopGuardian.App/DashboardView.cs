@@ -47,7 +47,7 @@ internal sealed class DashboardView
             (GuardianCheckIds.Dns, "DNS 隧道"),
             (GuardianCheckIds.Ipv6, "IPv6 出口"),
             (GuardianCheckIds.WebRtc, "WebRTC"),
-            (GuardianCheckIds.ClaudeDomains, "HTTPS 可达性")
+            (GuardianCheckIds.ClaudeDomains, "Claude HTTPS")
         ]),
         ("应用与防护", "\uEA18",
         [

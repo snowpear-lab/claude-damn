@@ -5,7 +5,29 @@ namespace ClaudeDesktopGuardian.Core;
 
 public sealed record ClaudeHttpsResult(string Domain, string Code, CheckStatus Status, string Meaning)
 {
-    public string Display => HasResponse(Code) ? $"{Domain} {Code}（{Meaning}）" : $"{Domain} {Meaning}";
+    public bool Responded => HasResponse(Code);
+    public string? ExitIp { get; init; }
+    public bool? ExitMatches { get; init; }
+    public bool ExitChecked { get; init; }
+    public string Display => (HasResponse(Code) ? $"{Domain} {Code}（{Meaning}）" : $"{Domain} {Meaning}") +
+        (!ExitChecked ? "" : ExitMatches switch
+        {
+            true => $" · {ExitIp} 一致",
+            false => $" · {ExitIp} 出口异常",
+            _ => ExitIp is null ? " · 出口未验证" : $" · {ExitIp} 缺少出口基准"
+        });
+
+    internal ClaudeHttpsResult WithExit(DomainExitEvidence? evidence)
+    {
+        if (evidence is null) return this;
+        var ip = evidence.Addresses.GetValueOrDefault(Domain);
+        return this with
+        {
+            ExitChecked = true, ExitIp = ip,
+            ExitMatches = ip is not null && System.Net.IPAddress.TryParse(evidence.Baseline, out _)
+                ? ip == evidence.Baseline : null
+        };
+    }
 
     internal static bool HasResponse(string? value) =>
         value is [>= '1' and <= '5', >= '0' and <= '9', >= '0' and <= '9'];

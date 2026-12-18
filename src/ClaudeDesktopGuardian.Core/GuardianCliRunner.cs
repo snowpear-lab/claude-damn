@@ -108,6 +108,7 @@ public static class GuardianCliRunner
                     ctx.Out.WriteLine(await RoutingPresentation.PreviewAsync(
                         preview with { ClaudeRoutingEnabled = draft.ClaudeRoutingEnabled }, cancellationToken, args.Length == 2));
                     break;
+                case "domain-audit":
                 case "routing-scope":
                 case "check":
                 case "checkdetail":
@@ -117,7 +118,15 @@ public static class GuardianCliRunner
                     checks = report.Checks;
                     var blocking = ProtectionPolicyEvaluator.GetEffectiveBlockingFailures(report, ctx.StateStore.Load().IgnoreWebRtc);
                     exitCode = blocking.Count == 0 && !report.Network.ProxyPathSkipped ? 0 : 1;
-                    if (command == "routing-scope")
+                    if (command == "domain-audit")
+                    {
+                        var check = checks.Single(c => c.Id == GuardianCheckIds.ClaudeDomains);
+                        ctx.Out.WriteLine(check.Detail);
+                        foreach (var row in check.HttpsResults ?? []) ctx.Out.WriteLine(row.Display);
+                        exitCode = check.HttpsResults is { Count: > 0 } items &&
+                            items.All(row => row.ExitMatches == true && row.Status == CheckStatus.Ok) ? 0 : 1;
+                    }
+                    else if (command == "routing-scope")
                     {
                         ctx.Out.WriteLine(RoutingPresentation.Coverage(config, report, DateTimeOffset.UtcNow));
                     }
@@ -725,7 +734,7 @@ public static class GuardianCliRunner
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");
         sb.AppendLine("  get-flclash-controller | set-flclash-controller <port|127.0.0.1:port|auto>");
-        sb.AppendLine("  rules-status | fingerprint | cli-info | privacy-audit | open-safe <http(s)://url>");
+        sb.AppendLine("  rules-status | fingerprint | cli-info | privacy-audit | domain-audit | open-safe <http(s)://url>");
         sb.AppendLine("  diagnose-proxy [--proxy <url> | --config <file.json>]");
         sb.AppendLine("  snapshot-export <A|B|C|D> <file.csnap>   (密码经 stdin 传入)");
         sb.AppendLine("  snapshot-import <file.csnap> <A|B|C|D>   (密码经 stdin 传入)");

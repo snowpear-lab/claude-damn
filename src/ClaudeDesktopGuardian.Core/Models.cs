@@ -332,7 +332,7 @@ public sealed record NetworkSnapshot(
     string TcpOnlyDetail = "",
     ClaudeEgressEvidence? ClaudeEgress = null,
     bool LocalPolicyPending = false,
-    IReadOnlyList<TransportEndpoint>? TcpEndpoints = null);
+    IReadOnlyList<TransportEndpoint>? TcpEndpoints = null, DomainExitEvidence? DomainExits = null);
 
 public sealed record LaunchGateDecision(
     bool Allowed,

@@ -141,9 +141,9 @@ internal static class UiPresentationState
             {
                 if (check.Evidence.GetValueOrDefault("stale") == "true") details.Add("以下为上次结果，已过期");
                 else if (check.IsCached) details.Add("以下为缓存结果");
-                details.AddRange(results.OrderByDescending(result => result.Status).Select(result => result.Display));
+                details.AddRange(results.OrderByDescending(result => result.ExitMatches == false).ThenByDescending(result => result.Status).Select(result => result.Display));
             }
-            details.Add("仅检查 HTTPS 可达性。只有 api.anthropic.com 的 401 符合预期。未测试登录、发消息或指定出口 IP。");
+            details.Add("可达表示收到 HTTP 响应，含 403 和 404。仅 api.anthropic.com 的 401 符合预期。出口为本次 IPv4 探测回显，不能证明客户端实际出口。未测试登录、发消息。");
             return string.Join(Environment.NewLine, details);
         }
 

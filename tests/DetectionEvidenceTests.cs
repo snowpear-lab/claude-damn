@@ -304,6 +304,10 @@ internal static class DetectionEvidenceTests
             "显式刷新应能幂等修复被篡改的同名托管规则");
         installedPaths = new[] { installation.Version2 };
         Check(executor.QueryTcpOnlyStatus(group).State == "stale", "Claude 升级路径改变应检测过期");
+        firewall.DropAdds = true;
+        Check((await executor.EnableTcpOnlyAsync(group)).State == "stale" && firewall.Rules.Single() == expectedRule,
+            "新版本规则未写入时应保留旧版本规则");
+        firewall.DropAdds = false;
         Check((await executor.EnableTcpOnlyAsync(group)).State == "active", "显式刷新应覆盖新 Claude 安装身份");
         firewall.Effective = false;
         Check(executor.QueryTcpOnlyStatus(group).State == "invalid", "防火墙配置关闭/策略覆盖不得假绿");
@@ -594,6 +598,28 @@ internal static class DetectionEvidenceTests
         Check(normal.Check.Status == CheckStatus.Ok && normal.Value == "5/5" &&
             normal.Check.HttpsResults!.Any(result => result.Code == "401" && result.Status == CheckStatus.Ok),
             "预期的 API 401 应计入正常域名数");
+        var expandedNetwork = healthy with
+        {
+            ClaudeHttps = new Dictionary<string, string>(healthy.ClaudeHttps) { ["cdn.claude.ai"] = "404" },
+            DomainExits = new DomainExitEvidence("1.1.1.1", true, new Dictionary<string, string>
+            {
+                ["api.anthropic.com"] = "1.1.1.1", ["cdn.claude.ai"] = "8.8.8.8"
+            })
+        };
+        var expanded = Row(await new GuardianCheckEngine(new SnapshotProbe(expandedNetwork), new FakeInspector())
+            .RunAsync(config, true, default));
+        Check(expanded.Value == "出口异常" && expanded.Check.Status == CheckStatus.Warn &&
+            expanded.Check.Detail.Contains("可达 6/6") && expanded.Check.Detail.Contains("出口一致 1/2") &&
+            expanded.Check.Detail.Contains("未验证 4") && expanded.Check.Detail.Contains("出口异常 1") &&
+            expanded.Check.HttpsResults!.Any(r => r.Domain == "cdn.claude.ai" && r.Code == "404" && r.ExitMatches == false),
+            "扩展 HTTPS 必须区分响应、出口不一致和无回显");
+        var noEcho = Row(await new GuardianCheckEngine(new SnapshotProbe(healthy with
+        {
+            DomainExits = new DomainExitEvidence("1.1.1.1", false, new Dictionary<string, string>())
+        }), new FakeInspector()).RunAsync(config, true, default));
+        Check(noEcho.Check.Status == CheckStatus.Ok && noEcho.Check.Detail.Contains("未验证 5") &&
+            noEcho.Check.Detail.Contains("出口异常 0") && noEcho.Check.Detail.Contains("动态域名未采集"),
+            "未回显不得计入出口异常");
         var warn = Row(warning);
         var warningText = UiPresentationState.FormatCheckEvidence(warn.Check);
         Check(warn.Value == "403" && warn.Reading.Contains("claude.ai 403") && warn.Reading.Contains("通过 4/5") &&
@@ -684,7 +710,8 @@ internal static class DetectionEvidenceTests
         public FirewallPolicyEvidence Read(string group) => new(Readable, Effective,
             Rules.Where(rule => rule.Group == group).ToArray(), "synthetic policy");
         // Append without auto-dedup to expose duplicate-name issues if caller forgets to remove first
-        public void Add(FirewallRuleEvidence rule) => Rules.Add(rule);
+        public bool DropAdds { get; set; }
+        public void Add(FirewallRuleEvidence rule) { if (!DropAdds) Rules.Add(rule); }
         public void Remove(string name)
         {
             var index = Rules.FindIndex(rule => rule.Name == name);

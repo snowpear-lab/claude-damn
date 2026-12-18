@@ -134,7 +134,7 @@ public sealed partial class WindowsEnvironmentProbe
         _lastStunResults = Array.Empty<StunResult>();
         _lastResolvedClaudeIps = Array.Empty<string>();
         _lastDnsDetail = "尚未采集";
-        _lastClaudeHttps = new Dictionary<string, string>();
+        _lastClaudeHttps = new(new Dictionary<string, string>(), null);
         _lastAsn = ("", "", "尚未采集");
         _lastClashAudit = null;
         _lastRoutingRows = null;

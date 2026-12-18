@@ -42,7 +42,8 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
     private IReadOnlyList<StunResult> _lastStunResults = Array.Empty<StunResult>();
     private IReadOnlyList<string> _lastResolvedClaudeIps = Array.Empty<string>();
     private string _lastDnsDetail = string.Empty;
-    private IReadOnlyDictionary<string, string> _lastClaudeHttps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private sealed record HttpsBatch(IReadOnlyDictionary<string, string> Codes, DomainExitEvidence? Exits);
+    private HttpsBatch _lastClaudeHttps = new(new Dictionary<string, string>(), null);
     private (string Org, string Type, string Detail) _lastAsn = (string.Empty, string.Empty, string.Empty);
     private ClashAuditResult? _lastClashAudit;
     private IpReputationRecord? _lastIpReputation;
@@ -397,10 +398,10 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 var current = CompleteEvidence(snapshot);
                 if (!GuardianCheckEngine.LocalPolicyReady(config, current) || !GuardianCheckEngine.ExternalPolicyReady(config, current))
                     return await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
-                var https = await ProbeClaudeHttpsAsync(config.EffectiveClaudeDomains, cancellationToken, force: true);
+                var https = await ProbeClaudeHttpsAsync(config, snapshot.ExitIp, cancellationToken, force: true);
                 _lastClaudeHttps = https;
-                MarkObserved(GuardianCheckIds.ClaudeDomains, HasHttpResponses(config, https));
-                snapshot = snapshot with { ClaudeHttps = https };
+                MarkObserved(GuardianCheckIds.ClaudeDomains, HasHttpResponses(config, https.Codes));
+                snapshot = snapshot with { ClaudeHttps = https.Codes, DomainExits = https.Exits };
                 break;
             }
             case GuardianCheckIds.IpRepScore:
@@ -625,7 +626,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             ? ProbeClaudeDnsAsync(roundToken)
             : Task.FromResult((_lastResolvedClaudeIps, _lastDnsDetail));
         var claudeTask = full && !config.IsCheckDisabled(GuardianCheckIds.ClaudeDomains)
-            ? ProbeClaudeHttpsAsync(config.EffectiveClaudeDomains, roundToken)
+            ? ProbeClaudeHttpsAsync(config, trace.Ip, roundToken)
             : Task.FromResult(_lastClaudeHttps);
         Task<ClashAuditResult?> clashTask = full && !config.IsCheckDisabled(GuardianCheckIds.ClashRules)
             ? InspectClashNullableAsync(config, roundToken)
@@ -650,7 +651,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         if (full && !config.IsCheckDisabled(GuardianCheckIds.ClaudeDomains))
         {
             _lastClaudeHttps = claudeHttps;
-            MarkObserved(GuardianCheckIds.ClaudeDomains, HasHttpResponses(config, claudeHttps));
+            MarkObserved(GuardianCheckIds.ClaudeDomains, HasHttpResponses(config, claudeHttps.Codes));
         }
 
         var clashAudit = await clashTask;
@@ -746,7 +747,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             stunResults,
             connections,
             hasIpv6,
-            claudeHttps,
+            claudeHttps.Codes,
             timezone?.IanaId ?? string.Empty,
             timezone?.WindowsId ?? string.Empty,
             currentWindowsTimezone,
@@ -795,7 +796,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             ClaudeEgress: egress,
             FirewallPolicyEffective: helper.FirewallPolicyEffective,
             TcpOnlyState: helper.TcpOnlyState,
-            TcpOnlyDetail: helper.TcpOnlyDetail));
+            TcpOnlyDetail: helper.TcpOnlyDetail, DomainExits: claudeHttps.Exits));
     }
 
     private NetworkSnapshot BuildSkippedSnapshot(
@@ -1621,20 +1622,30 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         return result;
     }
 
-    private async Task<IReadOnlyDictionary<string, string>> ProbeClaudeHttpsAsync(
-        IReadOnlyList<string> domains,
-        CancellationToken cancellationToken,
-        bool force = false)
+    private async Task<HttpsBatch> ProbeClaudeHttpsAsync(
+        GuardianConfig config, string exitIp, CancellationToken cancellationToken, bool force = false)
     {
+        var observed = await ClashInspector.AuditHostsAsync(config, cancellationToken);
+        var domains = AuditTargets(config, observed ?? []);
+        var baseline = string.IsNullOrWhiteSpace(config.ExpectedExitIp) ? exitIp : config.ExpectedExitIp.Trim();
+        var exits = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
+        using var client = CreateHttpClient(AddressFamily.InterNetwork, false, (address, proxy) =>
+        {
+            if (!ShouldRequireTunRoute(address) || IPAddress.IsLoopback(address))
+                throw new ProbeRouteException("拒绝本地地址");
+            ValidateProbeRoute(address, proxy);
+        }, followRedirects: false);
+        client.MaxResponseContentBufferSize = 8192;
         var results = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         await Parallel.ForEachAsync(domains.Distinct(StringComparer.OrdinalIgnoreCase),
-            new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = cancellationToken }, async (domain, token) =>
+            new ParallelOptions { MaxDegreeOfParallelism = 10, CancellationToken = cancellationToken }, async (domain, token) =>
         {
             if (!force && _httpsCooldown.IsCooling(domain, _clock.UtcNow))
             {
                 results[domain] = "cooldown";
                 return;
             }
+            var traceTask = ProbeExitAsync(client, domain, token);
             var status = string.Empty;
             for (var attempt = 0; attempt < 2; attempt++)
             {
@@ -1645,7 +1656,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                         : "/";
                     using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{domain}{path}");
                     request.Headers.UserAgent.ParseAdd("ClaudeDesktopGuardian/2.0");
-                    using var response = await Http.SendAsync(
+                    using var response = await client.SendAsync(
                         request,
                         HttpCompletionOption.ResponseHeadersRead,
                         token);
@@ -1663,11 +1674,12 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 }
             }
 
+            if (await traceTask is { } ip) exits[domain] = ip;
             token.ThrowIfCancellationRequested();
             _httpsCooldown.Record(domain, ClaudeHttpsResult.HasResponse(status), _clock.UtcNow);
             results[domain] = status;
         });
-        return results;
+        return new(results, new(baseline, observed is not null, exits));
     }
 
     private static async Task<IReadOnlyList<StunResult>> ProbeStunAsync(
@@ -1851,9 +1863,9 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
     private static extern void FreeMibTable(IntPtr memory);
 
     internal static HttpClient CreateHttpClient(AddressFamily addressFamily, bool useSystemProxy,
-        Action<IPAddress, bool>? routeValidator = null)
+        Action<IPAddress, bool>? routeValidator = null, bool followRedirects = true)
     {
-        var handler = new SocketsHttpHandler { UseProxy = useSystemProxy, PooledConnectionLifetime = TimeSpan.Zero };
+        var handler = new SocketsHttpHandler { UseProxy = useSystemProxy, AllowAutoRedirect = followRedirects, UseCookies = followRedirects, PooledConnectionLifetime = TimeSpan.Zero };
 
         handler.ConnectCallback = async (context, cancellationToken) =>
         {

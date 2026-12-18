@@ -1427,6 +1427,7 @@ public partial class MainWindow : Window
             AccountSubText.Text);
     }
 
+    private long _nextTcpRefresh;
     private async Task<HelperStatusSnapshot?> QueryHelperStatusAsync(
         string adapterGuid,
         bool allowLoopback,
@@ -1439,6 +1440,17 @@ public partial class MainWindow : Window
             allowLoopback: allowLoopback,
             timeoutMs: 5_000,
             cancellationToken: cancellationToken);
+        if (result.Success && result.TcpOnlyState == "active") _nextTcpRefresh = 0;
+        if (result.Success && result.TcpOnlyState == "stale" && _config.TcpOnlyEnabled &&
+            !_exiting && !_allowExit && Environment.TickCount64 >= _nextTcpRefresh)
+        {
+            _nextTcpRefresh = Environment.TickCount64 + 30_000;
+            var refresh = await HelperPipeClient.SendAsync("tcp-only-refresh", null, cancellationToken: cancellationToken);
+            _logger.LogAction("auto-tcp-only-refresh", refresh.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+            if (refresh.Success)
+                result = await HelperPipeClient.SendAsync("status", null, adapterGuid: adapterGuid,
+                    allowLoopback: allowLoopback, timeoutMs: 5_000, cancellationToken: cancellationToken);
+        }
         if (!result.Success)
         {
             return new HelperStatusSnapshot(
