@@ -41,6 +41,16 @@ internal static class MonitorLayoutTests
             }
         };
         var metrics = new MonitorSnapshot(sample, config);
+        var telemetry = sample with
+        {
+            Checks = [checks[0] with { Id = ClaudeDamnCheckIds.LiveRoutes, Status = CheckStatus.Ok, IsCached = false }],
+            Network = sample.Network with { LiveRoutes = new(0, 0, 0, 0, 0, 0, 0, true, TelemetryEnabled: true) { ControllerMode = "rule" } }
+        };
+        if (MainWindow.CurrentTelemetryAudit(telemetry)?.MatchesTelemetrySetting(true) != true ||
+            MainWindow.CurrentTelemetryAudit(EvidenceFreshness.AfterTimeout(telemetry, 45000)) is not null ||
+            MainWindow.CurrentTelemetryAudit(EvidenceFreshness.AfterSingleCheckFailure(telemetry, ClaudeDamnCheckIds.LiveRoutes, 25000, true)) is not null ||
+            MainWindow.CurrentTelemetryAudit(telemetry with { Checks = [] }) is not null)
+            failures.Add("复检失败或缺少检查记录时不能展示旧的遥测核验结果");
         if (metrics.TcpCount != 0 || metrics.UdpCount is not null || metrics.UniqueIps != 1 || metrics.StunRate != "50%")
             failures.Add("监控应区分零连接和未知 UDP 端点，按不同 IP 数和 STUN 结果统计");
         var expired = new MonitorSnapshot(EvidenceFreshness.AfterTimeout(sample, 45000), config);
@@ -369,6 +379,10 @@ internal static class MonitorLayoutTests
                     failures.Add($"{size} 下刷新槽位按钮被裁切");
                 tabs.SelectedItem = grid.FindName("SettingsTab");
                 grid.UpdateLayout();
+                if (grid.FindName("BtnVerifyTelemetry") is not Button { Tag: ClaudeDamnCheckIds.LiveRoutes, ActualWidth: > 40 } ||
+                    grid.FindName("TelemetryCheckBox") is not CheckBox { ActualHeight: > 0, ToolTip: not null } ||
+                    grid.FindName("TelemetryStatusText") is not TextBlock { ActualHeight: > 0, TextWrapping: TextWrapping.Wrap })
+                    failures.Add($"{size} 下桌面遥测开关、复检入口或核验结果未正确显示");
                 if (!Children<TextBlock>(policy).Any(text => text.Text == policyTitle) ||
                     policy.ToolTip?.ToString()?.Contains(policyTitle) != true)
                     failures.Add($"{size} 下未显示下拉框中的完整选项名称");

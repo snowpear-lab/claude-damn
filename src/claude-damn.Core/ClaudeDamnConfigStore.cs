@@ -619,7 +619,11 @@ public sealed class ClaudeDamnLogger
             builder.Append(" proxied=").Append(audit.Proxied).Append(" direct=").Append(audit.Direct)
                 .Append(" unverified=").Append(audit.Unknown).Append(" sentry=").Append(audit.Sentry)
                 .Append(" desktop-ingest=").Append(audit.DesktopIngestCount).Append(" analytics=").Append(audit.Analytics)
-                .Append(" desktop-reject=").Append(audit.RejectVerified ? "ok" : "unknown");
+                .Append(" telemetry-enabled=").Append(audit.TelemetryEnabled ? "ok" : "skip")
+                .Append(" global-dns=").Append(audit.ControllerMode != "global" || !audit.TelemetryEnabled ? "skip" :
+                    audit.MatchesTelemetrySetting(true) ? "ok" : "unknown")
+                .Append(" desktop-reject=").Append(audit.RejectVerified ? "ok" :
+                    audit.Collected && !audit.TelemetryEnabled ? "skip" : "unknown");
         }
         var line = builder.ToString();
         if (!SafeLinePattern.IsMatch(line))

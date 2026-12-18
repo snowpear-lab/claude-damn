@@ -1631,8 +1631,10 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
     private async Task<HttpsBatch> ProbeClaudeHttpsAsync(
         ClaudeDamnConfig config, string exitIp, CancellationToken cancellationToken, bool force = false)
     {
-        var observed = await ClashInspector.AuditHostsAsync(config, cancellationToken);
-        var domains = AuditTargets(config, observed ?? []);
+        // Reuse the process-matched controller snapshot. Other apps must not expand our probe list.
+        var observed = _liveRoutes is { Collected: true } ? _liveRoutes.HttpsRoutes : null;
+        var domains = AuditTargets(config, observed?.Keys ?? []);
+        var reasons = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
         var baseline = string.IsNullOrWhiteSpace(config.ExpectedExitIp) ? exitIp : config.ExpectedExitIp.Trim();
         var exits = new System.Collections.Concurrent.ConcurrentDictionary<string, string>();
         using var client = CreateHttpClient(AddressFamily.InterNetwork, false, (address, proxy) =>
@@ -1648,6 +1650,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         {
             if (!force && _httpsCooldown.IsCooling(domain, _clock.UtcNow))
             {
+                reasons[domain] = "冷却中，未发起回显";
                 results[domain] = "cooldown";
                 return;
             }
@@ -1680,12 +1683,14 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 }
             }
 
-            if (await traceTask is { } ip) exits[domain] = ip;
+            var trace = await traceTask;
+            if (trace.Ip is { } ip) exits[domain] = ip;
+            else reasons[domain] = trace.Reason;
             token.ThrowIfCancellationRequested();
             _httpsCooldown.Record(domain, ClaudeHttpsResult.HasResponse(status), _clock.UtcNow);
             results[domain] = status;
         });
-        return new(results, new(baseline, observed is not null, exits));
+        return new(results, new(baseline, observed is not null, exits, reasons));
     }
 
     private static async Task<IReadOnlyList<StunResult>> ProbeStunAsync(
@@ -1735,6 +1740,10 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         catch (OperationCanceledException)
         {
             return [new(host, port, "unknown", string.Empty, $"{FormatAddressFamily(addressFamily)} STUN 超时")];
+        }
+        catch (SocketException exception)
+        {
+            return [new(host, port, "unknown", string.Empty, $"{FormatAddressFamily(addressFamily)} DNS 解析失败（{exception.SocketErrorCode}）")];
         }
         catch (Exception exception)
         {

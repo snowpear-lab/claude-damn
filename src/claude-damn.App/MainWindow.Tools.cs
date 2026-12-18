@@ -420,7 +420,7 @@ public partial class MainWindow
         try
         {
             SyncExternalConfigIfChanged();
-            ToolOutputTextBox.Text = "正在识别 Clash 运行模式、清理旧 Merge.yaml 并验证内核 /rules…";
+            ToolOutputTextBox.Text = "正在识别 Clash 运行模式，核验全局遥测 DNS 或置顶规则…";
             var result = await _clashInspector.RepairClashVergeRulesAsync(_config, CancellationToken.None);
 
             var sb = new StringBuilder();

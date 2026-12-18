@@ -335,7 +335,8 @@ public sealed partial class ClashInspector
 
     public async Task<ClashRuleFixResult> RepairClashVergeRulesAsync(
         ClaudeDamnConfig config,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? expectedMode = null)
     {
         var dir = FindClashVergeDir();
         if (!Directory.Exists(dir))
@@ -345,19 +346,20 @@ public sealed partial class ClashInspector
 
         var domainRules = ClaudeDomainCatalog.Rules(config);
         var pinnedCount = domainRules.Count + PinnedPorts.Count + (config.BlockDesktopTelemetry ? 1 : 0);
-        var cleanup = CleanupLegacyMergeRules(dir);
         var endpoint = await ResolveEndpointAsync(config, preferFlClash: false, cancellationToken);
         var mode = await DetectClashModeAsync(endpoint, isFlClash: false, cancellationToken);
-        var policy = WebRtcPolicies.Normalize(config.WebRtcPolicy);
-
+        if (expectedMode is not null && expectedMode != mode)
+            return new(false, false, "代理模式已变化，未修改扩展脚本，请核对后重试");
         if (mode == "global")
         {
-            if (config.BlockDesktopTelemetry) return new(false, cleanup.Changed, "遥测阻断需要规则模式，请切换后再修复");
-            var msg = cleanup.Changed
-                ? $"Clash 当前为全局模式，跳过写入 Script.js；{cleanup.Message}"
-                : "Clash 当前为全局模式，置顶规则不生效，实际出口见线路核验";
-            return new ClashRuleFixResult(true, cleanup.Changed, msg, cleanup.BackupPath);
+            if (ProxyClientModes.Normalize(config.ProxyClientMode) is not (ProxyClientModes.Auto or ProxyClientModes.ClashVerge))
+                return new(false, false, "全局 DNS 配置仅支持 Clash Verge");
+            return await RepairGlobalTelemetryAsync(dir, config, cancellationToken);
         }
+        if (config.BlockDesktopTelemetry && mode != "rule")
+            return new(false, false, "请确认 Clash Verge 处于全局或规则模式");
+        var cleanup = CleanupLegacyMergeRules(dir);
+        var policy = WebRtcPolicies.Normalize(config.WebRtcPolicy);
 
         if (mode == "direct")
         {
@@ -623,13 +625,19 @@ public sealed partial class ClashInspector
         if (clashMode == "global")
         {
             if (config.BlockDesktopTelemetry)
-                return new("global", "fail", "全局模式不执行桌面遥测阻断，请切换到规则模式", false,
+            {
+                var verified = !isFlClash && endpoint is not null && HasGlobalTelemetry(FindClashVergeDir()) &&
+                    await VerifyGlobalDnsAsync(endpoint, cancellationToken);
+                return new("global", verified ? "ok" : "fail", verified
+                    ? "全局模式，桌面遥测 DNS 已核验。连接状态见实时线路与遥测"
+                    : "全局模式，未核验桌面遥测 DNS。请检查 Clash Verge 扩展脚本并复检", false,
                     endpoint?.Source ?? "", endpoint?.BaseUrl ?? "", []);
+            }
             return new ClashAuditResult(
                 "global",
                 "ok",
                 "全局模式（置顶规则不生效，实际出口见线路核验）",
-                true,
+                false,
                 endpoint?.Source ?? string.Empty,
                 endpoint?.BaseUrl ?? string.Empty,
                 Array.Empty<string>());
@@ -854,7 +862,7 @@ public sealed partial class ClashInspector
                 return new ClashRuleFixResult(false, false, "Script.js 已存在但缺少 function main(...)，未自动改写", FileExisted: true);
             }
 
-            var stripped = PreviousDesktopWrapper.Replace(existing, string.Empty);
+            var stripped = PreviousDesktopWrapper.Replace(StripDnsWrapper(existing), string.Empty);
             stripped = Regex.Replace(stripped, @"(?:\r?\n)*" + Regex.Escape(ManagedStart) + ".*?" + Regex.Escape(ManagedEnd) + @"(?:\r?\n)*", "\r\n", RegexOptions.Singleline);
             stripped = Regex.Replace(stripped, @"(?:\r?\n)*" + Regex.Escape(LegacyManagedStart) + ".*?" + Regex.Escape(LegacyManagedEnd) + @"(?:\r?\n)*", "\r\n", RegexOptions.Singleline);
             stripped = stripped.TrimEnd('\r', '\n');

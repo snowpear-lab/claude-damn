@@ -9,24 +9,76 @@ public sealed record ClaudeHttpsResult(string Domain, string Code, CheckStatus S
     public string? ExitIp { get; init; }
     public bool? ExitMatches { get; init; }
     public bool ExitChecked { get; init; }
-    public string Display => (HasResponse(Code) ? $"{Domain} {Code}（{Meaning}）" : $"{Domain} {Meaning}") +
-        (!ExitChecked ? "" : ExitMatches switch
-        {
-            true => $" · {ExitIp} 一致",
-            false => $" · {ExitIp} 出口异常",
-            _ => ExitIp is null ? " · 出口未验证" : $" · {ExitIp} 缺少出口基准"
-        });
-
-    internal ClaudeHttpsResult WithExit(DomainExitEvidence? evidence)
+    public bool IsCore { get; init; } = ClaudeDomainCatalog.ProbeHosts.Contains(Domain, StringComparer.OrdinalIgnoreCase);
+    public string Group => IsCore ? "核心与自定义" : ClaudeDomainCatalog.IsThirdParty(Domain) ? "第三方资源" : "扩展服务";
+    public string? ExitReason { get; init; }
+    public ClientRoute Route { get; init; }
+    public string RouteLabel => Route switch
     {
-        if (evidence is null) return this;
-        var ip = evidence.Addresses.GetValueOrDefault(Domain);
+        ClientRoute.None => "",
+        ClientRoute.Proxy => "代理",
+        ClientRoute.Rejected => "拒绝",
+        ClientRoute.Unknown => "未核实",
+        _ when Route.HasFlag(ClientRoute.Direct) => "DIRECT 直连",
+        _ => "多条线路，未完全核实"
+    };
+
+    public string HttpDisplay => HasResponse(Code) ? $"{Domain} {Code}（{Meaning}）" : $"{Domain} {Meaning}";
+    public string Display => HttpDisplay + (!ExitChecked ? "" : ExitMatches switch
+    {
+        true => " · 出口一致",
+        false => $" · 出口异常 {ExitIp}",
+        _ when ExitIp is not null => " · 缺少出口基准",
+        _ => " · " + (ExitReason ?? "出口未验证")
+    });
+
+    internal ClaudeHttpsResult WithEvidence(bool core, DomainExitEvidence? evidence, ClientRoute route)
+    {
+        var ip = evidence?.Addresses.GetValueOrDefault(Domain);
         return this with
         {
-            ExitChecked = true, ExitIp = ip,
-            ExitMatches = ip is not null && System.Net.IPAddress.TryParse(evidence.Baseline, out _)
-                ? ip == evidence.Baseline : null
+            IsCore = core, Route = route, ExitChecked = evidence is not null, ExitIp = ip,
+            ExitReason = evidence?.MissingReasons?.GetValueOrDefault(Domain),
+            ExitMatches = ip is not null && System.Net.IPAddress.TryParse(evidence?.Baseline, out var baseline) &&
+                baseline.AddressFamily == AddressFamily.InterNetwork ? ip == baseline.ToString() : null
         };
+    }
+
+    public static IEnumerable<string> DetailLines(IReadOnlyList<ClaudeHttpsResult> rows, string? sample)
+    {
+        var unverified = rows.Where(r => r.ExitChecked && r.ExitMatches is null).ToArray();
+        if (unverified.Length > 0)
+        {
+            var tls = unverified.Count(r => r.Code == "tls");
+            var answered = unverified.Count(r => r.Responded);
+            var remaining = unverified.Length - tls - answered;
+            yield return $"出口未验证 {unverified.Length} · 收到 HTTP 响应 {answered} · TLS 失败 {tls}" +
+                (remaining > 0 ? $" · 其他未响应 {remaining}" : "");
+        }
+        if (!string.IsNullOrEmpty(sample))
+        {
+            var covered = unverified.Count(r => r.Route == ClientRoute.Proxy);
+            yield return $"Mihomo 线路采样 {sample} · 仅标注与 Claude 唯一匹配的 TCP 连接" +
+                (unverified.Length == 0 ? "" : $"，出口未验证的域名中有 {covered} 个走代理，未计入出口一致");
+        }
+        if (rows.Any(r => r.Code == "403"))
+            yield return "403 表示探测请求被拒绝，无法判断账户状态。";
+        if (rows.Any(r => r.Code is "404" or "426"))
+            yield return "404 只针对探测路径，426 表示需要升级协议。两者均已收到 HTTP 响应。";
+        foreach (var group in rows.GroupBy(r => r.Group))
+        {
+            yield return "";
+            yield return $"【{group.Key}】HTTP 响应 {group.Count(r => r.Responded)}/{group.Count()}" +
+                (group.First().IsCore ? "" : " · 不计入核心通过率");
+            foreach (var row in group.OrderByDescending(r => r.Route.HasFlag(ClientRoute.Direct))
+                .ThenByDescending(r => r.ExitMatches == false).ThenByDescending(r => !r.Responded)
+                .ThenByDescending(r => r.Status))
+            {
+                var label = !string.IsNullOrEmpty(sample) && row.Route != ClientRoute.None
+                    ? $" · Claude TCP {row.RouteLabel}" : "";
+                yield return row.Display + label;
+            }
+        }
     }
 
     internal static bool HasResponse(string? value) =>
@@ -43,6 +95,8 @@ public sealed record ClaudeHttpsResult(string Domain, string Code, CheckStatus S
                 "401" when expectedAuth => "API 需要认证，符合预期",
                 "401" => "需要认证",
                 "403" => "拒绝访问",
+                "404" => domain == "api.anthropic.com" ? "模型列表路径不存在" : "根路径未找到",
+                "426" => "服务要求升级协议",
                 "429" => "请求过于频繁",
                 _ when value![0] == '2' => "可达",
                 _ when value![0] == '3' => "重定向",

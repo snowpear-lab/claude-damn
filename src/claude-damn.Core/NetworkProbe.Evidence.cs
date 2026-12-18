@@ -22,6 +22,12 @@ public sealed partial class WindowsEnvironmentProbe
     private async Task CheckLiveRoutesAsync(ClaudeDamnConfig config, string client, CancellationToken token)
     {
         _liveRoutes = await ClashInspector.AuditLiveAsync(config, _tcpEndpoints, token, client);
+        if (_liveRoutes is not null && _observations[ClaudeDamnCheckIds.ActiveConnections].Succeeded == false)
+            _liveRoutes = _liveRoutes with
+            {
+                Collected = false, Required = _liveRoutes.Required || config.BlockDesktopTelemetry,
+                Issue = "进程端点表采集失败，无法确认上报连接"
+            };
         if (_liveRoutes is not null)
             MarkObserved(ClaudeDamnCheckIds.LiveRoutes, _liveRoutes.Collected, _liveRoutes.Issue);
     }

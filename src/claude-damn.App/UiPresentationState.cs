@@ -141,9 +141,11 @@ internal static class UiPresentationState
             {
                 if (check.Evidence.GetValueOrDefault("stale") == "true") details.Add("以下为上次结果，已过期");
                 else if (check.IsCached) details.Add("以下为缓存结果");
-                details.AddRange(results.OrderByDescending(result => result.ExitMatches == false).ThenByDescending(result => result.Status).Select(result => result.Display));
+                var sample = check.Evidence.GetValueOrDefault("stale") == "true"
+                    ? null : check.Evidence.GetValueOrDefault("route_sample");
+                details.AddRange(ClaudeHttpsResult.DetailLines(results, sample));
             }
-            details.Add("可达表示收到 HTTP 响应，含 403 和 404。仅 api.anthropic.com 的 401 符合预期。出口为本次 IPv4 探测回显，不能证明客户端实际出口。未测试登录、发消息。");
+            details.Add("可达表示收到 HTTP 响应。仅 api.anthropic.com 的 401 符合预期。IPv4 回显和 Claude 线路分别采样，不能证明客户端实际出口。未测试登录、发消息。");
             return string.Join(Environment.NewLine, details);
         }
 

@@ -193,6 +193,7 @@ public sealed class ClaudeDamnCheckEngine
     private string _lastExitIp = string.Empty;
     private WebRtcBrowserResult? _lastBrowserWebRtc;
     private bool _hasCompletedFullCheck;
+    private bool _connectNeedsRecheck;
 
     public ClaudeDamnCheckEngine(
         IEnvironmentProbe probe,
@@ -243,6 +244,7 @@ public sealed class ClaudeDamnCheckEngine
         }
 
         network = await RecheckRoutingAsync(config, network, cancellationToken);
+        network = await CheckGlobalTelemetryAsync(config, network, full, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (full || network.ContextChanged)
         {
@@ -300,9 +302,31 @@ public sealed class ClaudeDamnCheckEngine
         }
 
         network = await RecheckRoutingAsync(config, network, cancellationToken);
+        network = await CheckGlobalTelemetryAsync(config, network, checkId == ClaudeDamnCheckIds.LiveRoutes, cancellationToken);
         var evaluated = EvaluateAllChecks(config, network, processes, includeFullChecks: true);
         cancellationToken.ThrowIfCancellationRequested();
         return new ClaudeDamnReport(_clock.UtcNow, evaluated, network, processes);
+    }
+
+    private async Task<NetworkSnapshot> CheckGlobalTelemetryAsync(ClaudeDamnConfig config, NetworkSnapshot network,
+        bool retest, CancellationToken token)
+    {
+        if (!config.BlockDesktopTelemetry || network.LiveRoutes?.ControllerMode == "rule")
+            _connectNeedsRecheck = false;
+        if (_probe is not WindowsEnvironmentProbe || !config.BlockDesktopTelemetry ||
+            network.LiveRoutes is not { GlobalDnsVerified: true, MustBlock: false } live) return network;
+        if (retest || network.ContextChanged)
+        {
+            var result = await Task.Run(() => ClashInspector.VerifyGlobalConnectAsync(config, network, token), token);
+            if (result.LiveRoutes?.ConnectVerified is { } verified) _connectNeedsRecheck = !verified;
+            else if (!network.ProxyPathSkipped && !network.LocalPolicyPending) _connectNeedsRecheck = false;
+            if (!_connectNeedsRecheck || result.LiveRoutes?.ConnectVerified == false) return result;
+        }
+        // A passive sample cannot clear a failed active probe.
+        return !_connectNeedsRecheck ? network : network with
+        {
+            LiveRoutes = live with { ConnectVerified = false, UnsafeRoute = true, Issue = "上次 CONNECT 未核验，请复检遥测规则" }
+        };
     }
 
     private async Task<NetworkSnapshot> RecheckRoutingAsync(ClaudeDamnConfig config, NetworkSnapshot network,
@@ -318,7 +342,8 @@ public sealed class ClaudeDamnCheckEngine
             {
                 var current = new NativeNetworkEvidence().CaptureConnections(_processInspector.FindClaudeProcessTree(), _clock.UtcNow);
                 if (!current.Observation.Succeeded)
-                    return new LiveRouteAudit(0, 0, 0, 0, 0, 0, 0, false, "复核端点表失败", Required: true, Collected: false);
+                    return new LiveRouteAudit(0, 0, 0, 0, 0, 0, 0, false, "复核端点表失败", Required: true, Collected: false,
+                        TelemetryEnabled: config.BlockDesktopTelemetry);
                 return await ClashInspector.AuditLiveAsync(config, current.Tcp, cancellationToken, network.ProxyClientName);
             }, cancellationToken);
             if (latestAudit is not null)
@@ -690,7 +715,7 @@ public sealed class ClaudeDamnCheckEngine
 
     internal static bool LocalPolicyReady(ClaudeDamnConfig config, NetworkSnapshot network) =>
         network.LiveRoutes?.MustBlock != true &&
-        (!config.BlockDesktopTelemetry || network.LiveRoutes?.RejectVerified == true) &&
+        (!config.BlockDesktopTelemetry || network.LiveRoutes?.MatchesTelemetrySetting(true) == true) &&
         CanProbeBrowser(network) && network.PublicIpv6Routes is not { Count: > 0 } &&
         EvaluateFirewallReadiness(network).Passed && EvaluateWfpPolicy(config, network).Passed &&
         EvaluateTcpOnly(config, network).Passed;
@@ -919,12 +944,49 @@ public sealed class ClaudeDamnCheckEngine
         return Result(ClaudeDamnCheckIds.Ipv6, "IPv6 出口", ipv6Status, network.HasIpv6, ipv6Detail);
     }
 
+    private static bool StunTimedOut(StunResult result) =>
+        result.Status == "unknown" && (result.Detail.Contains("STUN 超时") ||
+            result.Detail.Contains("UDP timeout", StringComparison.OrdinalIgnoreCase));
+
+    private static string WebRtcHint(ClaudeDamnConfig config, NetworkSnapshot network)
+    {
+        if (network.ProxyPathSkipped || network.LocalPolicyPending)
+            return "先核验代理、TUN 和本地防护，再复检 WebRTC";
+        if (!HasExpectedWebRtcAddress(network))
+            return "缺少出口基准，先复检出口 IP";
+        var stun = network.StunResults;
+        var ice = network.BrowserWebRtc;
+        var reject = WebRtcPolicies.Normalize(config.WebRtcPolicy) == WebRtcPolicies.Reject;
+        if (reject && network.ClashRulesLoaded != true)
+            return "未核验 STUN 拒绝规则，请检查 Clash 置顶规则";
+        if (stun.Count == 0) return "未运行原生探针，请检查 STUN 服务配置后复检";
+        if (stun.Any(r => r.Detail.Contains("ProbeRouteException")))
+            return "STUN 路由未通过校验，请检查 TUN 最佳路由";
+        if (stun.Any(r => r.Detail.Contains("响应未包含有效映射地址")))
+            return "STUN 响应无效，请核对服务地址和端口";
+        if (stun.All(r => r.Detail.Contains("未取得") || r.Detail.Contains("DNS")))
+            return "没有解析到可用的 STUN 地址，请检查 DNS";
+        if (ice is { Supported: false } or { Status: "error" })
+            return "浏览器探针不可用，请检查 WebView2 和本地检测页";
+        if (stun.All(StunTimedOut) && !reject)
+            return "请检查节点 UDP 转发和 STUN 端口，超时无法证明安全";
+        if (ice is { Complete: false } or { Status: not "complete" })
+            return "ICE 未完成，请检查 WebView2 和 STUN 连通性后复检";
+        if (ice?.Errors?.Any(e => e.Code == 701 && e.Text.Contains("host lookup", StringComparison.OrdinalIgnoreCase)) == true)
+            return "ICE 701 主机解析失败，请核对 STUN 域名和 DNS";
+        if (ice?.Errors is { Count: > 0 }) return "ICE 服务器报错，请按错误码检查服务连通性";
+        if (reject && stun.Any(r => !ClashInspector.PinnedPorts.Contains(r.Port.ToString())))
+            return "部分 STUN 端口不在已核验的拒绝规则内";
+        if (ice is null) return "未采集浏览器候选，请在桌面端复检 WebRTC";
+        return "未取得可比较的 STUN 映射，请核对服务地址后复检";
+    }
+
     private static string WebRtcProbeSummary(NetworkSnapshot network)
     {
         var results = network.StunResults;
         var stun = results.Count == 0 ? "STUN 未探测"
             : $"STUN {results.Count(r => r.Status == "ok")}/{results.Count}" +
-              (results.All(r => r.Status != "ok" && r.Detail.Contains("STUN 超时")) ? " 全部超时" : "");
+              (results.All(StunTimedOut) ? " 全部超时" : "");
         var ice = network.BrowserWebRtc;
         var reason = ice switch
         {
@@ -976,8 +1038,9 @@ public sealed class ClaudeDamnCheckEngine
             nativeWebRtcStatus == CheckStatus.Unknown &&
             webrtcStatus == CheckStatus.Unknown &&
             network.StunResults.Count > 0 &&
-            network.StunResults.All(r => ClashInspector.PinnedPorts.Contains(r.Port.ToString())) &&
+            network.StunResults.All(r => StunTimedOut(r) && ClashInspector.PinnedPorts.Contains(r.Port.ToString())) &&
             network.BrowserWebRtc is { Supported: true, Complete: true, Status: "complete" } browser &&
+            browser.Errors is not { Count: > 0 } &&
             !browser.Candidates.Any(c => c.Kind == "public");
         if (verifiedRejectPolicy)
         {
@@ -1005,6 +1068,12 @@ public sealed class ClaudeDamnCheckEngine
                 $"原生 STUN 与浏览器公网候选均与出口一致，存在部分 ICE 解析告警；{detail}");
         }
 
+        if (webrtcStatus == CheckStatus.Unknown)
+        {
+            var hint = WebRtcHint(config, network);
+            return OptionalResult(config, ClaudeDamnCheckIds.WebRtc, "WebRTC 泄露", webrtcStatus, true,
+                $"未验证 · {hint}。{detail}") with { Evidence = new Dictionary<string, string> { ["next_step"] = hint } };
+        }
         return OptionalResult(config, ClaudeDamnCheckIds.WebRtc, "WebRTC 泄露", webrtcStatus, blockingWhenFail: true, detail);
     }
 
@@ -1148,16 +1217,20 @@ public sealed class ClaudeDamnCheckEngine
             return OptionalResult(config, id, title, CheckStatus.Unknown, true, "未采集 HTTPS 结果，请复检");
 
         var core = config.EffectiveClaudeDomains;
+        var liveObservation = network.Observations.GetValueOrDefault(ClaudeDamnCheckIds.LiveRoutes);
+        var routes = liveObservation is { Succeeded: true, IsCached: false } &&
+            network.LiveRoutes is { Collected: true } live ? live.HttpsRoutes : null;
         var results = core.Concat(network.ClaudeHttps.Keys.Order(StringComparer.Ordinal))
             .Distinct(StringComparer.OrdinalIgnoreCase).Select(domain =>
                 ClaudeHttpsResult.Classify(domain, network.ClaudeHttps.GetValueOrDefault(domain))
-                    .WithExit(network.DomainExits)).ToArray();
-        var issues = results.Where(result => core.Contains(result.Domain) && result.Status != CheckStatus.Ok)
+                    .WithEvidence(core.Contains(domain), network.DomainExits,
+                        routes?.GetValueOrDefault(domain) ?? ClientRoute.None)).ToArray();
+        var issues = results.Where(result => result.IsCore && result.Status != CheckStatus.Ok)
             .OrderByDescending(result => result.Status == CheckStatus.Unknown).ToArray();
         var status = !Collected(network, id) ? CheckStatus.Unknown : issues.FirstOrDefault()?.Status ?? CheckStatus.Ok;
         var summary = $"通过 {core.Count - issues.Length}/{core.Count}";
         if (issues.Length > 0)
-            summary = $"{issues[0].Display} · {summary}";
+            summary = $"{issues[0].HttpDisplay} · {summary}";
         if (status == CheckStatus.Unknown && !issues.Any(issue => issue.Status == CheckStatus.Unknown))
             summary = "HTTPS 采集未完成，请复检";
         if (network.DomainExits is { } evidence)
@@ -1166,9 +1239,13 @@ public sealed class ClaudeDamnCheckEngine
             var different = results.Count(r => r.ExitMatches == false);
             var responded = results.Count(r => ClaudeHttpsResult.HasResponse(r.Code));
             if ((different > 0 || responded < results.Length) && status == CheckStatus.Ok) status = CheckStatus.Warn;
-            summary = $"可达 {responded}/{results.Length} · 出口一致 {matched}/{matched + different} · 未验证 {results.Length - matched - different} · 出口异常 {different}" +
-                $" · 核心 {summary} · 基准 {evidence.Baseline}" +
-                (evidence.ControllerAvailable ? "" : " · 动态域名未采集");
+            var missing = results.Length - matched - different;
+            var extraFailures = results.Count(r => !r.IsCore && !r.Responded);
+            var extraSummary = extraFailures > 0 ? $" · 非核心未响应 {extraFailures}" : "";
+            var baseline = string.IsNullOrWhiteSpace(evidence.Baseline) ? "未取得" : evidence.Baseline;
+            summary = $"核心 {summary} · HTTP 可达 {responded}/{results.Length}{extraSummary}" +
+                $" · 出口一致 {matched}/{matched + different} · 未验证 {missing} · 出口异常 {different}" +
+                $" · 基准 {baseline}" + (evidence.ControllerAvailable ? "" : " · 动态域名未采集");
         }
         return OptionalResult(config, id, title, status, blockingWhenFail: true, summary) with { HttpsResults = results };
     }
@@ -1403,14 +1480,7 @@ public sealed class ClaudeDamnCheckEngine
         var details = string.Join(
             "；",
             results.Select(result => $"{result.Server}:{result.Port} {result.Status} {result.Detail}"));
-        var allUnavailable = results.Count > 0 &&
-                             results.All(result =>
-                                 result.Status == "unknown" &&
-                                 (result.Detail.Contains("STUN 超时", StringComparison.OrdinalIgnoreCase) ||
-                                  result.Detail.Contains("未取得 IPv6 地址", StringComparison.OrdinalIgnoreCase)));
-        return allUnavailable
-            ? $"所有 STUN 请求均超时，当前无法证明 WebRTC 没有泄漏。通常表示 VPN/节点未接管 UDP，或 STUN 端口被阻断；{details}"
-            : details;
+        return details;
     }
 
     private static string BuildWebRtcDetail(NetworkSnapshot network, string nativeDetail)
@@ -1541,7 +1611,8 @@ public sealed class ClaudeDamnCheckEngine
                         ev["non_vpn_routes"] = string.Join(",", network.PublicIpv6Routes ?? Array.Empty<string>());
                         break;
                     case ClaudeDamnCheckIds.WebRtc:
-                        ev["udp_ice"] = WebRtcProbeSummary(network);
+                        ev["udp_ice"] = WebRtcProbeSummary(network) +
+                            (check.Evidence.TryGetValue("next_step", out var hint) ? $" · {hint}" : "");
                         ev["policy"] = WebRtcPolicies.Normalize(config.WebRtcPolicy);
                         ev["stun_ok"] = network.StunResults.Count(r => r.Status == "ok").ToString();
                         ev["browser_status"] = network.BrowserWebRtc?.Status ?? "none";
@@ -1557,7 +1628,14 @@ public sealed class ClaudeDamnCheckEngine
                         ev["sentry"] = live.Sentry.ToString();
                         ev["desktop_ingest"] = live.DesktopIngestCount.ToString();
                         ev["analytics"] = live.Analytics.ToString();
+                        ev["telemetry_enabled"] = live.TelemetryEnabled.ToString();
+                        ev["controller_mode"] = live.ControllerMode;
+                        ev["reject_present"] = live.RejectPresent.ToString();
                         ev["reject_verified"] = live.RejectVerified.ToString();
+                        ev["global_dns_verified"] = live.GlobalDnsVerified.ToString();
+                        ev["global_dns_script"] = live.GlobalDnsScriptPresent.ToString();
+                        ev["global_proxy_conflict"] = live.GlobalProxyConflict.ToString();
+                        ev["proxy_connect_verified"] = live.ConnectVerified?.ToString() ?? "not-tested";
                         break;
                     case ClaudeDamnCheckIds.ActiveConnections:
                         ev["total"] = network.ActiveConnections.Count.ToString();
@@ -1604,6 +1682,10 @@ public sealed class ClaudeDamnCheckEngine
                     case ClaudeDamnCheckIds.ClaudeDomains:
                         if (check.HttpsResults is { } results)
                         {
+                            if (network.LiveRoutes is { Collected: true, HttpsRoutes: not null } &&
+                                network.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.LiveRoutes)
+                                    is { Succeeded: true, IsCached: false } sample)
+                                ev["route_sample"] = sample.ObservedAt.ToLocalTime().ToString("HH:mm:ss");
                             ev["domains"] = string.Join(",", results.Select(result => result.Domain));
                             ev["statuses"] = string.Join(",", results.Select(result => $"{result.Domain}={result.Code}"));
                         }

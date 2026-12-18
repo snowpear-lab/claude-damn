@@ -1,31 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Text.Json;
 
 namespace ClaudeDamn.Core;
-
-public sealed partial class ClashInspector
-{
-    internal static async Task<string[]?> AuditHostsAsync(ClaudeDamnConfig config, CancellationToken token)
-    {
-        var mode = ProxyClientModes.Normalize(config.ProxyClientMode);
-        if (mode is not (ProxyClientModes.Auto or ProxyClientModes.ClashVerge or ProxyClientModes.FlClash)) return null;
-        try
-        {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(5));
-            var endpoint = await ResolveEndpointAsync(config, IsFlClashActive(mode), deadline.Token);
-            if (endpoint is null || (!endpoint.IsNamedPipe &&
-                (!Uri.TryCreate(endpoint.BaseUrl, UriKind.Absolute, out var uri) || !uri.IsLoopback))) return null;
-            var response = await SendApiGetAsync(endpoint, "/connections", TimeSpan.FromSeconds(3), deadline.Token);
-            if (response.StatusCode != 200) return null;
-            using var doc = JsonDocument.Parse(response.Body);
-            return doc.RootElement.GetProperty("connections").EnumerateArray()
-                .Select(c => c.GetProperty("metadata").GetProperty("host").GetString() ?? "").ToArray();
-        }
-        catch (Exception) when (!token.IsCancellationRequested) { return null; }
-    }
-}
 
 public sealed partial class WindowsEnvironmentProbe
 {
@@ -51,7 +27,8 @@ public sealed partial class WindowsEnvironmentProbe
     {
         var lines = body.Split('\n', StringSplitOptions.TrimEntries);
         var ips = lines.Where(line => line.StartsWith("ip=", StringComparison.Ordinal)).ToArray();
-        if (ips.Length != 1 || !lines.Contains("h=" + host, StringComparer.OrdinalIgnoreCase) ||
+        if (ips.Length != 1 || lines.Count(line => line.StartsWith("h=", StringComparison.Ordinal)) != 1 ||
+            !lines.Contains("h=" + host, StringComparer.OrdinalIgnoreCase) ||
             !IPAddress.TryParse(ips[0][3..], out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
             !ShouldRequireTunRoute(ip) || IPAddress.IsLoopback(ip)) return null;
         var b = ip.GetAddressBytes();
@@ -59,23 +36,48 @@ public sealed partial class WindowsEnvironmentProbe
         return ip.ToString();
     }
 
-    private static async Task<string?> ProbeExitAsync(HttpClient client, string host, CancellationToken token)
+    internal static async Task<(string? Ip, string Reason)> ProbeExitAsync(
+        HttpClient client, string host, CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            using var response = await client.GetAsync($"https://{host}/cdn-cgi/trace", deadline.Token);
-            if (response.StatusCode != HttpStatusCode.OK) return null;
-            return TraceIp(host, await response.Content.ReadAsStringAsync(deadline.Token));
+            using var response = await client.GetAsync($"https://{host}/cdn-cgi/trace",
+                HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            var code = (int)response.StatusCode;
+            if (code != 200) return (null, code switch
+            {
+                404 or 405 or 410 or 501 => $"无可用回显接口（HTTP {code}）",
+                401 or 403 => $"回显请求被拒绝（HTTP {code}）",
+                429 => "回显请求被限流",
+                _ => $"回显接口 HTTP {code}"
+            });
+            const int limit = 8192;
+            if (response.Content.Headers.ContentLength > limit) return (null, "回显响应过大");
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+            var buffer = new byte[limit + 1];
+            var count = await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, deadline.Token);
+            if (count > limit) return (null, "回显响应过大");
+            var ip = TraceIp(host, System.Text.Encoding.UTF8.GetString(buffer, 0, count));
+            return ip is null ? (null, "无有效 IPv4 回显") : (ip, "");
         }
         catch (Exception ex) when (!token.IsCancellationRequested &&
             ex is HttpRequestException or OperationCanceledException or IOException or InvalidOperationException)
         {
-            return null;
+            token.ThrowIfCancellationRequested();
+            return (null, ClaudeHttpsResult.FailureCode(ex) switch
+            {
+                "timeout" => "回显超时",
+                "tls" => "回显 TLS 握手失败",
+                "dns" => "回显域名解析失败",
+                "route" => "回显路由校验失败",
+                _ => "回显请求失败"
+            });
         }
     }
 }
 
 public sealed record DomainExitEvidence(string Baseline, bool ControllerAvailable,
-    IReadOnlyDictionary<string, string> Addresses);
+    IReadOnlyDictionary<string, string> Addresses,
+    IReadOnlyDictionary<string, string>? MissingReasons = null);

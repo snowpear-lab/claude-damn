@@ -65,6 +65,20 @@ internal static class WebRtcStatusTests
                monitor.WebRtcSummary.Contains("ICE 超时") && monitor.WebRtcSummary.Contains("公网候选 0") &&
                !UiPresentationState.FormatCheckEvidence(webRow.Check).Contains("UDP 阻断"),
             "Claude UDP 规则已核验时，STUN 和 ICE 超时仍应单独显示未验证", failures);
+        Assert(monitor.WebRtcSummary.Contains("UDP 转发") && webRow.Check.Detail.Contains("超时无法证明安全"),
+            "原生超时应给出下一步检查，不应把 TCP-only 当作 WebRTC 通过", failures);
+        var rejectConfig = protectedConfig with { WebRtcPolicy = WebRtcPolicies.Reject };
+        var invalid = await EvaluateAsync(network with
+        {
+            ClashRulesLoaded = true,
+            StunResults = [new StunResult("stun.test", 3478, "unknown", "", "IPv4 响应未包含有效映射地址")]
+        }, browser with { Errors = [], Candidates = [] }, rejectConfig);
+        Assert(invalid.Checks.Any(c => c.Id == ClaudeDamnCheckIds.WebRtc && c.Status == CheckStatus.Unknown &&
+            c.Detail.Contains("响应无效")), "错误 STUN 报文不能当成已按规则拒绝", failures);
+        var failedIce = await EvaluateAsync(timeoutReport.Network with { ClashRulesLoaded = true },
+            browser with { Candidates = [] }, rejectConfig);
+        Assert(failedIce.Checks.Any(c => c.Id == ClaudeDamnCheckIds.WebRtc && c.Status == CheckStatus.Unknown &&
+            c.Detail.Contains("701 主机解析失败")), "ICE 解析失败必须和正常拒绝区分", failures);
         var staleWeb = new MonitorSnapshot(EvidenceFreshness.AfterSingleCheckFailure(
             timeoutReport, ClaudeDamnCheckIds.WebRtc, 5000, true), protectedConfig);
         Assert(!staleWeb.HasWebRtcData && staleWeb.ProtectionStatus(ClaudeDamnCheckIds.WebRtc).Text == "已过期" &&

@@ -153,7 +153,8 @@ public static class ClaudeDamnCliRunner
                     {
                         var check = checks.Single(c => c.Id == ClaudeDamnCheckIds.ClaudeDomains);
                         ctx.Out.WriteLine(check.Detail);
-                        foreach (var row in check.HttpsResults ?? []) ctx.Out.WriteLine(row.Display);
+                        foreach (var line in ClaudeHttpsResult.DetailLines(check.HttpsResults ?? [],
+                            check.Evidence.GetValueOrDefault("route_sample"))) ctx.Out.WriteLine(line);
                         exitCode = check.HttpsResults is { Count: > 0 } items &&
                             items.All(row => row.ExitMatches == true && row.Status == CheckStatus.Ok) ? 0 : 1;
                     }
@@ -207,8 +208,8 @@ public static class ClaudeDamnCliRunner
                     checks = new[] { found };
                     ctx.Out.WriteLine($"{found.Id}={found.Status.ToString().ToLowerInvariant()}:{found.Detail}");
                     if (found.HttpsResults is { } results)
-                        foreach (var result in results.OrderByDescending(result => result.Status))
-                            ctx.Out.WriteLine(result.Display);
+                        foreach (var line in ClaudeHttpsResult.DetailLines(results, found.Evidence.GetValueOrDefault("route_sample")))
+                            ctx.Out.WriteLine(line);
                     if (found.Id == ClaudeDamnCheckIds.ClaudeRouting && report.Network.ClaudeEgress is { } evidence)
                         ctx.Out.WriteLine(RoutingPresentation.Details(evidence, config.ExpectedExitIp));
                     exitCode = found.Blocking && found.Status is CheckStatus.Fail or CheckStatus.Unknown ? 1 : 0;

@@ -77,6 +77,7 @@ public partial class MainWindow
         WfpLoopbackCheckBox.IsChecked = cfg.WfpAllowLoopback;
         TcpOnlyCheckBox.IsChecked = cfg.TcpOnlyEnabled;
         TelemetryCheckBox.IsChecked = cfg.BlockDesktopTelemetry;
+        ShowTelemetryState(CurrentTelemetryAudit(_lastReport));
         RoutingCheckBox.IsChecked = cfg.ClaudeRoutingEnabled;
         RoutingKeyBox.Text = cfg.RoutingGatewayPublicKey ?? "";
         AllowOptionalFailuresCheckBox.IsChecked = cfg.AllowOptionalFailures;
@@ -181,6 +182,39 @@ public partial class MainWindow
         SettingsStatusText.Foreground = (WpfBrush)FindResource("AccentHoverBrush");
     }
 
+    internal static LiveRouteAudit? CurrentTelemetryAudit(ClaudeDamnReport? report)
+    {
+        var check = report?.Checks.FirstOrDefault(item => item.Id == ClaudeDamnCheckIds.LiveRoutes);
+        if (check is null || check.IsCached || check.Evidence.GetValueOrDefault("stale") == "true")
+            return null;
+        return report?.Network.LiveRoutes;
+    }
+
+    private void TelemetryCheckBox_Click(object sender, RoutedEventArgs e) => ShowTelemetryState(CurrentTelemetryAudit(_lastReport));
+
+    private void ShowTelemetryState(LiveRouteAudit? audit)
+    {
+        var enabled = TelemetryCheckBox.IsChecked == true;
+        var pending = enabled != _config.BlockDesktopTelemetry;
+        var current = audit?.TelemetryEnabled == _config.BlockDesktopTelemetry ? audit : null;
+        TelemetryStatusText.Text = pending
+            ? enabled && audit?.ControllerMode == "global"
+                ? "待开启。保存后将通过 Clash Verge 的 DNS 和 hosts 阻断上报域名，保留全局模式。"
+                : $"待{(enabled ? "开启" : "关闭")}。点击“保存设置并重新检查”应用更改。"
+            : current?.TelemetryState ?? (enabled ? "已开启，规则待核验。" : "已关闭，规则待核验。");
+        var tone = pending || current is not { Collected: true } ? "MutedBrush"
+            : enabled && current.MatchesTelemetrySetting(true) ? "StatusOkBrush"
+            : enabled || current.RejectPresent || current.GlobalDnsScriptPresent ? "StatusWarnBrush" : "MutedBrush";
+        TelemetryStatusText.Foreground = (WpfBrush)FindResource(tone);
+    }
+
+    private void TelemetryNotice(string message, bool success = false)
+    {
+        SettingsStatusText.Text = TelemetryStatusText.Text = message;
+        SettingsStatusText.Foreground = TelemetryStatusText.Foreground =
+            (WpfBrush)FindResource(success ? "StatusOkBrush" : "StatusWarnBrush");
+    }
+
     private async void SaveSettingsButton_Click(object sender, RoutedEventArgs e)
     {
         if (!TryBeginOperation(sender, "正在保存设置并重新检查…"))
@@ -222,7 +256,7 @@ public partial class MainWindow
                 .Select(pair => pair.Key)
                 .ToArray();
 
-            var latestDisk = _configStore.Load();
+            var latestDisk = _configStore.Load(out var diskFingerprint);
             var previousWfpStrict = latestDisk.WfpStrictEnabled;
             var previousWfpLoopback = latestDisk.WfpAllowLoopback;
 
@@ -243,6 +277,31 @@ public partial class MainWindow
                 ? ClaudeDamnConfigStore.SanitizeAndValidate(uiCandidate, throwOnError: true)
                 : MergeUiEditsOverLatestConfig(_uiBaselineConfig, latestDisk, uiCandidate);
 
+            TelemetryChangePlan? telemetry = null;
+            if (candidate.BlockDesktopTelemetry != latestDisk.BlockDesktopTelemetry)
+            {
+                TelemetryStatusText.Text = "正在核对代理客户端和当前运行模式…";
+                telemetry = await Task.Run(() => ClashInspector.PlanTelemetryChangeAsync(candidate, _checkCancellation.Token));
+                if (!telemetry.CanSave)
+                {
+                    TelemetryNotice("未保存。" + telemetry.Message);
+                    return;
+                }
+                if (telemetry.RepairVerge && System.Windows.MessageBox.Show(this,
+                    $"将{(candidate.BlockDesktopTelemetry ? "添加" : "移除")}桌面上报域名的托管拒绝规则。" +
+                    (telemetry.Global ? "保留全局模式，同步更新该域名的 DNS 和 hosts 配置。\n\n" : "同步更新 Claude 域名和 STUN 置顶规则。\n\n") +
+                    "这会修改 Clash Verge 扩展脚本，可能重启代理并中断网络。规则影响所有访问该域名的应用。请先退出 Claude。\n\n保存设置并应用规则吗？",
+                    "应用桌面遥测设置", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                {
+                    TelemetryNotice("已取消，设置和规则均未更改。");
+                    return;
+                }
+                if (!_configStore.IsCurrent(diskFingerprint))
+                {
+                    TelemetryNotice("设置文件已变化，本次未保存。请核对设置后重试。");
+                    return;
+                }
+            }
             var (savedConfig, tcpOnlyNotice) = await SaveConfigWithTcpOnlyTransitionAsync(
                 latestDisk,
                 candidate,
@@ -258,8 +317,21 @@ public partial class MainWindow
                 AppendToolOutput("[警告] " + tcpOnlyNotice.TrimStart('；'));
             }
 
-            if (latestDisk.BlockDesktopTelemetry != _config.BlockDesktopTelemetry)
-                tcpOnlyNotice += "；请在工具中修复 Clash 置顶规则以应用遥测设置";
+            ClashRuleFixResult? repair = null;
+            if (telemetry?.RepairVerge == true)
+            {
+                TelemetryStatusText.Text = telemetry.Global ? "设置已保存，正在更新全局遥测 DNS 并核验…" : "设置已保存，正在更新 Clash Verge 置顶规则…";
+                try
+                {
+                    repair = await Task.Run(() => _clashInspector.RepairClashVergeRulesAsync(savedConfig, _checkCancellation.Token,
+                        telemetry.Global ? "global" : "rule"));
+                }
+                catch (Exception ex)
+                {
+                    repair = new(false, false, $"规则更新失败（{ex.GetType().Name}）");
+                }
+                AppendToolOutput("[桌面遥测] " + repair.Message);
+            }
             var wfpNotice = string.Empty;
             if (_config.WfpStrictEnabled &&
                 (!previousWfpStrict || previousWfpLoopback != _config.WfpAllowLoopback))
@@ -279,7 +351,25 @@ public partial class MainWindow
             SettingsStatusText.Text = $"✓ 设置已保存至 config.json{tcpOnlyNotice}{wfpNotice}，正在重新执行完整检查…";
             SettingsStatusText.Foreground = (WpfBrush)FindResource("StatusOkBrush");
             _logger.LogAction("save-config", "ok", 0, enabled: _config.LoggingEnabled);
-            await RunCheckAsync(true);
+            var fresh = await RunCheckAsync(true);
+            if (telemetry is not null)
+            {
+                var audit = CurrentTelemetryAudit(fresh);
+                var verified = repair?.Success != false && audit?.MatchesTelemetrySetting(savedConfig.BlockDesktopTelemetry) == true &&
+                    (!telemetry.RepairVerge || audit.ControllerMode == (telemetry.Global ? "global" : "rule"));
+                var result = verified
+                    ? telemetry.Global
+                        ? savedConfig.BlockDesktopTelemetry ? audit!.TelemetryState + "。" : "已关闭，已移除托管 DNS 配置。"
+                        : savedConfig.BlockDesktopTelemetry ? "已核验首条拒绝规则，本次未发现该域名的上报连接。" : "已关闭，当前规则列表中没有该域名的精确拒绝规则。"
+                    : repair is { Success: false } ? "规则更新失败。" + repair.Message + " 请在维护工具中修复 Clash 置顶规则后复检。"
+                    : telemetry.Message.Length > 0 ? telemetry.Message
+                    : audit is { GlobalProxyConflict: true } or { ConnectVerified: false } ? audit.TelemetryState
+                    : audit?.RejectPresent == true && !savedConfig.BlockDesktopTelemetry ? "仍有该域名的拒绝规则，请检查代理配置中的自定义规则并复检。"
+                    : audit?.DesktopIngestCount > 0 && savedConfig.BlockDesktopTelemetry ? "仍有上报连接，请退出 Claude 后复检。"
+                    : "尚未核验遥测规则。请复检规则，若仍未生效，请在维护工具中修复 Clash 置顶规则。";
+                TelemetryNotice("设置已保存。" + result, verified);
+                SettingsStatusText.Text += tcpOnlyNotice + wfpNotice;
+            }
         }
         catch (Exception ex)
         {

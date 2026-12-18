@@ -5,12 +5,15 @@ namespace ClaudeDamn.Core;
 
 public static class ClaudeDomainCatalog
 {
-    internal static IReadOnlyList<string> LegacySuffixes { get; } = Array.AsReadOnly(new[]
-    {
-        "claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com",
+    private static readonly string[] ExternalSuffixes =
+    [
         "challenges.cloudflare.com", "datadoghq.com", "segment.io", "stripe.com",
         "stripe.network", "stripecdn.com", "intercom.io", "intercomcdn.com", "intercomassets.com"
-    });
+    ];
+
+    internal static IReadOnlyList<string> LegacySuffixes { get; } = Array.AsReadOnly(
+        new[] { "claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com" }
+            .Concat(ExternalSuffixes).ToArray());
 
     public static IReadOnlyList<string> Suffixes { get; } = Array.AsReadOnly(
         LegacySuffixes.Concat(["claude.app", "claudemcpcontent.com", "hcaptcha.com"]).ToArray());
@@ -82,6 +85,10 @@ public static class ClaudeDomainCatalog
             .Where(rule => rule is not null && !rule.IsSuffix)
             .Select(rule => rule!.Host))
             .Distinct(StringComparer.Ordinal).ToArray();
+
+    internal static bool IsThirdParty(string host) =>
+        ArtifactHosts.Contains(host) || host == LiveRouteAudit.DesktopIngest ||
+        ExternalSuffixes.Any(suffix => BelongsTo(host, suffix)) || BelongsTo(host, "hcaptcha.com");
 
     internal static string[] Targets(ClaudeDamnConfig config) =>
         Rules(config, preview: true).Select(rule => rule.Host).Concat(DesktopHosts).Concat(config.EffectiveClaudeDomains)

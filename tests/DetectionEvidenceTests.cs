@@ -620,6 +620,62 @@ internal static class DetectionEvidenceTests
         Check(noEcho.Check.Status == CheckStatus.Ok && noEcho.Check.Detail.Contains("未验证 5") &&
             noEcho.Check.Detail.Contains("出口异常 0") && noEcho.Check.Detail.Contains("动态域名未采集"),
             "未回显不得计入出口异常");
+        var liveSample = DateTimeOffset.UtcNow;
+        const string liveId = ClaudeDamnCheckIds.LiveRoutes;
+        var observed = new Dictionary<string, CollectionObservation>(healthy.Observations!)
+        {
+            [liveId] = new(true, liveSample),
+            [id] = new(true, liveSample.AddMinutes(-1), IsCached: true)
+        };
+        var linked = healthy with
+        {
+            Observations = observed,
+            LiveRoutes = new LiveRouteAudit(1, 1, 0, 0, 0, 0, 0, false)
+            {
+                HttpsRoutes = new Dictionary<string, ClientRoute> { ["stripe.com"] = ClientRoute.Proxy }
+            },
+            ClaudeHttps = new Dictionary<string, string>(healthy.ClaudeHttps)
+            {
+                ["stripe.com"] = "tls", ["cdn.claude.ai"] = "404", ["bridge.claudeusercontent.com"] = "426"
+            },
+            DomainExits = new DomainExitEvidence("1.1.1.1", true, new Dictionary<string, string>(),
+                new Dictionary<string, string> { ["stripe.com"] = "回显 TLS 握手失败" })
+        };
+        async Task<CheckResult> LinkedCheck() => Row(await new ClaudeDamnCheckEngine(
+            new SnapshotProbe(linked), new FakeInspector()).RunAsync(config, true, default)).Check;
+        var linkedCheck = await LinkedCheck();
+        var linkedText = UiPresentationState.FormatCheckEvidence(linkedCheck);
+        Check(linkedCheck.Status == CheckStatus.Warn && !linkedCheck.Blocking &&
+            linkedText.Contains("核心 通过 5/5") && linkedText.Contains("出口一致 0/0") && linkedText.Contains("未验证 8") &&
+            linkedText.Contains("TLS 失败 1") && linkedText.Contains("第三方资源") && linkedText.Contains("扩展服务") &&
+            linkedText.Contains("404（根路径未找到）") && linkedText.Contains("426（服务要求升级协议）") &&
+            linkedText.Contains("缓存") && linkedText.Contains("Mihomo 线路采样") &&
+            linkedText.Contains("stripe.com TLS 握手失败 · 回显 TLS 握手失败 · Claude TCP 代理"),
+            "未回显域名可展示独立的客户端代理采样，不得计入出口一致或影响核心通过率");
+        observed[liveId] = new(true, liveSample, IsCached: true);
+        Check(!UiPresentationState.FormatCheckEvidence(await LinkedCheck()).Contains("Claude TCP 代理") &&
+            !UiPresentationState.FormatCheckEvidence(linkedCheck with
+            { Evidence = new Dictionary<string, string>(linkedCheck.Evidence) { ["stale"] = "true" } }).Contains("Claude TCP 代理"),
+            "缓存线路与过期证据不能展示为实时连接");
+        foreach (var (code, body, reason) in new[]
+        {
+            (404, new string('a', 12000), "无可用回显接口"), (403, "", "被拒绝"), (429, "", "限流"),
+            (200, "h=claude.ai\nh=other.example\nip=8.8.8.8", "无有效 IPv4 回显"),
+            (200, new string('a', 9000), "响应过大")
+        })
+        {
+            using var mock = new HttpClient(new MockHttpHandler(_ =>
+                new HttpResponseMessage((System.Net.HttpStatusCode)code) { Content = new StringContent(body) }));
+            var trace = await WindowsEnvironmentProbe.ProbeExitAsync(mock, "claude.ai", default);
+            Check(trace.Ip is null && trace.Reason.Contains(reason), "回显失败分类 " + reason);
+        }
+        var expandedWarning = Row(await new ClaudeDamnCheckEngine(new SnapshotProbe(warning.Network with
+        {
+            DomainExits = linked.DomainExits,
+            ClaudeHttps = new Dictionary<string, string>(warning.Network.ClaudeHttps) { ["stripe.com"] = "tls" }
+        }), new FakeInspector()).RunAsync(config, true, default));
+        Check(expandedWarning.Value == "403" && expandedWarning.Reading.Contains("核心 claude.ai 403") &&
+            expandedWarning.Reading.Contains("非核心未响应 1"), "首页优先显示核心告警并区分非核心未响应");
         var warn = Row(warning);
         var warningText = UiPresentationState.FormatCheckEvidence(warn.Check);
         Check(warn.Value == "403" && warn.Reading.Contains("claude.ai 403") && warn.Reading.Contains("通过 4/5") &&

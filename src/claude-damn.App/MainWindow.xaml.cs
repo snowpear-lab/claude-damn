@@ -246,6 +246,7 @@ public partial class MainWindow : Window
             BtnClashStatus,
             BtnPreviewRouting,
             BtnPreviewDraft,
+            BtnVerifyTelemetry,
             BtnWriteClashRules,
             BtnFingerprint,
             BtnCliInfo,
@@ -265,6 +266,7 @@ public partial class MainWindow : Window
             else btn.IsEnabled = false;
         }
 
+        TelemetryCheckBox.IsEnabled = enabled;
         UpdateButton.IsEnabled = enabled && !_updateCheckInProgress && !_updateInstallInProgress;
         IgnoreWebRtcCheckBox.IsEnabled = enabled;
     }
@@ -1039,15 +1041,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private LiveRouteAudit? _lastLoggedAudit;
+    private string? _lastLoggedAudit;
 
     private async Task ApplyProtectionDecisionAsync(ClaudeDamnReport report, bool allowClearBlock = false)
     {
-        if (report.Network.LiveRoutes is { } audit && audit != _lastLoggedAudit &&
+        if (report.Network.LiveRoutes is { } audit && audit.Summary != _lastLoggedAudit &&
             report.Checks.Any(c => c.Id == ClaudeDamnCheckIds.LiveRoutes && !c.IsCached))
         {
             _logger.LogRouteAudit(audit, _config.LoggingEnabled);
-            _lastLoggedAudit = _config.LoggingEnabled ? audit : null;
+            _lastLoggedAudit = _config.LoggingEnabled ? audit.Summary : null;
         }
         var decision = ProtectionPolicyEvaluator.Evaluate(report, _blocked, _ignoreWebRtc, allowClearBlock);
         switch (decision.Action)
@@ -1244,7 +1246,9 @@ public partial class MainWindow : Window
             : "WebRTC 未验证不会被当作泄露。发现非 VPN 出口的公网候选地址时会触发阻断。";
         ConnectionsText.Text = _monitor.TcpCount is null ? _monitor.Caption(ClaudeDamnCheckIds.ActiveConnections, "未采集")
             : string.Join(Environment.NewLine, report.Network.ActiveConnections.Prepend(_monitor.Connections));
-        if (report.Network.LiveRoutes is { } audit && !_monitor.ExpiredFor(ClaudeDamnCheckIds.LiveRoutes))
+        var audit = CurrentTelemetryAudit(report);
+        ShowTelemetryState(audit);
+        if (audit is not null && audit.TelemetryEnabled == _config.BlockDesktopTelemetry)
             ConnectionsText.Text = audit.Summary + Environment.NewLine + ConnectionsText.Text;
         LastCheckText.Text = _monitor.Expired > 0
             ? $"{_monitor.Expired} 项已过期，请复检 · 上次报告 {report.ObservedAt.ToLocalTime():HH:mm:ss}"

@@ -165,9 +165,7 @@ internal sealed class MonitorSnapshot
         if (!IsStale(check) && check.HttpsResults is { Count: > 0 } results)
         {
             if (results.Any(r => r.ExitMatches == false)) return "出口异常";
-            if (results.Any(r => r.ExitChecked))
-                return $"{results.Count(r => r.Responded)}/{results.Count}";
-            var issue = results.MaxBy(result => result.Status);
+            var issue = results.Where(r => r.IsCore).MaxBy(result => result.Status);
             if (issue?.Status is CheckStatus.Warn or CheckStatus.Unknown)
                 return issue.Code switch
                 {
@@ -183,6 +181,7 @@ internal sealed class MonitorSnapshot
                     "invalid" => "响应无效",
                     _ => issue.Code
                 };
+            if (results.Any(r => r.ExitChecked)) return $"{results.Count(r => r.Responded)}/{results.Count}";
             if (check.Status == CheckStatus.Ok) return $"{results.Count}/{results.Count}";
         }
         if (State(check) is { } state) return state;
@@ -206,6 +205,7 @@ internal sealed class MonitorSnapshot
             ClaudeDamnCheckIds.WfpPolicy => PolicyState(_network.WfpPolicyState),
             ClaudeDamnCheckIds.TcpOnlyPolicy when check.Status == CheckStatus.Ok => "已核验",
             ClaudeDamnCheckIds.TcpOnlyPolicy when check.Status == CheckStatus.Fail => PolicyState(_network.TcpOnlyState),
+            ClaudeDamnCheckIds.ClashRules when _network.ClashMode == "global" => "全局模式",
             ClaudeDamnCheckIds.ClashRules when _network.ClashRulesLoaded is { } loaded => loaded ? "已加载" : "未加载",
             ClaudeDamnCheckIds.ClaudeRouting when _network.ClaudeEgress?.Routes is { Count: > 0 } routes =>
                 $"{routes.Count(route => route.Status == CheckStatus.Ok)}/{routes.Count}",
