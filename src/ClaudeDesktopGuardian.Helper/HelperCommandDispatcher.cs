@@ -585,7 +585,7 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
         using var policy = new WfpNetworkPolicy();
         var state = policy.Status(
             install.PackageFamilyName,
-            install.ExecutablePaths,
+            install.NetworkPaths,
             luid,
             allowLoopback);
         if (state == "stale" && luid != 0)
@@ -593,18 +593,18 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
             install = ClaudeInstallDiscovery.Discover(forceRefresh: true);
             state = policy.Status(
                 install.PackageFamilyName,
-                install.ExecutablePaths,
+                install.NetworkPaths,
                 luid,
                 allowLoopback);
         }
         var detail = state switch
         {
-            "active" => $"WFP 内核出站锁生效中（覆盖 {install.ExecutablePaths.Count} 个程序" +
+            "active" => $"WFP 内核出站锁生效中（覆盖 {install.NetworkPaths.Count} 个程序" +
                         (allowLoopback ? "，允许回环" : "，严格 TUN-only") + "）",
             "stale" => "WFP 子层存在，但绑定的 TUN 网卡、Claude 版本或回环策略已过期（建议刷新 WFP）",
             _ => "WFP 内核出站锁未启用"
         };
-        return new HelperWfpStatus(state, detail, install.ExecutablePaths.Count);
+        return new HelperWfpStatus(state, detail, install.NetworkPaths.Count);
     }
 
     public async Task<HelperWfpEnableResult> EnableWfpAsync(
@@ -624,7 +624,7 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
         }
 
         var install = ClaudeInstallDiscovery.Discover(forceRefresh: true);
-        var targetPaths = ClaudeInstallDiscovery.ResolveWfpTargetPaths(install.ExecutablePaths, extraPaths);
+        var targetPaths = ClaudeInstallDiscovery.ResolveWfpTargetPaths(install.NetworkPaths, extraPaths);
         if (targetPaths.Count == 0)
         {
             return new HelperWfpEnableResult(false, "未发现已安装的 Claude Desktop 可执行文件（EXE 或 MSIX），无法应用 WFP 出站锁", 0, 0, 0);

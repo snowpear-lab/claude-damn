@@ -222,6 +222,8 @@ public partial class MainWindow : Window
         {
             CheckButton,
             RecoverButton,
+            BtnHomeActionPrimary,
+            BtnHomeActionSecondary,
             BtnEnableWfpHome,
             BtnEnableWfpQuick,
             BtnDisableWfpQuick,
@@ -489,6 +491,34 @@ public partial class MainWindow : Window
     }
 
     private void ViewIssues_Click(object sender, RoutedEventArgs e) => OpenChecks(CheckFilter.Issues);
+
+    private void HomeActionPrimary_Click(object sender, RoutedEventArgs e)
+    {
+        if (_blocked)
+        {
+            RecoverButton_Click(sender, e);
+            return;
+        }
+
+        if (_lastReport is not null && GetEffectiveBlockingFailures(_lastReport).Count > 0)
+        {
+            ViewIssues_Click(sender, e);
+            return;
+        }
+
+        CheckButton_Click(sender, e);
+    }
+
+    private void HomeActionSecondary_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastReport is not null && GetEffectiveBlockingFailures(_lastReport).Count > 0)
+        {
+            CheckButton_Click(sender, e);
+            return;
+        }
+
+        OpenChecks(CheckFilter.All);
+    }
 
     private void OpenChecks(CheckFilter filter, string? id = null)
     {
@@ -1217,8 +1247,77 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RenderDashboard(int blockingCount) =>
+    private void RenderDashboard(int blockingCount)
+    {
         DashboardScroll.DataContext = new DashboardView(_monitor, blockingCount, key => (WpfBrush)FindResource(key));
+        UpdateHomeActionState(blockingCount);
+    }
+
+    private void UpdateHomeActionState(int blockingCount)
+    {
+        var backgroundKey = "StatusUnknownBackgroundBrush";
+        var foregroundKey = "StatusUnknownBrush";
+        string title;
+        string message;
+        string steps;
+        string primary;
+        string secondary;
+
+        if (_monitor is null || _lastReport is null)
+        {
+            title = "正在准备检查";
+            message = "首页会集中显示已启用组件的状态。";
+            steps = "点击“立即完整检查”开始，异常时这里会直接给出处理建议。";
+            primary = "立即完整检查";
+            secondary = "查看全部检查";
+        }
+        else if (_blocked)
+        {
+            backgroundKey = "StatusWarnBackgroundBrush";
+            foregroundKey = "StatusWarnBrush";
+            title = "保护已阻断";
+            message = "为避免异常网络继续使用，Claude 当前处于阻断状态。";
+            steps = "确认管理助手在线后，点击“检查并解除阻断”，通过复查后再启动 Claude。";
+            primary = "检查并解除阻断";
+            secondary = "查看异常";
+        }
+        else if (blockingCount > 0)
+        {
+            backgroundKey = "StatusErrorBackgroundBrush";
+            foregroundKey = "StatusErrorBrush";
+            var firstIssue = GetEffectiveBlockingFailures(_lastReport).FirstOrDefault();
+            title = $"发现 {blockingCount} 项需要处理";
+            message = firstIssue is null
+                ? "有组件未通过检查，暂时不要启动 Claude。"
+                : $"{firstIssue.Title}：{firstIssue.Detail}";
+            steps = "先查看异常详情，按建议修复后点击“立即复查”。";
+            primary = "查看异常";
+            secondary = "立即复查";
+        }
+        else
+        {
+            backgroundKey = "StatusOkBackgroundBrush";
+            foregroundKey = "StatusOkBrush";
+            title = "保护状态正常";
+            message = "已启用的检查组件均已完成检查，当前没有需要处理的异常。";
+            steps = "继续保持监控，网络或客户端变化后会自动复查。";
+            primary = "立即复查";
+            secondary = "查看全部检查";
+        }
+
+        var background = (WpfBrush)FindResource(backgroundKey);
+        var foreground = (WpfBrush)FindResource(foregroundKey);
+        HomeActionCard.Background = background;
+        HomeActionCard.BorderBrush = foreground;
+        HomeActionDot.Fill = foreground;
+        HomeActionTitle.Foreground = foreground;
+        HomeActionTitle.Text = title;
+        HomeActionMessage.Text = message;
+        HomeActionSteps.Text = steps;
+        BtnHomeActionPrimary.Content = primary;
+        BtnHomeActionSecondary.Content = secondary;
+        BtnHomeActionSecondary.IsEnabled = _monitor is not null;
+    }
 
     private void RenderWfpBadge(string state, string detail, string ruleSummary)
     {

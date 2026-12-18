@@ -149,6 +149,28 @@
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
                             <DockPanel Margin="0,0,0,10">
+                                <Border x:Name="HomeActionCard" Height="48" Width="250" Margin="0,0,4,0" Padding="8,4" DockPanel.Dock="Left"
+                                        Background="{StaticResource StatusUnknownBackgroundBrush}" BorderBrush="{StaticResource StatusUnknownBrush}"
+                                        BorderThickness="1" CornerRadius="10" AutomationProperties.LiveSetting="Polite">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <DockPanel>
+                                                <Ellipse x:Name="HomeActionDot" Width="8" Height="8" Fill="{StaticResource StatusUnknownBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                <TextBlock x:Name="HomeActionTitle" Text="正在准备检查" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource StatusUnknownBrush}"/>
+                                                <TextBlock x:Name="HomeActionMessage" Text="首页会集中显示已启用组件的状态。" TextTrimming="CharacterEllipsis" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                            </DockPanel>
+                                            <TextBlock x:Name="HomeActionSteps" Text="点击“立即完整检查”开始。" Style="{StaticResource MetricStatusTextStyle}" TextTrimming="CharacterEllipsis" Margin="16,3,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,0,0">
+                                            <Button x:Name="BtnHomeActionSecondary" Content="查看异常" Style="{StaticResource MiniRowButtonStyle}" Click="HomeActionSecondary_Click" Margin="0,0,8,0"/>
+                                            <Button x:Name="BtnHomeActionPrimary" Content="立即完整检查" Style="{StaticResource MiniRowButtonStyle}" Click="HomeActionPrimary_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
                                 <Button DockPanel.Dock="Right" Click="ViewIssues_Click" Style="{StaticResource MiniRowButtonStyle}" AutomationProperties.Name="查看异常">
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="查看异常" VerticalAlignment="Center"/>
@@ -159,11 +181,12 @@
                                 <Button x:Name="BtnEnableWfpHome" DockPanel.Dock="Right" Content="启用 WFP" Margin="0,0,8,0"
                                         ui:ButtonVisuals.Icon="{StaticResource ShieldIcon}" Style="{StaticResource MiniRowButtonStyle}"
                                         Click="EnableWfpButton_Click" ToolTip="按当前设置启用或刷新 Claude 的 WFP 出站锁，完成后自动复检"/>
-                                <TextBlock Text="全部检测" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="2,0,0,0"/>
-                                <TextBlock x:Name="DashboardTotal" Text="{Binding Total}" Foreground="{StaticResource MutedBrush}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                <StackPanel VerticalAlignment="Center" MaxWidth="82"><TextBlock Text="全部检测" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="2,0,0,0"/>
+                                <TextBlock x:Name="DashboardTotal" Text="{Binding Total}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/></StackPanel>
                                 <TextBlock x:Name="HomeWfpErrorText" Style="{StaticResource MetricStatusTextStyle}" Foreground="{StaticResource StatusErrorBrush}" MaxHeight="22"
                                            AutomationProperties.LiveSetting="Polite" TextAlignment="Right" VerticalAlignment="Center" Margin="10,0"/>
                             </DockPanel>
+
                             <ItemsControl Grid.Row="1" x:Name="DashboardGroups" ItemsSource="{Binding Groups}" Margin="-6,0" AutomationProperties.Name="全部检测状态">
                                 <ItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate>

@@ -216,6 +216,7 @@ public static class CliInspector
             sb.AppendLine($"[信息] MSIX 包：{install.PackageFamilyName}");
         }
 
+        sb.AppendLine(IsolationAudit.Report(install));
         return sb.ToString();
     }
 

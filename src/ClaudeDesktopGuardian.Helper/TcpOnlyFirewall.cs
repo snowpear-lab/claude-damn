@@ -35,7 +35,7 @@ internal sealed partial class WindowsHelperSystemExecutor
     private IReadOnlyList<FirewallRuleEvidence> ExpectedTcpOnlyRules(string group)
     {
         var install = _discoverTcpOnly();
-        var targets = install.ExecutablePaths.Where(IsAllowedClaudePath)
+        var targets = install.NetworkPaths.Where(path => !install.ExecutablePaths.Contains(path, StringComparer.OrdinalIgnoreCase) || IsAllowedClaudePath(path))
             .Distinct(StringComparer.OrdinalIgnoreCase).Select(path => (Path: path, Package: "")).ToList();
         if (!string.IsNullOrWhiteSpace(install.PackageFamilyName))
         {

@@ -15,7 +15,10 @@ public sealed record ClaudeInstallation(
     string PackageInstallLocation,
     IReadOnlyList<string> ExecutablePaths,
     string ActiveDataPath,
-    string? MsixDataPath);
+    string? MsixDataPath)
+{
+    public IReadOnlyList<string> NetworkPaths { get; init; } = ExecutablePaths;
+}
 
 public static class ClaudeInstallDiscovery
 {
@@ -92,13 +95,18 @@ public static class ClaudeInstallDiscovery
                 ? msixDataPath
                 : legacyDataPath;
 
+        var desktopPaths = executables.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
         var discovered = new ClaudeInstallation(
             packageFamilyName,
             packageFullName,
             packageInstallLocation,
-            executables.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray(),
+            desktopPaths,
             activeDataPath,
-            msixDataPath);
+            msixDataPath)
+        {
+            NetworkPaths = IsolationAudit.NetworkTargets(desktopPaths,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), appData, activeDataPath)
+        };
 
         lock (DiscoveryCacheLock)
         {

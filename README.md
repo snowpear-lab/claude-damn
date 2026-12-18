@@ -229,6 +229,14 @@ Guardian 的「安全启动 Claude」及切换账号后的自动启动会传入 
 
 ## CLI 命令行参考
 
+### 隐私与网络保护
+
+运行 `ClaudeDesktopGuardian.Cli.exe privacy-audit` 可查看脱敏的本机检查结果。桌面工具里的 CLI 体检也包含此报告。仅独立的 `privacy-audit` 避免调用外部 CLI。它检查 Desktop 活跃目录的两个 JSON 配置、Crashpad 目录、CLI 用户设置、当前工作目录和进程路径。字段缺失不能证明遥测已关闭。报告不读取对话或转储正文，也不验证转发服务的最终出口。
+
+升级后请刷新 WFP 和已启用的 TCP-only 规则。除 Desktop 安装目录外，规则还覆盖当前用户常见的原生、npm 和桌面内置版本目录中的 Claude Code EXE。自定义目录、共享 Node 解释器、外部代理和任意工具进程不自动加入。严格模式禁止回环时，本机 API 转发可能无法使用。候选路径数量不代表已生效的规则数量。
+
+启动 Guardian 前设置环境变量 `GUARDIAN_MINIMAL_ENV=1` 可让直接启动的 Desktop EXE 仅继承基本 Windows 环境变量。此选项可能影响依赖自定义环境的工具，默认关闭，不适用于 MSIX 系统激活或独立 CLI。账号切换不会隔离整个 Windows 用户配置。
+
 `ClaudeDesktopGuardian.Cli.exe` 复用 `ClaudeDesktopGuardian.Core`，适合脚本编排与无界面巡检：
 
 | 命令 | 说明 |

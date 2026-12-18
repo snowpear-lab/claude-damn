@@ -1,0 +1,124 @@
+using System.Text;
+using System.Text.Json;
+
+namespace ClaudeDesktopGuardian.Core;
+
+public static class IsolationAudit
+{
+    internal static IReadOnlyList<string> NetworkTargets(IReadOnlyList<string> desktop,
+        string home, string roaming, string data)
+    {
+        var paths = new List<string>(desktop);
+        void Add(string root, string relative)
+        {
+            if (!Path.IsPathFullyQualified(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return;
+            var file = Path.Combine(root, relative);
+            if (File.Exists(file)) paths.Add(file);
+        }
+        Add(home, @".local\bin\claude.exe");
+        Add(home, @".claude\local\claude.exe");
+        const string npm = @"npm\node_modules\@anthropic-ai\claude-code\";
+        Add(roaming, npm + @"bin\claude.exe");
+        foreach (var arch in new[] { "x64", "arm64" })
+            Add(roaming, npm + $@"node_modules\@anthropic-ai\claude-code-win32-{arch}\claude.exe");
+        var bundled = Path.Combine(data, "claude-code");
+        if (Path.IsPathFullyQualified(data) && !data.StartsWith(@"\\") && Directory.Exists(bundled))
+        {
+            var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            try
+            {
+                foreach (var dir in Directory.EnumerateDirectories(bundled, "*", options).Order(StringComparer.OrdinalIgnoreCase))
+                    if (Version.TryParse(Path.GetFileName(dir), out _)) Add(dir, "claude.exe");
+            }
+            catch (DirectoryNotFoundException) { /* Removed during an update. */ }
+        }
+        return paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static string SettingsSummary(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+            !doc.RootElement.TryGetProperty("env", out var env) || env.ValueKind != JsonValueKind.Object)
+            return "未发现 env 配置";
+        string Read(string key) => env.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() ?? "" : "";
+        var target = Uri.TryCreate(Read("ANTHROPIC_BASE_URL"), UriKind.Absolute, out var uri) &&
+            uri.Scheme is "http" or "https" ? uri.IsLoopback ? "本机回环，需单独核验转发服务出口" : "远程地址" : "未设置或无效";
+        var flags = new[] { "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_EXPORTER_OTLP_ENDPOINT" };
+        return $"API 地址类型：{target}\n" + string.Join("\n", flags.Select(k =>
+            $"{k}：{Read(k) switch { "" => "未设置", "1" => "1", "0" => "0", _ => "已配置" }}"));
+    }
+
+    internal static string DesktopFields(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        string[] known = ["contentCapture", "rawApiBodies", "userPrompts", "assistantResponses",
+            "toolDetails", "toolContent", "otlpEndpoint", "telemetry", "crashReporting"];
+        var found = new HashSet<string>();
+        void Scan(JsonElement node)
+        {
+            if (node.ValueKind == JsonValueKind.Array)
+                foreach (var item in node.EnumerateArray()) Scan(item);
+            if (node.ValueKind != JsonValueKind.Object) return;
+            foreach (var property in node.EnumerateObject())
+            {
+                if (known.Contains(property.Name, StringComparer.OrdinalIgnoreCase))
+                    found.Add(property.Name + (property.Value.ValueKind switch
+                    {
+                        JsonValueKind.True => "=true", JsonValueKind.False => "=false", _ => "（值已隐藏）"
+                    }));
+                Scan(property.Value);
+            }
+        }
+        Scan(doc.RootElement);
+        return found.Count == 0 ? "未匹配已知字段，实际状态未知" : string.Join("、", found);
+    }
+
+    public static string Report(ClaudeInstallation install)
+    {
+        var sb = new StringBuilder("隐私审计（仅检查本地状态，不证明实际上传）\n");
+        var targets = install.NetworkPaths;
+        var processes = new WindowsProcessInspector().FindClaudeProcessTree()
+            .Concat(WindowsProcessInspector.FindCurrentUserCliProcesses()).DistinctBy(p => p.ProcessId).ToArray();
+        sb.AppendLine($"WFP 候选路径 {targets.Count} 个（生效状态请查 wfp-policy），发现进程 {processes.Length} 个");
+        foreach (var p in processes.Where(p => !targets.Contains(p.Path, StringComparer.OrdinalIgnoreCase)))
+            sb.AppendLine($"[警告] PID {p.ProcessId} 未匹配路径，需另查包规则或进程权限");
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var config = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        if (string.IsNullOrWhiteSpace(config)) config = Path.Combine(home, ".claude");
+        if (File.Exists(Path.Combine(home, ".claude.json")) || Directory.Exists(config))
+            sb.AppendLine("[警告] 存在独立 CLI 状态，桌面账号切换不能保证隔离。");
+        if (Environment.CurrentDirectory.Contains(Environment.UserName, StringComparison.OrdinalIgnoreCase))
+            sb.AppendLine("[警告] 巡检工作目录包含用户名，请核对实际 CLI 工作目录。");
+        if (Directory.Exists(Path.Combine(install.ActiveDataPath, "Crashpad")))
+            sb.AppendLine("发现 Desktop Crashpad 目录，未读取转储正文。");
+        foreach (var name in new[] { "config.json", "claude_desktop_config.json" })
+        {
+            try
+            {
+                var file = new FileInfo(Path.Combine(install.ActiveDataPath, name));
+                var result = !file.Exists ? "未找到" : file.Length > 1048576 ? "超过读取限制"
+                    : DesktopFields(File.ReadAllText(file.FullName));
+                sb.AppendLine($"Desktop {name}：{result}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                sb.AppendLine($"Desktop {name}：读取或解析失败");
+            }
+        }
+        try
+        {
+            var file = new FileInfo(Path.Combine(config, "settings.json"));
+            sb.AppendLine("CLI 用户配置（未合并进程、项目或托管设置）");
+            sb.AppendLine(!file.Exists ? "未找到配置文件" : file.Length > 1048576
+                ? "配置超过读取限制" : SettingsSummary(File.ReadAllText(file.FullName)));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            sb.AppendLine("[警告] 无法读取或解析配置");
+        }
+        return sb.ToString();
+    }
+}

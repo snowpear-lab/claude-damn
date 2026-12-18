@@ -303,6 +303,9 @@ public static class GuardianCliRunner
                     ctx.Out.WriteLine(FingerprintInspector.RunReport());
                     break;
                 }
+                case "privacy-audit":
+                    ctx.Out.WriteLine(IsolationAudit.Report(ClaudeInstallDiscovery.Discover(forceRefresh: true)));
+                    break;
                 case "cli-info":
                 {
                     ctx.Out.WriteLine(CliInspector.RunReport());
@@ -722,7 +725,7 @@ public static class GuardianCliRunner
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");
         sb.AppendLine("  get-flclash-controller | set-flclash-controller <port|127.0.0.1:port|auto>");
-        sb.AppendLine("  rules-status | fingerprint | cli-info | open-safe <http(s)://url>");
+        sb.AppendLine("  rules-status | fingerprint | cli-info | privacy-audit | open-safe <http(s)://url>");
         sb.AppendLine("  diagnose-proxy [--proxy <url> | --config <file.json>]");
         sb.AppendLine("  snapshot-export <A|B|C|D> <file.csnap>   (密码经 stdin 传入)");
         sb.AppendLine("  snapshot-import <file.csnap> <A|B|C|D>   (密码经 stdin 传入)");

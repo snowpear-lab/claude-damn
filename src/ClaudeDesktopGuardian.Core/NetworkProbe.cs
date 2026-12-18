@@ -1165,7 +1165,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
 
             var install = ClaudeInstallDiscovery.Discover();
             var luid = WfpNetworkPolicy.InterfaceLuid(guid);
-            var status = policy.Status(install.PackageFamilyName, install.ExecutablePaths, luid, config.WfpAllowLoopback);
+            var status = policy.Status(install.PackageFamilyName, install.NetworkPaths, luid, config.WfpAllowLoopback);
             return Task.FromResult((status, FormatWfpDetail(status, config.WfpStrictEnabled, config.WfpAllowLoopback)));
         }
         catch

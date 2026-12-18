@@ -12,6 +12,34 @@ using ClaudeDesktopGuardian.Core;
 using ClaudeDesktopGuardian.Helper;
 
 var failures = new List<string>();
+var desktopFields = IsolationAudit.DesktopFields("""{"settings":[{"rawApiBodies":false,"otlpEndpoint":"sensitive"}]}""");
+Assert(desktopFields.Contains("rawApiBodies=false") && desktopFields.Contains("otlpEndpoint") &&
+    !desktopFields.Contains("sensitive"), "Desktop audit field detection and redaction", failures);
+var privacyRoot = Directory.CreateTempSubdirectory("guardian-audit-");
+try
+{
+    var desktop = Path.Combine(privacyRoot.FullName, "Claude.exe");
+    var cli = Path.Combine(privacyRoot.FullName, @"npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe");
+    var child = Path.Combine(privacyRoot.FullName, @"resources\cowork-svc.exe");
+    foreach (var file in new[] { desktop, cli, child, Path.Combine(privacyRoot.FullName, @"resources\other.exe") })
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "");
+    }
+    var paths = IsolationAudit.NetworkTargets([desktop, desktop, child], privacyRoot.FullName, privacyRoot.FullName, privacyRoot.FullName);
+    Assert(paths.SequenceEqual(new[] { desktop, child, cli }), "WFP targets must include CLI and known helpers only", failures);
+    var summary = IsolationAudit.SettingsSummary("""{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9876/private","OTEL_EXPORTER_OTLP_ENDPOINT":"private","ANTHROPIC_API_KEY":"private"}}""");
+    Assert(summary.Contains("回环") && !summary.Contains("private") && !summary.Contains("9876"), "Privacy audit leaked settings", failures);
+    var previousMinimal = Environment.GetEnvironmentVariable("GUARDIAN_MINIMAL_ENV");
+    try
+    {
+        Environment.SetEnvironmentVariable("GUARDIAN_MINIMAL_ENV", "1");
+        var env = ClaudeLauncher.CreateStartInfo(desktop).Environment;
+        Assert(!env.ContainsKey("GUARDIAN_MINIMAL_ENV") && env.ContainsKey("SystemRoot"), "Minimal launcher environment", failures);
+    }
+    finally { Environment.SetEnvironmentVariable("GUARDIAN_MINIMAL_ENV", previousMinimal); }
+}
+finally { privacyRoot.Delete(true); }
 if (args.SequenceEqual(new[] { "--routing-perf" }))
 {
     ClaudeRoutingTests.MeasureSimulation();

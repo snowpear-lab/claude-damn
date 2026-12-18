@@ -54,6 +54,17 @@ public static class ClaudeLauncher
                 startInfo.Environment.Remove(name);
             }
         }
+        if (Environment.GetEnvironmentVariable("GUARDIAN_MINIMAL_ENV") == "1")
+        {
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "SystemRoot", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
+                "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+                "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "SYSTEMDRIVE", "PROCESSOR_ARCHITECTURE"
+            };
+            foreach (var key in startInfo.Environment.Keys.ToArray())
+                if (!allowed.Contains(key)) startInfo.Environment.Remove(key);
+        }
         return startInfo;
     }
 
