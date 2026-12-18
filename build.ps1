@@ -10,7 +10,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $gitTag = $null
     if (Get-Command git -ErrorAction SilentlyContinue) {
         try {
-            $gitTag = (& git -C $root describe --tags --match 'guardian-v*' --abbrev=0 2>$null)
+            $gitTag = (& git -C $root describe --tags --match 'claude-damn-v*' --abbrev=0 2>$null)
             if ($LASTEXITCODE -ne 0) {
                 $gitTag = $null
             }
@@ -20,43 +20,43 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         }
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($gitTag) -and $gitTag.Trim() -match '^guardian-v(\d+\.\d+\.\d+)$') {
+    if (-not [string]::IsNullOrWhiteSpace($gitTag) -and $gitTag.Trim() -match '^claude-damn-v(\d+\.\d+\.\d+)$') {
         $Version = $Matches[1]
     }
     else {
-        $Version = '1.0.9'
+        $Version = '1.0.10'
     }
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "版本号格式无效：$Version（预期 MAJOR.MINOR.PATCH）"
 }
 
-dotnet build (Join-Path $root 'src\ClaudeDesktopGuardian.Core\ClaudeDesktopGuardian.Core.csproj') -c Release "-p:Version=$Version"
+dotnet build (Join-Path $root 'src\claude-damn.Core\claude-damn.Core.csproj') -c Release "-p:Version=$Version"
 if ($LASTEXITCODE -ne 0) {
     throw "核心项目构建失败，退出码 $LASTEXITCODE"
 }
 
-dotnet build (Join-Path $root 'src\ClaudeDesktopGuardian.Helper\ClaudeDesktopGuardian.Helper.csproj') -c Release "-p:Version=$Version"
+dotnet build (Join-Path $root 'src\claude-damn.Helper\claude-damn.Helper.csproj') -c Release "-p:Version=$Version"
 if ($LASTEXITCODE -ne 0) {
     throw "管理员助手构建失败，退出码 $LASTEXITCODE"
 }
 
-dotnet build (Join-Path $root 'src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csproj') -c Release "-p:Version=$Version"
+dotnet build (Join-Path $root 'src\claude-damn.App\claude-damn.App.csproj') -c Release "-p:Version=$Version"
 if ($LASTEXITCODE -ne 0) {
     throw "界面项目构建失败，退出码 $LASTEXITCODE"
 }
 
-dotnet build (Join-Path $root 'src\ClaudeDesktopGuardian.Cli\ClaudeDesktopGuardian.Cli.csproj') -c Release "-p:Version=$Version"
+dotnet build (Join-Path $root 'src\claude-damn.Cli\claude-damn.Cli.csproj') -c Release "-p:Version=$Version"
 if ($LASTEXITCODE -ne 0) {
     throw "命令行项目构建失败，退出码 $LASTEXITCODE"
 }
 
-dotnet run --project (Join-Path $root 'tests\ClaudeDesktopGuardian.Tests.csproj') -c Release
+dotnet run --project (Join-Path $root 'tests\claude-damn.Tests.csproj') -c Release
 if ($LASTEXITCODE -ne 0) {
     throw "核心测试失败，退出码 $LASTEXITCODE"
 }
 
-$webrtcJs = Join-Path $root 'src\ClaudeDesktopGuardian.App\web\webrtc\leak-check.js'
+$webrtcJs = Join-Path $root 'src\claude-damn.App\web\webrtc\leak-check.js'
 if (Get-Command node -ErrorAction SilentlyContinue) {
     node --check $webrtcJs
     if ($LASTEXITCODE -ne 0) {
@@ -85,14 +85,14 @@ if ($Isolated) {
 }
 else {
     $publishRootPrefix = (Join-Path $root 'publish') + '\'
-    $lockingProcesses = Get-Process -Name 'ClaudeDesktopGuardian.App', 'ClaudeDesktopGuardian.Helper', 'ClaudeDesktopGuardian.Cli' -ErrorAction SilentlyContinue |
+    $lockingProcesses = Get-Process -Name 'claude-damn.App', 'claude-damn.Helper', 'claude-damn.Cli' -ErrorAction SilentlyContinue |
         Where-Object {
             $procPath = try { $_.Path } catch { $null }
             -not [string]::IsNullOrWhiteSpace($procPath) -and $procPath.StartsWith($publishRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)
         }
     if ($lockingProcesses) {
         $names = $lockingProcesses.ProcessName -join ', '
-        throw "请先退出占用 publish 目录的 Guardian 进程后再构建：$names"
+        throw "请先退出占用 publish 目录的 claude-damn 进程后再构建：$names"
     }
 
     foreach ($dir in @($publish, (Join-Path $root 'publish\helper-win-x64'), (Join-Path $root 'publish\cli-win-x64'))) {
@@ -109,19 +109,19 @@ else {
 }
 
 # Shared-runtime single-directory publish: Helper + Cli + App share one self-contained .NET 8 runtime
-dotnet publish (Join-Path $root 'src\ClaudeDesktopGuardian.Helper\ClaudeDesktopGuardian.Helper.csproj') `
+dotnet publish (Join-Path $root 'src\claude-damn.Helper\claude-damn.Helper.csproj') `
     -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false "-p:Version=$Version" -o $publish
 if ($LASTEXITCODE -ne 0) {
     throw "管理员助手发布失败，退出码 $LASTEXITCODE"
 }
 
-dotnet publish (Join-Path $root 'src\ClaudeDesktopGuardian.Cli\ClaudeDesktopGuardian.Cli.csproj') `
+dotnet publish (Join-Path $root 'src\claude-damn.Cli\claude-damn.Cli.csproj') `
     -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false "-p:Version=$Version" -o $publish
 if ($LASTEXITCODE -ne 0) {
     throw "命令行工具发布失败，退出码 $LASTEXITCODE"
 }
 
-dotnet publish (Join-Path $root 'src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csproj') `
+dotnet publish (Join-Path $root 'src\claude-damn.App\claude-damn.App.csproj') `
     -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false "-p:Version=$Version" -o $publish
 if ($LASTEXITCODE -ne 0) {
     throw "界面发布失败，退出码 $LASTEXITCODE"
@@ -131,9 +131,9 @@ Copy-Item -LiteralPath (Join-Path $root 'apply-update.ps1') -Destination $publis
 Set-Content -LiteralPath (Join-Path $publish 'VERSION') -Value $Version -Encoding ascii
 
 foreach ($rel in @(
-    'ClaudeDesktopGuardian.App.exe',
-    'ClaudeDesktopGuardian.Helper.exe',
-    'ClaudeDesktopGuardian.Cli.exe',
+    'claude-damn.App.exe',
+    'claude-damn.Helper.exe',
+    'claude-damn.Cli.exe',
     'apply-update.ps1',
     'VERSION',
     'Microsoft.Web.WebView2.Wpf.dll',

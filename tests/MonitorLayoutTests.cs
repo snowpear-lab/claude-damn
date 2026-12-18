@@ -5,8 +5,8 @@ using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
 using System.Xml.Linq;
-using ClaudeDesktopGuardian.App;
-using ClaudeDesktopGuardian.Core;
+using ClaudeDamn.App;
+using ClaudeDamn.Core;
 
 internal static class MonitorLayoutTests
 {
@@ -17,9 +17,9 @@ internal static class MonitorLayoutTests
         return XamlReader.Parse(root.ToString().Replace($"\"{localNamespace}\"", $"\"{localNamespace};assembly={appAssembly}\""));
     }
 
-    internal static void Run(GuardianReport report, ResourceDictionary resources, string path, List<string> failures)
+    internal static void Run(ClaudeDamnReport report, ResourceDictionary resources, string path, List<string> failures)
     {
-        var config = GuardianConfig.CreateDefault();
+        var config = ClaudeDamnConfig.CreateDefault();
         var checks = report.Checks.Select(check => check with
         {
             Evidence = new Dictionary<string, string> { ["collection_state"] = "collected" },
@@ -76,19 +76,19 @@ internal static class MonitorLayoutTests
                 IpReputation = new IpReputationRecord(report.ObservedAt, Score: 0, IsHosting: false, BlacklistCount: 0)
             }
         }, config).Rows.ToDictionary(row => row.Check.Id);
-        if (readings[GuardianCheckIds.Timezone].Value != $"相差 {5.5:0.##} h" ||
-            readings[GuardianCheckIds.IpRepScore].Value != "0 分" ||
-            readings[GuardianCheckIds.IpRepHosting].Value != "否" ||
-            readings[GuardianCheckIds.IpRepBlacklist].Value != "0 项")
+        if (readings[ClaudeDamnCheckIds.Timezone].Value != $"相差 {5.5:0.##} h" ||
+            readings[ClaudeDamnCheckIds.IpRepScore].Value != "0 分" ||
+            readings[ClaudeDamnCheckIds.IpRepHosting].Value != "否" ||
+            readings[ClaudeDamnCheckIds.IpRepBlacklist].Value != "0 项")
             failures.Add("时差应保留半小时偏移，零风险分、零命中与否定标记应正常显示");
         var cached = new MonitorSnapshot(sample with
         {
-            Checks = checks.Select(check => check.Id == GuardianCheckIds.WebRtc ? check with { IsCached = true } : check).ToArray()
+            Checks = checks.Select(check => check.Id == ClaudeDamnCheckIds.WebRtc ? check with { IsCached = true } : check).ToArray()
         }, config);
-        if (cached.Cached != 1 || !cached.Caption(GuardianCheckIds.WebRtc, "1/2").Contains("缓存") ||
-            !cached.Rows.Single(row => row.Check.Id == GuardianCheckIds.WebRtc).Source.Contains("缓存"))
+        if (cached.Cached != 1 || !cached.Caption(ClaudeDamnCheckIds.WebRtc, "1/2").Contains("缓存") ||
+            !cached.Rows.Single(row => row.Check.Id == ClaudeDamnCheckIds.WebRtc).Source.Contains("缓存"))
             failures.Add("缓存的 STUN 结果必须在摘要与检查行标明来源");
-        var partial = new MonitorSnapshot(EvidenceFreshness.AfterSingleCheckFailure(sample, GuardianCheckIds.ActiveConnections, 800, false), config);
+        var partial = new MonitorSnapshot(EvidenceFreshness.AfterSingleCheckFailure(sample, ClaudeDamnCheckIds.ActiveConnections, 800, false), config);
         if (partial.TcpCount.HasValue || partial.StunRate != "50%")
             failures.Add("单项复检失败只影响对应读数");
 
@@ -129,6 +129,11 @@ internal static class MonitorLayoutTests
             var tabs = (TabControl)grid.FindName("MainTabControl");
             var home = (TabItem)grid.FindName("HomeTab");
             var details = (TabItem)grid.FindName("ChecksTab");
+            var udpStatus = (TextBlock)grid.FindName("UdpProtectionStatus");
+            var webRtcStatus = (TextBlock)grid.FindName("WebRtcStatus");
+            udpStatus.Text = "规则已核验";
+            webRtcStatus.Text = "缓存 · 未验证";
+            ((TextBlock)grid.FindName("WebRtcSummary")).Text = "STUN 0/4 全部超时 · ICE 超时 · 公网候选 0";
             var dashboard = (ScrollViewer)grid.FindName("DashboardScroll");
             var groups = (ItemsControl)grid.FindName("DashboardGroups");
             DashboardView View(MonitorSnapshot? snapshot) => new(snapshot, 0, key => (Brush)resources[key]);
@@ -141,7 +146,7 @@ internal static class MonitorLayoutTests
                 failures.Add("状态计数为零时不应开放无结果的入口");
             if (View(expired).Ring[0] != 0 || !View(expired).Summary.Contains("超时") || View(disabled).Ring[0] != 0)
                 failures.Add("超时或全部跳过时不应绘制通过率进度");
-            var dashboardChecks = mixed.Concat(checks.Skip(mixed.Length)).Select(check => check.Id == GuardianCheckIds.ClaudeDomains
+            var dashboardChecks = mixed.Concat(checks.Skip(mixed.Length)).Select(check => check.Id == ClaudeDamnCheckIds.ClaudeDomains
                 ? check with
                 {
                     Status = CheckStatus.Warn, Blocking = false, Detail = "claude.ai 403（拒绝访问） · 通过 4/5",
@@ -149,7 +154,7 @@ internal static class MonitorLayoutTests
                         ClaudeHttpsResult.Classify(domain, domain == "claude.ai" ? "403" : "200")).ToArray()
                 } : check).ToArray();
             var dashboardSnapshot = new MonitorSnapshot(sample with { Checks = dashboardChecks }, config);
-            var httpsRow = dashboardSnapshot.Rows.Single(row => row.Check.Id == GuardianCheckIds.ClaudeDomains);
+            var httpsRow = dashboardSnapshot.Rows.Single(row => row.Check.Id == ClaudeDamnCheckIds.ClaudeDomains);
             var evidenceBox = (TextBox)grid.FindName("SelectedEvidenceText");
             evidenceBox.Text = UiPresentationState.FormatCheckEvidence(httpsRow.Check);
             var complete = View(dashboardSnapshot);
@@ -167,6 +172,12 @@ internal static class MonitorLayoutTests
             ((TextBlock)grid.FindName("WfpBadgeText")).Text = "WFP：未启用";
             var strip = (ItemsControl)grid.FindName("MetricStrip");
             var checkButton = (Button)grid.FindName("CheckButton");
+            var actionCard = (Border)grid.FindName("HomeActionCard");
+            var actionTitle = (TextBlock)grid.FindName("HomeActionTitle");
+            var actionMessage = (TextBlock)grid.FindName("HomeActionMessage");
+            var actionSteps = (TextBlock)grid.FindName("HomeActionSteps");
+            var secondary = (Button)grid.FindName("BtnHomeActionSecondary");
+            var primary = (Button)grid.FindName("BtnHomeActionPrimary");
             var homeWfp = (Button)grid.FindName("BtnEnableWfpHome");
             var homeWfpError = (TextBlock)grid.FindName("HomeWfpErrorText");
             homeWfpError.Text = "未检测到在线 VPN/TUN 网卡，无法启用 WFP。";
@@ -205,6 +216,28 @@ internal static class MonitorLayoutTests
                 grid.Measure(size);
                 grid.Arrange(new Rect(size));
                 grid.UpdateLayout();
+                foreach (var (title, steps, left, right) in new[]
+                {
+                    ("正在准备检查", "点击“立即完整检查”开始，异常时这里会直接给出处理建议。", "查看全部检查", "立即完整检查"),
+                    ("保护已阻断", "确认管理助手在线后，点击“检查并解除阻断”，通过复查后再启动 Claude。", "查看异常", "检查并解除阻断"),
+                    ("发现 6 项需要处理", "先查看异常详情，按建议修复后点击“立即复查”。", "立即复查", "查看异常")
+                })
+                {
+                    actionTitle.Text = title;
+                    actionMessage.Text = "HTTPS 可达性：claude.ai 403（拒绝访问），其余域名检测通过。";
+                    actionSteps.Text = steps;
+                    secondary.Content = left;
+                    primary.Content = right;
+                    grid.UpdateLayout();
+                    if (actionMessage.ActualWidth <= 0 || actionMessage.ToolTip as string != actionMessage.Text ||
+                        actionSteps.TextWrapping != TextWrapping.Wrap || actionSteps.ToolTip is not null ||
+                        new[] { actionTitle, actionMessage, actionSteps }.Any(text =>
+                            text.TranslatePoint(new Point(text.ActualWidth, 0), secondary).X > 0) ||
+                        actionSteps.TranslatePoint(new Point(0, actionSteps.ActualHeight), actionCard).Y > actionCard.ActualHeight ||
+                        primary.TranslatePoint(new Point(primary.ActualWidth, 0), actionCard).X > actionCard.ActualWidth ||
+                        actionCard.TranslatePoint(new Point(0, actionCard.ActualHeight), homeWfp).Y > 0)
+                        failures.Add($"{size} 下首页“{title}”的提示文字与操作按钮重叠或被裁切");
+                }
                 var homeHighlight = (Border)home.Template.FindName("TabSelection", home);
                 if (!WaitForRender(() => homeHighlight.Opacity == 1)) failures.Add($"{size} 下首页缺少选中背景");
                 var homeWfpWidth = homeWfp.ActualWidth;
@@ -238,7 +271,7 @@ internal static class MonitorLayoutTests
                     failures.Add("检查完成后未停止加载动画并恢复图标");
                 checkButton.ClearValue(UIElement.IsEnabledProperty);
                 var tiles = Children<Button>(groups).ToArray();
-                var httpsTile = tiles.Single(button => button.Tag as string == GuardianCheckIds.ClaudeDomains);
+                var httpsTile = tiles.Single(button => button.Tag as string == ClaudeDamnCheckIds.ClaudeDomains);
                 if (!Children<TextBlock>(httpsTile).Any(block => block.Text == "403" && block.ActualWidth >= 20) ||
                     httpsTile.ToolTip?.ToString()?.Contains("claude.ai 403") != true)
                     failures.Add($"{size} 下首页 HTTPS 应能看见异常码，且悬停可查看对应主机");
@@ -264,6 +297,9 @@ internal static class MonitorLayoutTests
                     failures.Add($"{size} 下网络指标应直接定位到相关检测项");
                 tabs.SelectedItem = details;
                 grid.UpdateLayout();
+                if (udpStatus.ActualHeight == 0 || webRtcStatus.ActualHeight == 0 ||
+                    webRtcStatus.TranslatePoint(new Point(), udpStatus).Y < udpStatus.ActualHeight)
+                    failures.Add($"{size} 下 Claude UDP 阻断和 WebRTC 检测状态应分行显示");
                 list.ScrollIntoView(httpsRow);
                 grid.UpdateLayout();
                 if (!Children<TextBlock>(list).Any(block => block.Text == httpsRow.Reading &&
@@ -355,8 +391,18 @@ internal static class MonitorLayoutTests
                 tabs.SelectedItem = grid.FindName("ToolsTab");
                 grid.UpdateLayout();
                 var tools = (ScrollViewer)grid.FindName("ToolScroll");
-                var actions = Children<Button>(tools).Where(button => button.Style == resources["ToolActionStyle"]).ToArray();
-                if (actions.Length != 12 || actions.Any(button => ButtonVisuals.GetIcon(button) is null ||
+                var toolButtons = Children<Button>(tools).ToArray();
+                if (toolButtons.Length != 17)
+                    failures.Add($"{size} 下维护工具应包含 17 个操作按钮，实际为 {toolButtons.Length} 个");
+                foreach (var button in toolButtons)
+                {
+                    if (button.ToolTip is not string tip || string.IsNullOrWhiteSpace(tip) ||
+                        tip == button.Content?.ToString() || !ToolTipService.GetShowOnDisabled(button))
+                        failures.Add($"维护工具“{button.Content}”缺少可在禁用时查看的操作提示");
+                }
+                var actions = toolButtons.Where(button => button.Style == resources["ToolActionStyle"]).ToArray();
+                if (actions.Length != 13 ||
+                    actions.Any(button => ButtonVisuals.GetIcon(button) is null ||
                     Children<ContentPresenter>(button).Any(presenter =>
                         presenter.TranslatePoint(new Point(presenter.ActualWidth, 0), button).X > button.ActualWidth + 0.5)))
                     failures.Add($"{size} 下维护工具的图标或操作名称缺失");

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>ClaudeDamn.Tests</RootNamespace>
+    <Product>claude-damn</Product>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\src\claude-damn.Core\claude-damn.Core.csproj" />
+    <ProjectReference Include="..\src\claude-damn.Helper\claude-damn.Helper.csproj" />
+    <ProjectReference Include="..\src\claude-damn.App\claude-damn.App.csproj" />
+  </ItemGroup>
+</Project>

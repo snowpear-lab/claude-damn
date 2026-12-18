@@ -3,8 +3,8 @@ using System.Security.Cryptography;
 using System.IO;
 using System.IO.Compression;
 using System.IO.Pipes;
-using ClaudeDesktopGuardian.Core;
-using ClaudeDesktopGuardian.App;
+using ClaudeDamn.Core;
+using ClaudeDamn.App;
 
 internal static class ClaudeRoutingTests
 {
@@ -15,7 +15,7 @@ internal static class ClaudeRoutingTests
 
     internal static void MeasureSimulation()
     {
-        var config = new GuardianConfig(ClaudeDomains: ["*.files.example", "login.example"], ClashProxyGroup: "team");
+        var config = new ClaudeDamnConfig(ClaudeDomains: ["*.files.example", "login.example"], ClashProxyGroup: "team");
         var input = JsonSerializer.Serialize(new
         {
             mode = "rule",
@@ -44,7 +44,7 @@ internal static class ClaudeRoutingTests
 
     internal static async Task RunAsync()
     {
-        var config = new GuardianConfig(ClaudeDomains: new[] { "Extra.Example.", "extra.example" }, ClashProxyGroup: "team");
+        var config = new ClaudeDamnConfig(ClaudeDomains: new[] { "Extra.Example.", "extra.example" }, ClashProxyGroup: "team");
         var targets = ClaudeDomainCatalog.Targets(config);
         Require(ClaudeDomainCatalog.Suffixes.All(targets.Contains) && ClaudeDomainCatalog.ProbeHosts.All(targets.Contains) &&
             targets.Count(host => host == "extra.example") == 1, "A 自定义域名合并");
@@ -86,18 +86,18 @@ internal static class ClaudeRoutingTests
         await VerifyHistoryAsync();
     }
 
-    private sealed class HistoryClock : IGuardianClock
+    private sealed class HistoryClock : IClaudeDamnClock
     {
         public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UtcNow.AddDays(-31);
     }
 
     private static async Task VerifyHistoryAsync()
     {
-        var folder = Directory.CreateTempSubdirectory("guardian-history-");
+        var folder = Directory.CreateTempSubdirectory("claude-damn-history-");
         try
         {
             var clock = new HistoryClock();
-            var logger = new GuardianLogger(Path.Combine(folder.FullName, "test.log"));
+            var logger = new ClaudeDamnLogger(Path.Combine(folder.FullName, "test.log"));
             var history = new NetworkHistory(logger, clock);
             history.Record(NetworkEventKind.Resume, true);
             clock.UtcNow = clock.UtcNow.AddDays(10);
@@ -117,11 +117,11 @@ internal static class ClaudeRoutingTests
             Require(reloaded.Recent(1).Count == 1 && reloaded.Recent(7).Count == 2 &&
                 reloaded.Recent(30).Count == 3 && reloaded.Recent(30).First().Kind == NetworkEventKind.Recovered,
                 "K 重载、损坏记录过滤与三个时间范围");
-            var unavailable = new NetworkHistory(new GuardianLogger(Path.Combine(path, "conflict")), clock);
+            var unavailable = new NetworkHistory(new ClaudeDamnLogger(Path.Combine(path, "conflict")), clock);
             unavailable.Record(NetworkEventKind.Route, true);
             await unavailable.FlushAsync();
             Require(unavailable.StorageUnavailable && unavailable.Recent(1).Count == 1, "K 存储故障保留内存");
-            var burstLogger = new GuardianLogger(Path.Combine(folder.FullName, "burst.log"));
+            var burstLogger = new ClaudeDamnLogger(Path.Combine(folder.FullName, "burst.log"));
             var burst = new NetworkHistory(burstLogger, clock);
             for (var index = 0; index < 4100; index++)
                 burst.Record(NetworkEventKind.Route, true);
@@ -132,12 +132,12 @@ internal static class ClaudeRoutingTests
             Require(retained.Count == 4096 && retained[0].Kind == NetworkEventKind.Blocked &&
                 retained.Skip(1).All(item => item.Kind == NetworkEventKind.Route), "K 连续写入保留最新事件且停用后不落盘");
             var output = new StringWriter();
-            Require(await GuardianCliRunner.RunAsync(["network-history", "7"], new GuardianCliContext
+            Require(await ClaudeDamnCliRunner.RunAsync(["network-history", "7"], new ClaudeDamnCliContext
                 { Logger = logger, Out = output }) == 0 && output.ToString().Contains("已触发阻断"), "K CLI 历史");
-            var store = new GuardianConfigStore(Path.Combine(folder.FullName, "config.json"));
+            var store = new ClaudeDamnConfigStore(Path.Combine(folder.FullName, "config.json"));
             var initial = store.CaptureFingerprint();
             Require(store.IsCurrent(initial), "G 首次运行允许使用默认设置");
-            var old = new GuardianConfig(ClaudeDomains: ["old.example"], IpReputation:
+            var old = new ClaudeDamnConfig(ClaudeDomains: ["old.example"], IpReputation:
                 new IpReputationConfig("https://reputation.example", "sensitive-key", 20, 1));
             store.Save(old);
             var newer = old with { ClaudeDomains = ["new.example"] };
@@ -194,11 +194,11 @@ internal static class ClaudeRoutingTests
         {
             var path = Path.Combine(folder.FullName, "test.json");
             var output = new StringWriter();
-            var context = new GuardianCliContext { Out = output };
+            var context = new ClaudeDamnCliContext { Out = output };
             async Task<int> Evaluate(RoutingAcceptance.Run sample)
             {
                 File.WriteAllText(path, JsonSerializer.Serialize(sample));
-                return await GuardianCliRunner.RunAsync(["routing-acceptance", path], context);
+                return await ClaudeDamnCliRunner.RunAsync(["routing-acceptance", path], context);
             }
             Require(await Evaluate(run) == 0 && await Evaluate(run with { AlternateComplete = false }) == 2 &&
                 await Evaluate(run with { Observations = events.Skip(1).ToArray() }) == 2 &&
@@ -219,22 +219,22 @@ internal static class ClaudeRoutingTests
 
     private static void VerifyCatalog()
     {
-        var config = GuardianConfigStore.SanitizeAndValidate(new GuardianConfig(ClaudeDomains:
+        var config = ClaudeDamnConfigStore.SanitizeAndValidate(new ClaudeDamnConfig(ClaudeDomains:
             ["Extra.Example.", "extra.example", "*.Files.Example", "claude.ai", "bücher.example"]), true);
         var catalog = ClaudeDomainCatalog.Rules(config);
         Require(config.EffectiveClaudeDomains.Count == ClaudeDomainCatalog.ProbeHosts.Count + 2 &&
             config.EffectiveClaudeDomains.Contains("xn--bcher-kva.example") &&
             !config.EffectiveClaudeDomains.Contains("files.example") &&
             catalog.Count == ClashInspector.PinnedDomains.Count + 3, "F 规范化与后缀免探测");
-        var strict = new GuardianConfig(ClaudeRoutingEnabled: true);
+        var strict = new ClaudeDamnConfig(ClaudeRoutingEnabled: true);
         var expanded = ClaudeDomainCatalog.Rules(strict);
         Require(expanded.Count(rule => rule.IsSuffix) == 16 && expanded.Count(rule => !rule.IsSuffix) == 8 &&
-            ClaudeDomainCatalog.Rules(new GuardianConfig()).Count == 13 &&
+            ClaudeDomainCatalog.Rules(new ClaudeDamnConfig()).Count == 13 &&
             strict.EffectiveClaudeDomains.SequenceEqual(ClaudeDomainCatalog.ProbeHosts) &&
             ClaudeDomainCatalog.Targets(strict).Contains("bridge.claudeusercontent.com") &&
             !expanded.Any(rule => rule.Matches("other.googleapis.com") || rule.Matches("child.cdn.jsdelivr.net")),
             "F 扩展清单只匹配指定共享资源，不改变基础置顶或主动探测");
-        var extraRoutes = RoutingPresentation.Simulate(new GuardianConfig(), """
+        var extraRoutes = RoutingPresentation.Simulate(new ClaudeDamnConfig(), """
             {"mode":"rule","rules":[{"type":"Domain","payload":"x.livepreview.claude.app","proxy":"DIRECT"},
               {"type":"Domain","payload":"widget.claudemcpcontent.com","proxy":"DIRECT"},
               {"type":"DomainSuffix","payload":"hcaptcha.com","proxy":"DIRECT"},
@@ -256,7 +256,7 @@ internal static class ClaudeRoutingTests
         {
             try
             {
-                GuardianConfigStore.SanitizeAndValidate(config with { ClaudeDomains = [invalid] }, true);
+                ClaudeDamnConfigStore.SanitizeAndValidate(config with { ClaudeDomains = [invalid] }, true);
                 throw new InvalidOperationException("F 应拒绝非法输入");
             }
             catch (ArgumentException) { }
@@ -272,16 +272,16 @@ internal static class ClaudeRoutingTests
             """);
         Require(result.Single(row => row.Domain == "login.files.example").Status == CheckStatus.Fail &&
             result.Single(row => row.Domain == "files.example").Status == CheckStatus.Unknown, "F 后缀单项冲突");
-        var folder = Directory.CreateTempSubdirectory("guardian-catalog-");
+        var folder = Directory.CreateTempSubdirectory("claude-damn-catalog-");
         try
         {
-            ClashRuleFixResult Repair(GuardianConfig candidate) => ClashInspector.WriteClashVergePinnedRules(
+            ClashRuleFixResult Repair(ClaudeDamnConfig candidate) => ClashInspector.WriteClashVergePinnedRules(
                 "team", WebRtcPolicies.Proxy, folder.FullName, ClaudeDomainCatalog.Rules(candidate));
             var path = Path.Combine(folder.FullName, "profiles", "Script.js");
             Require(Repair(config).Changed && !Repair(config).Changed, "F 二次修复幂等");
             var script = File.ReadAllText(path);
             Require(script.Contains("DOMAIN-SUFFIX,files.example,team") && script.Contains("DOMAIN,extra.example,team") &&
-                Repair(new GuardianConfig()).Changed && !File.ReadAllText(path).Contains("extra.example"), "F 添加和移除");
+                Repair(new ClaudeDamnConfig()).Changed && !File.ReadAllText(path).Contains("extra.example"), "F 添加和移除");
             Require(Repair(strict).Changed && !Repair(strict).Changed &&
                 File.ReadAllText(path).Contains("DOMAIN-SUFFIX,claudemcpcontent.com,team") &&
                 File.ReadAllText(path).Contains("DOMAIN,cdn.jsdelivr.net,team"), "F 严格模式生成动态后缀和精确资源规则");
@@ -301,12 +301,12 @@ internal static class ClaudeRoutingTests
         var folder = Directory.CreateTempSubdirectory("routing-preview-");
         try
         {
-            var config = new GuardianConfigStore(Path.Combine(folder.FullName, "config.json"));
-            var state = new GuardianStateStore(Path.Combine(folder.FullName, "state.json"));
+            var config = new ClaudeDamnConfigStore(Path.Combine(folder.FullName, "config.json"));
+            var state = new ClaudeDamnStateStore(Path.Combine(folder.FullName, "state.json"));
             var output = new StringWriter();
-            var context = new GuardianCliContext { ConfigStore = config, StateStore = state, Out = output };
-            config.Save(new GuardianConfig(ClashProxyGroup: "team"));
-            state.Save(new GuardianState(true, "test", DateTimeOffset.UtcNow, null));
+            var context = new ClaudeDamnCliContext { ConfigStore = config, StateStore = state, Out = output };
+            config.Save(new ClaudeDamnConfig(ClashProxyGroup: "team"));
+            state.Save(new ClaudeDamnState(true, "test", DateTimeOffset.UtcNow, null));
             var before = config.CaptureFingerprint();
             var current = Path.Combine(folder.FullName, "current.json");
             var proposed = Path.Combine(folder.FullName, "proposed.json");
@@ -316,8 +316,8 @@ internal static class ClaudeRoutingTests
                 """;
             File.WriteAllText(current, rules);
             File.WriteAllText(proposed, rules.Replace("true", "false"));
-            Require(await GuardianCliRunner.RunAsync(new[] { "routing-simulate", current }, context) == 0, "E 禁用规则无效");
-            Require(await GuardianCliRunner.RunAsync(new[] { "routing-simulate", current, proposed }, context) == 1 &&
+            Require(await ClaudeDamnCliRunner.RunAsync(new[] { "routing-simulate", current }, context) == 0, "E 禁用规则无效");
+            Require(await ClaudeDamnCliRunner.RunAsync(new[] { "routing-simulate", current, proposed }, context) == 1 &&
                 output.ToString().Contains("login.claude.ai"), "E 规则变更指出错误域名");
             Require(config.CaptureFingerprint() == before && state.Load().Blocked, "E 不能修改配置或解除阻断");
             Require(RoutingPresentation.Simulate(config.Load(), """{"mode":"tunnel"}""").All(row =>
@@ -338,18 +338,18 @@ internal static class ClaudeRoutingTests
             !cooldown.IsCooling("a.example", now.AddMinutes(1)), "D 仅冷却连续传输失败的目标");
         cooldown.Record("a.example", true, now);
         Require(!cooldown.IsCooling("a.example", now), "D 手动复检成功恢复");
-        var folder = Directory.CreateTempSubdirectory("guardian-routing-");
+        var folder = Directory.CreateTempSubdirectory("claude-damn-routing-");
         try
         {
-            var store = new GuardianConfigStore(Path.Combine(folder.FullName, "config.json"));
-            var logger = new GuardianLogger(Path.Combine(folder.FullName, "test.log"));
+            var store = new ClaudeDamnConfigStore(Path.Combine(folder.FullName, "config.json"));
+            var logger = new ClaudeDamnLogger(Path.Combine(folder.FullName, "test.log"));
             var output = new StringWriter();
-            var context = new GuardianCliContext { ConfigStore = store, Logger = logger, Out = output };
+            var context = new ClaudeDamnCliContext { ConfigStore = store, Logger = logger, Out = output };
             using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var key = Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo());
             var patch = JsonSerializer.Serialize(new { claudeRoutingEnabled = true, expectedExitIp = "93.184.216.34",
                 routingGatewayPublicKey = key, wfpStrictEnabled = true, claudeDomains = new[] { "*.files.example" } });
-            var code = await GuardianCliRunner.RunAsync(new[] { "set-check-config", patch }, context);
+            var code = await ClaudeDamnCliRunner.RunAsync(new[] { "set-check-config", patch }, context);
             var strict = store.Load();
             Require(code == 0 && strict.ClaudeRoutingEnabled && strict.ExpectedExitIp == "93.184.216.34" &&
                 strict.RoutingGatewayPublicKey == key && strict.ClaudeDomains!.Single() == "*.files.example", "D CLI 设置往返");
@@ -371,7 +371,7 @@ internal static class ClaudeRoutingTests
             var draft = JsonSerializer.Serialize(new { proxyClientMode = ProxyClientModes.WireGuard,
                 routingGatewayPublicKey = "", claudeDomains = new[] { "preview.example" } });
             var logBefore = File.ReadAllText(logger.LogPath);
-            Require(await GuardianCliRunner.RunAsync(["routing-preview", draft], context) == 0 &&
+            Require(await ClaudeDamnCliRunner.RunAsync(["routing-preview", draft], context) == 0 &&
                 output.ToString().Contains("当前草稿") && output.ToString().Contains("preview.example") &&
                 output.ToString().Contains("尚未配置网关公钥") && before == store.CaptureFingerprint() &&
                 File.ReadAllText(logger.LogPath) == logBefore, "G 草稿预检不写入");
@@ -386,7 +386,7 @@ internal static class ClaudeRoutingTests
                 ClaudeDomains = ["private.example"],
                 IpReputation = new IpReputationConfig("https://93.184.216.34/check", "sensitive-key", 20, 1)
             };
-            var report = await new GuardianCheckEngine(new FakeProbe(), new FakeInspector()).RunAsync(config, true, default);
+            var report = await new ClaudeDamnCheckEngine(new FakeProbe(), new FakeInspector()).RunAsync(config, true, default);
             var archive = Path.Combine(folder.FullName, "report.zip");
             DiagnosticsExporter.ExportZip(archive, config, new(false, "", null, null), report, logger);
             using var zip = ZipFile.OpenRead(archive);
@@ -417,37 +417,37 @@ internal static class ClaudeRoutingTests
         Require(!changes.Current(running, running) && !changes.Current(changes.Version, running) &&
             changes.Current(changes.Version, changes.Version) && !changes.RouteNotificationsActive,
             "I 尚未处理或迟到的事件不可放行");
-        Require(MainWindow.MonitorInterval(new GuardianConfig(LightIntervalSeconds: 60, ClaudeRoutingEnabled: true)) <
-            ProtectionPolicyEvaluator.RoutingValidity && MainWindow.MonitorInterval(new GuardianConfig(LightIntervalSeconds: 60))
+        Require(MainWindow.MonitorInterval(new ClaudeDamnConfig(LightIntervalSeconds: 60, ClaudeRoutingEnabled: true)) <
+            ProtectionPolicyEvaluator.RoutingValidity && MainWindow.MonitorInterval(new ClaudeDamnConfig(LightIntervalSeconds: 60))
             == TimeSpan.FromSeconds(60), "I 严格巡检需早于证明到期");
-        var config = new GuardianConfig();
+        var config = new ClaudeDamnConfig();
         var network = await new FakeProbe().CaptureNetworkAsync(config, new FakeInspector().FindClaudeProcessTree(), true, default);
-        Require(GuardianCheckEngine.LocalPolicyReady(config, network), "C 本地保护正常");
-        Require(!GuardianCheckEngine.ExternalPolicyReady(config with { ExpectedExitIp = "203.0.113.12" }, network) &&
-            !GuardianCheckEngine.ExternalPolicyReady(config with { ClaudeRoutingEnabled = true },
+        Require(ClaudeDamnCheckEngine.LocalPolicyReady(config, network), "C 本地保护正常");
+        Require(!ClaudeDamnCheckEngine.ExternalPolicyReady(config with { ExpectedExitIp = "203.0.113.12" }, network) &&
+            !ClaudeDamnCheckEngine.ExternalPolicyReady(config with { ClaudeRoutingEnabled = true },
                 network with { HasIpv6 = true, ExitIpv6 = "2001:db8::1", ExitIpv6Country = "US" }),
             "C 同国家错误出口或严格模式 IPv6 出口应提前返回");
-        Require(!GuardianCheckEngine.LocalPolicyReady(config, network with { FirewallPolicyEffective = false }) &&
-            !GuardianCheckEngine.LocalPolicyReady(config, network with { DestinationRoutes = Array.Empty<DestinationRoute>() }) &&
-            !GuardianCheckEngine.LocalPolicyReady(config with { WfpStrictEnabled = true }, network) &&
-            !GuardianCheckEngine.LocalPolicyReady(config with { TcpOnlyEnabled = true }, network) &&
-            !GuardianCheckEngine.LocalPolicyReady(config, network with { PublicIpv6Routes = new[] { "ethernet" } }),
+        Require(!ClaudeDamnCheckEngine.LocalPolicyReady(config, network with { FirewallPolicyEffective = false }) &&
+            !ClaudeDamnCheckEngine.LocalPolicyReady(config, network with { DestinationRoutes = Array.Empty<DestinationRoute>() }) &&
+            !ClaudeDamnCheckEngine.LocalPolicyReady(config with { WfpStrictEnabled = true }, network) &&
+            !ClaudeDamnCheckEngine.LocalPolicyReady(config with { TcpOnlyEnabled = true }, network) &&
+            !ClaudeDamnCheckEngine.LocalPolicyReady(config, network with { PublicIpv6Routes = new[] { "ethernet" } }),
             "C 本地硬检查失败必须先于外部检查拦截");
     }
 
     private static async Task VerifyEgressAsync()
     {
         var clock = new FakeClock();
-        var config = new GuardianConfig(ExpectedExitIp: "93.184.216.34", ClaudeRoutingEnabled: true, WfpStrictEnabled: true,
+        var config = new ClaudeDamnConfig(ExpectedExitIp: "93.184.216.34", ClaudeRoutingEnabled: true, WfpStrictEnabled: true,
             AllowOptionalFailures: true, DisabledOptionalChecks: new[] { "claude-routing", "clash-rules", "claude-domains" });
         var inspector = new FakeInspector();
         var probe = new FakeProbe();
-        var engine = new GuardianCheckEngine(probe, inspector, clock);
+        var engine = new ClaudeDamnCheckEngine(probe, inspector, clock);
         var report = await engine.RunAsync(config, true, CancellationToken.None);
-        var single = await engine.RunSingleCheckAsync(report, GuardianCheckIds.ClaudeRouting, config, CancellationToken.None);
+        var single = await engine.RunSingleCheckAsync(report, ClaudeDamnCheckIds.ClaudeRouting, config, CancellationToken.None);
         foreach (var snapshot in new[] { report, single })
         {
-            Require(snapshot.BlockingFailures.Any(item => item.Id == GuardianCheckIds.ClaudeRouting &&
+            Require(snapshot.BlockingFailures.Any(item => item.Id == ClaudeDamnCheckIds.ClaudeRouting &&
                 item.Status == CheckStatus.Unknown), "B 通用探针通过仍需出口证据");
             Require(!ProtectionPolicyEvaluator.EvaluateLaunchGate(snapshot, false, true).Allowed &&
                 ProtectionPolicyEvaluator.Evaluate(snapshot, true, true, true).Action != ProtectionAction.ClearBlock,
@@ -475,7 +475,7 @@ internal static class ClaudeRoutingTests
             WfpPolicyState = "active", AdapterGuid = "vpn", TcpEndpoints = Array.Empty<TransportEndpoint>(),
             ActiveConnections = Array.Empty<string>()
         };
-        CheckStatus Evaluate(ClaudeEgressEvidence proof, GuardianConfig? settings = null) =>
+        CheckStatus Evaluate(ClaudeEgressEvidence proof, ClaudeDamnConfig? settings = null) =>
             ClaudeEgress.Evaluate(settings ?? config, local with { ClaudeEgress = proof }, clock.UtcNow).Status;
         var valid = Proof(reply);
         var tcp = new TransportEndpoint(10, "TCP", "198.18.1.2", 31234, "198.18.1.4", 443);

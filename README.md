@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./src/ClaudeDesktopGuardian.App/Assets/claude-desktop-guardian-icon.png" alt="claude-damn logo" width="168" />
+<img src="./src/claude-damn.App/Assets/claude-damn-icon.png" alt="claude-damn logo" width="168" />
 
 <h1>claude-damn</h1>
 
@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/snowpear-lab/claude-damn/releases"><img src="https://img.shields.io/github/v/release/snowpear-lab/claude-damn?style=flat-square&logo=github&color=D97706&label=Release" alt="Latest Release" /></a>
-  <a href="https://github.com/snowpear-lab/claude-damn/actions/workflows/guardian-ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/snowpear-lab/claude-damn/guardian-ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/snowpear-lab/claude-damn/actions/workflows/claude-damn-ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/snowpear-lab/claude-damn/claude-damn-ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Platform Windows x64" />
   <img src="https://img.shields.io/badge/.NET-8.0%20WPF-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 8 WPF" />
   <a href="https://github.com/snowpear-lab/claude-damn/stargazers"><img src="https://img.shields.io/github/stars/snowpear-lab/claude-damn?style=flat-square&logo=github&color=F59E0B" alt="GitHub Stars" /></a>
@@ -51,11 +51,11 @@
 | 防护机制 | 核心说明 |
 | :--- | :--- |
 | **WFP 内核出站锁 + 防火墙急停双层协同** | 可选启用原生 WFP (`fwpuclnt.dll`) `ALE_AUTH_CONNECT` TUN-only 出站白名单（支持可选放行本机回环以兼容本地 MCP/代理；启用时会主动结束当前用户既有 Claude Desktop 进程并复核退出，避免旧连接绕过内核过滤），支持 **TUN 网卡断开重连后自动重绑 WFP** 并修复 junction 路径重复导致的 `stale` 误报；同时保留异常触发时的幂等 `HNetCfg.FwPolicy2` 防火墙阻断 + 归属校验进程树急停，以及高并发 Helper 命名管道查询。 |
-| **Claude TCP-only *(独立设置，默认关闭)*** | 在专用规则组 `ClaudeDesktopGuardian.<SID>.TcpOnly` 下阻断已识别 Claude EXE/MSIX 的全部出站 UDP（所有端口、接口与配置），不包含代理内核。启用、启动恢复与显式修复均验证旧会话退出并读回规则；开启后规则缺失、过期或证据不足均阻止启动，不可被可选检查降级。正常退出与卸载仅清理本用户托管规则，保留开关以便下次启动重建。*（可能影响语音、视频或其他实时功能。）* |
+| **Claude TCP-only *(独立设置，默认关闭)*** | 在专用规则组 `claude-damn.<SID>.TcpOnly` 下阻断已识别 Claude EXE/MSIX 的全部出站 UDP（所有端口、接口与配置），不包含代理内核。启用、启动恢复与显式修复均验证旧会话退出并读回规则；开启后规则缺失、过期或证据不足均阻止启动，不可被可选检查降级。正常退出与卸载仅清理本用户托管规则，保留开关以便下次启动重建。*（可能影响语音、视频或其他实时功能。）* |
 | **Fail-Closed 阻断锁定与安全启动门禁** | 异常触发阻断后持续锁定状态，Claude 退出或 5 秒轻量巡检不会自动解封；阻断期间若 Claude 重新启动会再次强制终止。提供「安全启动 Claude」按钮与托盘入口，仅在未阻断且硬性环境检查全部通过时放行启动（兼容 EXE 与 MSIX）。 |
 | **系统代理与 TUN 双路径一致性 & 严格路径门禁** | 检测到系统 HTTP 代理启用时并行探测代理路径与绕过代理的 TUN 路径，面板保留两类证据并在国家或出口分歧时阻断。代理客户端或 VPN/TUN 网卡离线时立即跳过所有外网探针，杜绝真实 IP 直连暴露。 |
 | **多代理客户端识别与多源出口兜底** | 支持 `auto` / `Clash Verge` / `FlClash` / `sing-box` / `ClashX` / `Surge` / `WireGuard` / `other`，优先识别 `198.18.*` Fake-IP TUN 与 `0.0.0.0/0` 默认路由。IPv4 出口按 Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb` 兜底；时区支持 `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU 国家默认映射兜底。 |
-| **双安装态兼容 & 单实例异步防卡死** | 自动发现 `%LOCALAPPDATA%\AnthropicClaude`、`%LOCALAPPDATA%\Programs\Claude` 与 MSIX `WindowsApps\Claude_` 及其 `Claude-Data\<PFN>` 数据目录。互斥锁（`Local\ClaudeDesktopGuardian.SingleInstance`）防双开并唤起已有窗口；后台异步巡检 + 超时保护 + 托盘有序退出，避免检查与退出互相干扰。 |
+| **双安装态兼容 & 单实例异步防卡死** | 自动发现 `%LOCALAPPDATA%\AnthropicClaude`、`%LOCALAPPDATA%\Programs\Claude` 与 MSIX `WindowsApps\Claude_` 及其 `Claude-Data\<PFN>` 数据目录。互斥锁（`Local\claude-damn.SingleInstance`）防双开并唤起已有窗口；后台异步巡检 + 超时保护 + 托盘有序退出，避免检查与退出互相干扰。 |
 
 ### 2. 24 项环境体检矩阵与地区自适应
 
@@ -74,7 +74,7 @@
 
 ### 3. 多账号事务隔离与加密快照迁移
 
-- **`A–D` 账号槽位隔离切换**：Fail-Closed 环境门禁（阻断锁定或环境检查异常时拒绝切换），采用进程互斥锁（`Local\ClaudeDesktopGuardian.AccountOp`）、`.new`/`.previous` 暂存换位、残留恢复保护和原子指针提交，失败自动回滚；数据独立存储在 `%LOCALAPPDATA%\ClaudeDesktopGuardian\accounts`。
+- **`A–D` 账号槽位隔离切换**：Fail-Closed 环境门禁（阻断锁定或环境检查异常时拒绝切换），采用进程互斥锁（`Local\claude-damn.AccountOp`）、`.new`/`.previous` 暂存换位、残留恢复保护和原子指针提交，失败自动回滚；数据独立存储在 `%LOCALAPPDATA%\claude-damn\accounts`。
 - **跨账号共享路径**：支持 `keep-in-workspace.txt` 白名单，自动拦截绝对路径、`..` 越界与符号链接。
 - **`.csnap` 加密快照导出/导入**：完整兼容 `claude-switcher` 的 `CSNAP001` 格式（**PBKDF2-HMAC-SHA256** 200,000 次迭代 + **AES-256-CBC** + **HMAC-SHA256** 先加密后认证 + 防 Zip-Slip 逐项校验解压）。
 
@@ -92,17 +92,17 @@
 ```mermaid
 flowchart TB
     subgraph UI["用户态入口（普通权限）"]
-        App["ClaudeDesktopGuardian.App（WPF 主界面 / 托盘 / WebView2 ICE）"]
-        Cli["ClaudeDesktopGuardian.Cli（无界面命令行入口）"]
+        App["claude-damn.App（WPF 主界面 / 托盘 / WebView2 ICE）"]
+        Cli["claude-damn.Cli（无界面命令行入口）"]
     end
 
-    subgraph Core["ClaudeDesktopGuardian.Core（共享核心）"]
+    subgraph Core["claude-damn.Core（共享核心）"]
         Engine["24 项检测引擎 & Fail-Closed 策略评估"]
         Accounts["A–D 原子账号隔离 & CSNAP001 加密快照"]
         Updater["GitHub Release OTA 校验器（SHA-256）"]
     end
 
-    subgraph Helper["ClaudeDesktopGuardian.Helper（提权管理员助手）"]
+    subgraph Helper["claude-damn.Helper（提权管理员助手）"]
         Pipe["ACL 受限命名管道（pipe.token 鉴权）"]
         WFP["WFP 内核出站锁（fwpuclnt.dll / ALE_AUTH_CONNECT）"]
         FW["Windows 防火墙 COM（急停阻断 & TCP-only UDP 阻断）"]
@@ -170,7 +170,7 @@ flowchart TB
 <details>
 <summary><strong>检测语义、WebRTC DNS 预解析与证据边界说明</strong></summary>
 
-- **证据边界**：HTTP `2xx`/`3xx` 表示正常响应，预期 API `401` 表示传输到达但需要认证；`403`/`429`/其他服务错误显示警告，异常字符串与缺失响应显示未验证，它们均不证明账号或消息可用。DNS 只验证解析/Fake-IP 特征；UDP 绑定端点不证明已发送；Guardian WebRTC 探针不等于 Claude 内部测试；规则读回不替代抓包；ASN 判断保留现状；信誉源未配置、缺字段或过期不表示 IP 干净。
+- **证据边界**：HTTP `2xx`/`3xx` 表示正常响应，预期 API `401` 表示传输到达但需要认证；`403`/`429`/其他服务错误显示警告，异常字符串与缺失响应显示未验证，它们均不证明账号或消息可用。DNS 只验证解析/Fake-IP 特征；UDP 绑定端点不证明已发送；claude-damn WebRTC 探针不等于 Claude 内部测试；规则读回不替代抓包；ASN 判断保留现状；信誉源未配置、缺字段或过期不表示 IP 干净。
 - **TCP-only 开关与协同**：在设置中打开「Claude TCP-only」，或通过 CLI 执行 `set-check-config '{"tcpOnlyEnabled":true}'` / `tcp-only-enable` 启用；`tcp-only-status` 只读查询，`tcp-only-disable` 保存关闭并清理本组托管规则（修改策略需已连接新版管理员助手）。启用 TCP-only 只约束 UDP；需要限制 TCP 仅经虚拟网卡时仍应启用并核验 **WFP 严格模式**。
 - **WebRTC `701` 告警与 DNS 预解析**：浏览器探测前，普通 `stun:` 域名先通过系统 DNS 解析为地址列表，保留所有返回的 IPv4/IPv6 地址、端口与传输参数，避免浏览器对缺失地址族重复报告解析错误；`stuns:` 与 TURN URL 保持原样；DNS 失败或无结果时保留原始 URL 并继续报告真实错误，不跳过检测。当浏览器 ICE 收集完成、存在匹配 HTTP 出口基准的公网候选、原生 STUN 每项均成功且地址全部匹配出口，且仅剩已由原生探针验证成功的 `701 / STUN host lookup received error` 时，WebRTC 显示非阻断警告「出口一致，存在部分 ICE 解析告警」并保留原始证据；发现非预期公网地址始终判 `Fail`，不能通过忽略或非关键降级放行。
 
@@ -189,14 +189,16 @@ flowchart TB
 
 ### 方式一：下载预编译 Release *（推荐）*
 
-1. 前往 [GitHub Releases](https://github.com/snowpear-lab/claude-damn/releases) 下载 `ClaudeDesktopGuardian-<version>-windows-x64.zip` 与 `SHA256SUMS-release.txt`。
+1. 前往 [GitHub Releases](https://github.com/snowpear-lab/claude-damn/releases) 下载 `claude-damn-<version>-windows-x64.zip` 与 `SHA256SUMS-release.txt`。
 2. 在 PowerShell 核对压缩包 SHA-256 校验值：
    ```powershell
-   Get-FileHash .\ClaudeDesktopGuardian-*-windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
-3. 解压后运行 `ClaudeDesktopGuardian.App.exe`（如需注册开机计划任务与桌面快捷方式，推荐使用源码中的 `install.ps1`）。
+3. 解压后运行 `claude-damn.App.exe`（如需注册开机计划任务与桌面快捷方式，推荐使用源码中的 `install.ps1`）。
 
 ### 方式二：从源码构建并安装
+
+> **旧版升级**：1.0.6–1.0.9 可通过「检查更新」获取兼容包，保留原有程序文件名、计划任务和数据目录。如需切换到标准包，先关闭 Claude，从托盘退出旧版，备份程序目录和用户数据。首次启动新版前，按下方示例用管理员 PowerShell 执行安装脚本，指定旧版的专用安装目录。脚本会镜像同步该目录，迁移旧版用户数据到 `%LOCALAPPDATA%\claude-damn`，并更新本用户的托管规则和启动任务。新旧数据目录同时存在时会暂停，避免覆盖。只解压 ZIP 不会迁移数据。
 
 使用**管理员 PowerShell** 执行安装或卸载：
 
@@ -217,13 +219,13 @@ flowchart TB
 
 ## Claude 仅走 TUN，同时保留系统代理
 
-Guardian 的「安全启动 Claude」及切换账号后的自动启动会传入 Electron 支持的 `--no-proxy-server`，使 Claude 绕过 Windows 系统代理并由 TUN 接管连接，Codex 等其他应用仍可继续正常使用系统代理：
+claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传入 Electron 支持的 `--no-proxy-server`，使 Claude 绕过 Windows 系统代理并由 TUN 接管连接，Codex 等其他应用仍可继续正常使用系统代理：
 
 - **双安装态参数注入**：传统 EXE 使用独立进程启动参数，MSIX 使用 Windows 应用激活接口传参；传统 EXE 子进程还会移除继承的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 环境变量，不修改系统代理或其他应用环境。
 - **WFP 内核硬约束协同**：要求严格限定虚拟网卡时，启用 **WFP 严格模式** 并保持 **「允许本机回环」关闭**。启动参数负责绕过代理，WFP 负责拦截非指定 TUN 连接，两者不可相互替代。
 
 > [!IMPORTANT]
-> 启动前须先完全退出 Claude（已有实例会拒绝启动，防止单实例转发导致 `--no-proxy-server` 失效）。请始终通过 Guardian 启动；从原快捷方式或开机自启进入的 Claude 不会获得该参数，严格 WFP 会继续阻止它连接本机代理。TUN 之后的代理节点选择仍由 Clash 规则决定。验证时可保留系统代理开启，确认 Claude 主进程含 `--no-proxy-server`、WFP 拦截直连与回环，并在界面验证加载与消息发送。
+> 启动前须先完全退出 Claude（已有实例会拒绝启动，防止单实例转发导致 `--no-proxy-server` 失效）。请始终通过 claude-damn 启动；从原快捷方式或开机自启进入的 Claude 不会获得该参数，严格 WFP 会继续阻止它连接本机代理。TUN 之后的代理节点选择仍由 Clash 规则决定。验证时可保留系统代理开启，确认 Claude 主进程含 `--no-proxy-server`、WFP 拦截直连与回环，并在界面验证加载与消息发送。
 
 ---
 
@@ -231,19 +233,28 @@ Guardian 的「安全启动 Claude」及切换账号后的自动启动会传入 
 
 ### 隐私与网络保护
 
+#### 线路、遥测与断线验证
+
+- 在监控页查看「实时线路与遥测」，或运行 `claude-damn.Cli.exe live-audit`。claude-damn 每轮从本机 Mihomo 读取模式、规则、节点和当前连接，按受保护进程的非回环 TCP 端点匹配。Fake-IP 缺少目标地址时要求源地址、源端口和目标端口唯一匹配。无法归属的连接显示未核实。命令只有在存在可核验的连接、全部匹配且检查通过时才返回 0。
+- 检测到 DIRECT、直连别名或目标策略可回退到直连时，拒绝安全启动，运行中触发急停。WFP 严格模式下已识别的 Mihomo 控制器失联也会阻断。指定出口模式还要求线路核验完整。轮询可能漏掉短连接，也无法追回采样前发出的请求。请保持 WFP 严格模式、关闭回环，并按需启用 TCP-only。
+- 桌面遥测阻断默认关闭。先退出 Claude，在设置中切换「阻断 Claude Desktop 已知 Sentry / 崩溃上报域名」，保存后用「修复 Clash 置顶规则」更新 Clash Verge，再复检。修复可能重启 Clash Verge。启用时要求规则模式的首条有效规则为 `DOMAIN,o1158394.ingest.us.sentry.io,REJECT`，旧连接仍存活或规则未验证时禁止放行。关闭后也需修复以移除托管规则。其他 Mihomo 客户端需自行配置同一条规则。
+- 此规则对同一 Mihomo 实例的所有应用生效，只覆盖该接收域名。服务端可能更换域名，业务域名内的事件也无法按 HTTPS 路径区分。Sentry、Datadog、Segment 和 Statsig 的连接计数不能证明上传了什么。启用日志后，线路审计仅在统计变化时记录分类计数和状态。
+- 「断线模拟与 WFP 自测」包含两项。命令 `disconnect-test` 离线验证六种故障下的启动、急停和保持阻断决策。命令 `wfp-loopback-test` 需要新版管理员助手，通过仅针对助手程序的临时 WFP 规则，验证 IPv4 和 IPv6 回环连接先成功、再被拒绝、最后恢复。两项均不关闭代理，也无法证明真实物理网卡断线时零泄露。
+- WebRTC 分别展示原生 STUN 和 WebView2 ICE。探针验证响应来源、事务 ID 和消息格式，核对同一服务器返回的多个映射地址及 ICE 关联地址。超时或结果不完整时保留未验证状态。Claude 的 UDP 防火墙规则单独核验。
+
 启用 TCP-only 后，桌面巡检遇到过期规则会请求管理员助手自动刷新。已有桌面会话时暂缓，失败后至少间隔 30 秒再试。刷新须通过回读，原有启动和急停保护仍然生效。
 
 首页「Claude HTTPS」的定时完整检查和单项复检共用同一份清单，包含 Desktop、CLI、第三方依赖、自定义域名和 Mihomo 当前可见的匹配子域名。通配规则检测根域及当前匹配项，无法枚举未出现的子域名。检查会先核对网络保护条件，再通过 TUN 分别请求 HTTPS 主路径和 `/cdn-cgi/trace`，不跟随重定向，也不携带账号凭据。
 
-可达数统计收到 HTTP 响应的主机，包括 403 和 404。核心检查仍按预期状态码判断。出口优先对比配置的预期 IP，否则使用本轮 IPv4 出口。没有有效回显时显示未验证，不计入出口异常。探测结果不证明 Claude 进程实际使用相同出口。命令行 `ClaudeDesktopGuardian.Cli.exe domain-audit` 复用完整检查，逐项输出结果，只有所有主机状态正常且出口一致才返回 0。
+可达数统计收到 HTTP 响应的主机，包括 403 和 404。核心检查仍按预期状态码判断。出口优先对比配置的预期 IP，否则使用本轮 IPv4 出口。没有有效回显时显示未验证，不计入出口异常。探测结果不证明 Claude 进程实际使用相同出口。命令行 `claude-damn.Cli.exe domain-audit` 复用完整检查，逐项输出结果，只有所有主机状态正常且出口一致才返回 0。
 
-运行 `ClaudeDesktopGuardian.Cli.exe privacy-audit` 可查看脱敏的本机检查结果。桌面工具里的 CLI 体检也包含此报告。仅独立的 `privacy-audit` 避免调用外部 CLI。它检查 Desktop 活跃目录的两个 JSON 配置、Crashpad 目录、CLI 用户设置、当前工作目录和进程路径。字段缺失不能证明遥测已关闭。报告不读取对话或转储正文，也不验证转发服务的最终出口。
+运行 `claude-damn.Cli.exe privacy-audit` 可查看脱敏的本机检查结果。桌面工具里的 CLI 体检也包含此报告。仅独立的 `privacy-audit` 避免调用外部 CLI。它检查 Desktop 活跃目录的两个 JSON 配置、Crashpad 目录、CLI 用户设置、当前工作目录和进程路径。字段缺失不能证明遥测已关闭。报告不读取对话或转储正文，也不验证转发服务的最终出口。
 
 升级后请刷新 WFP 和已启用的 TCP-only 规则。除 Desktop 安装目录外，规则还覆盖当前用户常见的原生、npm 和桌面内置版本目录中的 Claude Code EXE。自定义目录、共享 Node 解释器、外部代理和任意工具进程不自动加入。严格模式禁止回环时，本机 API 转发可能无法使用。候选路径数量不代表已生效的规则数量。
 
-启动 Guardian 前设置环境变量 `GUARDIAN_MINIMAL_ENV=1` 可让直接启动的 Desktop EXE 仅继承基本 Windows 环境变量。此选项可能影响依赖自定义环境的工具，默认关闭，不适用于 MSIX 系统激活或独立 CLI。账号切换不会隔离整个 Windows 用户配置。
+启动 claude-damn 前设置环境变量 `CLAUDE_DAMN_MINIMAL_ENV=1` 可让直接启动的 Desktop EXE 仅继承基本 Windows 环境变量。此选项可能影响依赖自定义环境的工具，默认关闭，不适用于 MSIX 系统激活或独立 CLI。账号切换不会隔离整个 Windows 用户配置。
 
-`ClaudeDesktopGuardian.Cli.exe` 复用 `ClaudeDesktopGuardian.Core`，适合脚本编排与无界面巡检：
+`claude-damn.Cli.exe` 复用 `claude-damn.Core`，适合脚本编排与无界面巡检：
 
 | 命令 | 说明 |
 | :--- | :--- |
@@ -275,16 +286,16 @@ Guardian 的「安全启动 Claude」及切换账号后的自动启动会传入 
 
 ```powershell
 # 运行核心与 WPF/Dispatcher/命名管道回归测试
-dotnet run --project tests\ClaudeDesktopGuardian.Tests.csproj -c Release
+dotnet run --project tests\claude-damn.Tests.csproj -c Release
 
 # 分模块构建
-dotnet build src\ClaudeDesktopGuardian.Core\ClaudeDesktopGuardian.Core.csproj -c Release
-dotnet build src\ClaudeDesktopGuardian.Helper\ClaudeDesktopGuardian.Helper.csproj -c Release
-dotnet build src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csproj -c Release
-dotnet build src\ClaudeDesktopGuardian.Cli\ClaudeDesktopGuardian.Cli.csproj -c Release
+dotnet build src\claude-damn.Core\claude-damn.Core.csproj -c Release
+dotnet build src\claude-damn.Helper\claude-damn.Helper.csproj -c Release
+dotnet build src\claude-damn.App\claude-damn.App.csproj -c Release
+dotnet build src\claude-damn.Cli\claude-damn.Cli.csproj -c Release
 
 # 校验 WebRTC 脚本语法
-node --check src\ClaudeDesktopGuardian.App\web\webrtc\leak-check.js
+node --check src\claude-damn.App\web\webrtc\leak-check.js
 ```
 
 执行完整发布构建（含全量测试、JS 语法检查、PowerShell UTF-8 BOM/AST 校验及共享单目录自包含发布，产物位于 `publish\win-x64`，总体积约 **164 MB**）：
@@ -296,20 +307,20 @@ node --check src\ClaudeDesktopGuardian.App\web\webrtc\leak-check.js
 开发阶段可先启动管理员助手，再启动 WPF 主程序：
 
 ```powershell
-dotnet run --project src\ClaudeDesktopGuardian.Helper\ClaudeDesktopGuardian.Helper.csproj
-dotnet run --project src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csproj
+dotnet run --project src\claude-damn.Helper\claude-damn.Helper.csproj
+dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 ```
 
 *回归测试包含独立 STA / WPF Dispatcher 验证（确保完整、轻量与单项检查执行期间仍能响应界面操作且 WebView2 留在界面线程），以及基于随机本机测试管道的 Clash TUN 诊断回归（不触碰真实代理或系统设置）。*
 
 ### GitHub Release 自动更新（OTA）
 
-> **从 1.0.5 升级**：仓库迁移后，旧版更新器无法跟随原地址的重定向。请按 [1.0.6 升级说明](./docs/releases/guardian-v1.0.6.md) 手动更新一次。新版使用 `snowpear-lab/claude-damn` 检查更新。
+> **从 1.0.5 升级**：仓库迁移后，旧版更新器无法跟随原地址的重定向。请按 [1.0.6 升级说明](./docs/releases/claude-damn-v1.0.6.md) 手动更新一次。新版使用 `snowpear-lab/claude-damn` 检查更新。
 
-- Guardian 启动后会只读检查 GitHub 正式 Release，也可以在主窗口点击「检查更新」。
+- claude-damn 启动后会只读检查 GitHub 正式 Release，也可以在主窗口点击「检查更新」。
 - 安装更新前会下载共享运行目录压缩包、核对 `SHA256SUMS-release.txt` 中的 **SHA-256**，并请求管理员确认；确认后先恢复时区与网络策略，再原子替换程序文件。
-- 更新失败会自动回滚，旧程序目录作为 `.rollback.<事务号>` 保留；账号存档、配置与运行状态位于 `%LOCALAPPDATA%\ClaudeDesktopGuardian`，不随 OTA 替换。
-- 推送 `guardian-vMAJOR.MINOR.PATCH` 标签即可触发 [`.github/workflows/guardian-release.yml`](./.github/workflows/guardian-release.yml)，自动生成 Windows x64 zip 与 SHA-256 清单。
+- 更新失败会自动回滚，旧程序目录作为 `.rollback.<事务号>` 保留；账号存档、配置与运行状态位于 `%LOCALAPPDATA%\claude-damn`，不随 OTA 替换。
+- 推送 `claude-damn-vMAJOR.MINOR.PATCH` 标签即可触发 [`.github/workflows/claude-damn-release.yml`](./.github/workflows/claude-damn-release.yml)，自动生成 Windows x64 zip 与 SHA-256 清单。
 
 > [!WARNING]
 > 若旧版卡在检查且重复打开仍无响应，单实例互斥机制会继续唤起同一个旧进程。更新时需先结束旧实例，再启动新版程序；维护者部署前建议保留原安装目录备份。
@@ -321,13 +332,13 @@ dotnet run --project src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csp
 ```text
 claude-damn/
 ├── src/
-│   ├── ClaudeDesktopGuardian.App/      # WPF 主程序、系统托盘、WebView2 ICE 探测与程序图标
-│   ├── ClaudeDesktopGuardian.Core/     # 24 项检测引擎、WFP/路由/网络探测、A–D 账号、CSNAP001、OTA
-│   ├── ClaudeDesktopGuardian.Helper/   # 提权命名管道助手（WFP、防火墙 COM、TCP-only、一键修复）
-│   └── ClaudeDesktopGuardian.Cli/      # 复用核心库的命令行工具
+│   ├── claude-damn.App/      # WPF 主程序、系统托盘、WebView2 ICE 探测与程序图标
+│   ├── claude-damn.Core/     # 24 项检测引擎、WFP/路由/网络探测、A–D 账号、CSNAP001、OTA
+│   ├── claude-damn.Helper/   # 提权命名管道助手（WFP、防火墙 COM、TCP-only、一键修复）
+│   └── claude-damn.Cli/      # 复用核心库的命令行工具
 ├── tests/                              # 自动化回归测试（STA/Dispatcher、合成网络/防火墙/管道）
 ├── docs/                               # 详细评测文档与验收基线
-├── .github/workflows/                  # CI（guardian-ci.yml）与标签发布（guardian-release.yml）
+├── .github/workflows/                  # CI（claude-damn-ci.yml）与标签发布（claude-damn-release.yml）
 ├── build.ps1                           # 完整验证与共享运行时发布脚本
 ├── install.ps1                         # 管理员安装与清理卸载脚本
 ├── apply-update.ps1                    # SHA-256 校验 OTA 替换与回滚脚本（UTF-8 BOM）

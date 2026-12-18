@@ -1,0 +1,78 @@
+name: claude-damn Release
+
+on:
+  push:
+    tags:
+      - "claude-damn-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: claude-damn-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish Windows OTA package
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^claude-damn-v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw 'Tag must match claude-damn-vMAJOR.MINOR.PATCH.'
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Test and build both OTA packages
+        shell: pwsh
+        run: |
+          dotnet run --project tests/claude-damn.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build-ota.ps1 -Version $env:VERSION -OutputDir (Join-Path $env:RUNNER_TEMP 'ota')
+
+      - name: Publish GitHub Releases
+        shell: pwsh
+        run: |
+          foreach ($channel in @('compat','standard')) {
+            $dir = Join-Path $env:RUNNER_TEMP "ota/$channel"
+            $tag = (Get-Content -LiteralPath (Join-Path $dir 'tag.txt') -Raw).Trim()
+            $package = (Get-ChildItem -LiteralPath $dir -Filter '*.zip' -File).FullName
+            $checksums = Join-Path $dir 'SHA256SUMS-release.txt'
+            $title = "claude-damn v$env:VERSION"
+            $options = @('--target', $env:GITHUB_SHA)
+            if ($channel -eq 'compat') {
+              $title += ' (OTA compatibility)'
+              $options += '--latest=false'
+            } else {
+              if ($tag -ne $env:GITHUB_REF_NAME) { throw 'Unexpected standard package tag' }
+              $options += '--latest'
+            }
+            $notes = "docs/releases/$env:GITHUB_REF_NAME.md"
+            if (Test-Path -LiteralPath $notes) { $options += @('--notes-file', $notes) }
+            else { $options += '--generate-notes' }
+            gh release view $tag --repo $env:GH_REPO *> $null
+            if ($LASTEXITCODE -eq 0) {
+              $target = gh api "repos/$env:GH_REPO/git/ref/tags/$tag" --jq '.object.sha'
+              if ($target -ne $env:GITHUB_SHA) { throw 'Release tag points to another commit' }
+              gh release upload $tag $package $checksums --repo $env:GH_REPO --clobber
+            } else {
+              gh release create $tag $package $checksums --repo $env:GH_REPO --title $title @options
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

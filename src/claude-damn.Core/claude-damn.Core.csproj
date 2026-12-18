@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>ClaudeDamn.Core</RootNamespace>
+    <Product>claude-damn</Product>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Management" Version="8.0.0" />
+    <AssemblyMetadata Include="OtaInstallId" Value="$(OtaInstallId)" Condition="'$(OtaInstallId)' != ''" />
+    <InternalsVisibleTo Include="claude-damn.Tests" />
+  </ItemGroup>
+</Project>
+

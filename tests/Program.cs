@@ -7,12 +7,12 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
 using System.Xml.Linq;
-using ClaudeDesktopGuardian.App;
-using ClaudeDesktopGuardian.Core;
-using ClaudeDesktopGuardian.Helper;
+using ClaudeDamn.App;
+using ClaudeDamn.Core;
+using ClaudeDamn.Helper;
 
 var failures = new List<string>();
-var domainAuditConfig = new GuardianConfig(ClaudeDomains: ["*.custom.example", "login.example"]);
+var domainAuditConfig = new ClaudeDamnConfig(ClaudeDomains: ["*.custom.example", "login.example"]);
 var auditHosts = WindowsEnvironmentProbe.AuditTargets(domainAuditConfig,
     ["CDN.Claude.Ai.", "cdn.claude.ai", "nested.custom.example", "claude.ai.invalid", "notclaude.ai", "127.0.0.1"]);
 Assert(ClaudeDomainCatalog.Targets(domainAuditConfig).All(auditHosts.Contains) &&
@@ -27,7 +27,7 @@ Assert(WindowsEnvironmentProbe.TraceIp("claude.ai", "h=claude.ai\nip=1.1.1.1\n")
 var desktopFields = IsolationAudit.DesktopFields("""{"settings":[{"rawApiBodies":false,"otlpEndpoint":"sensitive"}]}""");
 Assert(desktopFields.Contains("rawApiBodies=false") && desktopFields.Contains("otlpEndpoint") &&
     !desktopFields.Contains("sensitive"), "Desktop audit field detection and redaction", failures);
-var privacyRoot = Directory.CreateTempSubdirectory("guardian-audit-");
+var privacyRoot = Directory.CreateTempSubdirectory("claude-damn-audit-");
 try
 {
     var desktop = Path.Combine(privacyRoot.FullName, "Claude.exe");
@@ -42,14 +42,14 @@ try
     Assert(paths.SequenceEqual(new[] { desktop, child, cli }), "WFP targets must include CLI and known helpers only", failures);
     var summary = IsolationAudit.SettingsSummary("""{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9876/private","OTEL_EXPORTER_OTLP_ENDPOINT":"private","ANTHROPIC_API_KEY":"private"}}""");
     Assert(summary.Contains("回环") && !summary.Contains("private") && !summary.Contains("9876"), "Privacy audit leaked settings", failures);
-    var previousMinimal = Environment.GetEnvironmentVariable("GUARDIAN_MINIMAL_ENV");
+    var previousMinimal = Environment.GetEnvironmentVariable("CLAUDE_DAMN_MINIMAL_ENV");
     try
     {
-        Environment.SetEnvironmentVariable("GUARDIAN_MINIMAL_ENV", "1");
+        Environment.SetEnvironmentVariable("CLAUDE_DAMN_MINIMAL_ENV", "1");
         var env = ClaudeLauncher.CreateStartInfo(desktop).Environment;
-        Assert(!env.ContainsKey("GUARDIAN_MINIMAL_ENV") && env.ContainsKey("SystemRoot"), "Minimal launcher environment", failures);
+        Assert(!env.ContainsKey("CLAUDE_DAMN_MINIMAL_ENV") && env.ContainsKey("SystemRoot"), "Minimal launcher environment", failures);
     }
-    finally { Environment.SetEnvironmentVariable("GUARDIAN_MINIMAL_ENV", previousMinimal); }
+    finally { Environment.SetEnvironmentVariable("CLAUDE_DAMN_MINIMAL_ENV", previousMinimal); }
 }
 finally { privacyRoot.Delete(true); }
 if (args.SequenceEqual(new[] { "--routing-perf" }))
@@ -67,32 +67,43 @@ if (args.SequenceEqual(new[] { "--routing" }))
 var releaseMetadata = """
 [
   {
-    "tag_name": "guardian-v1.3.0",
+    "tag_name": "claude-damn-v1.3.0",
     "draft": false,
     "prerelease": false,
-    "html_url": "https://github.com/snowpear-lab/claude-damn/releases/tag/guardian-v1.3.0",
+    "html_url": "https://github.com/snowpear-lab/claude-damn/releases/tag/claude-damn-v1.3.0",
     "assets": [
-      { "name": "ClaudeDesktopGuardian-1.3.0-windows-x64.zip", "browser_download_url": "https://github.com/snowpear-lab/claude-damn/releases/download/guardian-v1.3.0/ClaudeDesktopGuardian-1.3.0-windows-x64.zip" },
-      { "name": "SHA256SUMS-release.txt", "browser_download_url": "https://github.com/snowpear-lab/claude-damn/releases/download/guardian-v1.3.0/SHA256SUMS-release.txt" }
+      { "name": "claude-damn-1.3.0-windows-x64.zip", "browser_download_url": "https://github.com/snowpear-lab/claude-damn/releases/download/claude-damn-v1.3.0/claude-damn-1.3.0-windows-x64.zip" },
+      { "name": "SHA256SUMS-release.txt", "browser_download_url": "https://github.com/snowpear-lab/claude-damn/releases/download/claude-damn-v1.3.0/SHA256SUMS-release.txt" }
     ]
   },
   {
-    "tag_name": "guardian-v9.0.0-rc.1",
+    "tag_name": "claude-damn-v9.0.0-rc.1",
     "draft": false,
     "prerelease": true,
-    "html_url": "https://github.com/snowpear-lab/claude-damn/releases/tag/guardian-v9.0.0-rc.1",
+    "html_url": "https://github.com/snowpear-lab/claude-damn/releases/tag/claude-damn-v9.0.0-rc.1",
     "assets": []
   }
 ]
 """;
-var selectedUpdate = GuardianUpdateService.SelectUpdate(releaseMetadata, new Version(1, 0, 0));
-Assert(selectedUpdate?.Version == "1.3.0", "OTA 应选择高于已安装版本的正式 Guardian Release", failures);
-Assert(selectedUpdate?.PackageName == "ClaudeDesktopGuardian-1.3.0-windows-x64.zip",
+var selectedUpdate = ClaudeDamnUpdateService.SelectUpdate(releaseMetadata, new Version(1, 0, 0));
+Assert(selectedUpdate?.Version == "1.3.0", "OTA 应选择高于已安装版本的正式 claude-damn Release", failures);
+Assert(selectedUpdate?.PackageName == "claude-damn-1.3.0-windows-x64.zip",
     "OTA 应选择共享运行时 Windows x64 更新包", failures);
-Assert(GuardianUpdateService.ParseChecksum(
-        $"{new string('a', 64)}  ClaudeDesktopGuardian-1.3.0-windows-x64.zip\n",
-        "ClaudeDesktopGuardian-1.3.0-windows-x64.zip") == new string('A', 64),
+Assert(ClaudeDamnUpdateService.ParseChecksum(
+        $"{new string('a', 64)}  claude-damn-1.3.0-windows-x64.zip\n",
+        "claude-damn-1.3.0-windows-x64.zip") == new string('A', 64),
     "OTA 应按资产名解析并规范化 SHA-256", failures);
+
+var previousRelease = releaseMetadata.Replace("claude-damn-v", "previous-v")
+    .Replace("claude-damn-1.3.0-", "ClaudeDesktopPrevious-1.3.0-");
+var oldVersion = new Version(1, 0, 9);
+Assert(ClaudeDamnUpdateService.SelectUpdate(previousRelease, oldVersion, "ClaudeDesktopPrevious")?.PackageName
+       == "ClaudeDesktopPrevious-1.3.0-windows-x64.zip", "旧版安装只接收匹配的兼容包", failures);
+Assert(ClaudeDamnUpdateService.SelectUpdate(previousRelease, oldVersion) is null &&
+       ClaudeDamnUpdateService.SelectUpdate(releaseMetadata, oldVersion, "ClaudeDesktopPrevious") is null &&
+       ClaudeDamnUpdateService.SelectUpdate(previousRelease, new Version(1, 3, 0), "ClaudeDesktopPrevious") is null &&
+       ClaudeDamnUpdateService.SelectUpdate(previousRelease.Replace("previous-v", "claude-damn-v"), oldVersion) is null,
+       "OTA 不应混用安装通道、包名或重复安装同版本", failures);
 
 var releaseApiHandler = new MockHttpHandler(request =>
 {
@@ -101,7 +112,7 @@ var releaseApiHandler = new MockHttpHandler(request =>
         "OTA 应从配置的 GitHub 仓库读取 Release", failures);
     return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(releaseMetadata) };
 });
-var releaseApiService = new GuardianUpdateService(new HttpClient(releaseApiHandler));
+var releaseApiService = new ClaudeDamnUpdateService(new HttpClient(releaseApiHandler));
 var checkedUpdate = await releaseApiService.CheckAsync("1.0.0");
 Assert(checkedUpdate?.Version == "1.3.0", "OTA 检查应返回可安装的新版本", failures);
 
@@ -177,7 +188,7 @@ try
     Assert(!directStart.Environment.Keys.Any(name => name.Equals("HTTPS_PROXY", StringComparison.OrdinalIgnoreCase)),
         "Claude 子进程不得继承显式 HTTPS 代理", failures);
     Assert(Environment.GetEnvironmentVariable("HTTPS_PROXY") == "http://127.0.0.1:12345",
-        "Claude 启动参数不得影响 Guardian 或其他程序的代理环境", failures);
+        "Claude 启动参数不得影响 claude-damn 或其他程序的代理环境", failures);
 }
 finally
 {
@@ -200,8 +211,8 @@ Assert(
 
 var probe = new FakeProbe();
 var inspector = new FakeInspector();
-var engine = new GuardianCheckEngine(probe, inspector, new FakeClock());
-var config = new GuardianConfig(ExpectedExitIp: "203.0.113.10", ExpectedExitCountry: "US");
+var engine = new ClaudeDamnCheckEngine(probe, inspector, new FakeClock());
+var config = new ClaudeDamnConfig(ExpectedExitIp: "203.0.113.10", ExpectedExitCountry: "US");
 var report = await engine.RunAsync(config, true, CancellationToken.None);
 
 Assert(report.Checks.Any(check => check.Id == "vpn-adapter" && check.Status == CheckStatus.Ok), "VPN 网卡检查应通过", failures);
@@ -215,7 +226,7 @@ Assert(
 Assert(report.CanRecover, "健康报告应允许恢复", failures);
 Assert(!report.Checks.Any(check => check.Id == "claude-process" && check.Blocking), "Claude 进程状态不应阻断环境自检", failures);
 
-var browserEngine = new GuardianCheckEngine(
+var browserEngine = new ClaudeDamnCheckEngine(
     probe,
     inspector,
     new FakeBrowserProbe(new WebRtcBrowserResult(
@@ -249,7 +260,7 @@ Assert(
     "WebRTC 检查详情应包含浏览器 ICE 错误码和文本",
     failures);
 
-var leakingBrowserEngine = new GuardianCheckEngine(
+var leakingBrowserEngine = new ClaudeDamnCheckEngine(
     probe,
     inspector,
     new FakeBrowserProbe(new WebRtcBrowserResult(
@@ -277,7 +288,7 @@ Assert(
 
 probe.HasIpv6 = true;
 probe.ExitIpv6 = "2001:db8::10";
-var allowedIpv6BrowserEngine = new GuardianCheckEngine(
+var allowedIpv6BrowserEngine = new ClaudeDamnCheckEngine(
     probe,
     inspector,
     new FakeBrowserProbe(new WebRtcBrowserResult(
@@ -301,7 +312,7 @@ Assert(
 probe.HasIpv6 = false;
 probe.ExitIpv6 = string.Empty;
 
-var incompleteBrowserEngine = new GuardianCheckEngine(
+var incompleteBrowserEngine = new ClaudeDamnCheckEngine(
     probe,
     inspector,
     new FakeBrowserProbe(new WebRtcBrowserResult(
@@ -332,7 +343,7 @@ var unknownExitProbe = new FakeProbe
         new StunResult("stun.test", 3478, "ok", "198.51.100.44", "测试映射地址")
     }
 };
-var unknownExitReport = await new GuardianCheckEngine(
+var unknownExitReport = await new ClaudeDamnCheckEngine(
     unknownExitProbe,
     inspector,
     new FakeBrowserProbe(new WebRtcBrowserResult(
@@ -342,7 +353,7 @@ var unknownExitReport = await new GuardianCheckEngine(
         new[] { new WebRtcCandidate("198.51.100.44", "public", "IPv4") },
         "ICE 候选收集完成")),
     new FakeClock()).RunAsync(
-        new GuardianConfig(),
+        new ClaudeDamnConfig(),
         true,
         CancellationToken.None);
 Assert(
@@ -356,7 +367,7 @@ Assert(
     "VPN 出口未知时不应标记为确认泄露",
     failures);
 
-var unsupportedBrowserEngine = new GuardianCheckEngine(
+var unsupportedBrowserEngine = new ClaudeDamnCheckEngine(
     probe,
     inspector,
     new FakeBrowserProbe(WebRtcBrowserResult.Unsupported(
@@ -376,7 +387,7 @@ probe.StunResults = new[]
 {
     new StunResult("stun.test", 3478, "unknown", string.Empty, "IPv4 STUN 超时")
 };
-var nativeUnknownWithBrowserPassEngine = new GuardianCheckEngine(
+var nativeUnknownWithBrowserPassEngine = new ClaudeDamnCheckEngine(
     probe,
     inspector,
     new FakeBrowserProbe(new WebRtcBrowserResult(
@@ -400,11 +411,11 @@ probe.StunResults = new[]
     new StunResult("stun.test", 3478, "ok", probe.ExitIp, "测试")
 };
 
-var statePath = Path.Combine(Path.GetTempPath(), "claude-desktop-guardian-state-" + Guid.NewGuid().ToString("N") + ".json");
+var statePath = Path.Combine(Path.GetTempPath(), "claude-damn-state-" + Guid.NewGuid().ToString("N") + ".json");
 try
 {
-    var store = new GuardianStateStore(statePath);
-    store.Save(new GuardianState(true, "13:10:11 出口 IP 203.0.113.10 与 IPv6 2001:db8::10 / 2001:0db8:85a3:0000:0000:8a2e:0370:7334 / ::ffff:192.0.2.1 异常", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+    var store = new ClaudeDamnStateStore(statePath);
+    store.Save(new ClaudeDamnState(true, "13:10:11 出口 IP 203.0.113.10 与 IPv6 2001:db8::10 / 2001:0db8:85a3:0000:0000:8a2e:0370:7334 / ::ffff:192.0.2.1 异常", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
     var saved = store.Load();
     Assert(saved.Blocked, "阻断状态应持久化", failures);
     Assert(saved.TripReason.Contains("13:10:11", StringComparison.Ordinal) &&
@@ -446,7 +457,7 @@ finally
     File.Delete(statePath);
 }
 
-var tokenPath = Path.Combine(Path.GetTempPath(), "claude-desktop-guardian-token-" + Guid.NewGuid().ToString("N"));
+var tokenPath = Path.Combine(Path.GetTempPath(), "claude-damn-token-" + Guid.NewGuid().ToString("N"));
 try
 {
     var tokenStore = new PipeTokenStore(tokenPath);
@@ -495,7 +506,7 @@ Assert(
     failures);
 
 // =========================================================================
-// 2. GuardianConfigStore & ClashEndpointValidator Tests
+// 2. ClaudeDamnConfigStore & ClashEndpointValidator Tests
 // =========================================================================
 Assert(ClashEndpointValidator.NormalizeLoopbackEndpoint("9090") == "127.0.0.1:9090", "纯端口号应规范为 127.0.0.1:9090", failures);
 Assert(ClashEndpointValidator.NormalizeLoopbackEndpoint("0.0.0.0:9097") == "127.0.0.1:9097", "0.0.0.0 应规范为 127.0.0.1", failures);
@@ -507,8 +518,8 @@ Assert(ClashEndpointValidator.NormalizeLoopbackEndpoint("unix:///tmp/clash.sock"
 var cfgPath = Path.Combine(Path.GetTempPath(), "cdg-config-" + Guid.NewGuid().ToString("N") + ".json");
 try
 {
-    var cfgStore = new GuardianConfigStore(cfgPath);
-    var savedCfg = cfgStore.Save(new GuardianConfig(
+    var cfgStore = new ClaudeDamnConfigStore(cfgPath);
+    var savedCfg = cfgStore.Save(new ClaudeDamnConfig(
         ProxyClientMode: ProxyClientModes.ClashVerge,
         ExpectedExitCountry: "us",
         ExpectedExitIp: "203.0.113.10",
@@ -519,11 +530,11 @@ try
         WfpAllowLoopback: true,
         AllowOptionalFailures: true,
         LoggingEnabled: true,
-        DisabledOptionalChecks: new[] { GuardianCheckIds.Dns, GuardianCheckIds.EgressIp },
+        DisabledOptionalChecks: new[] { ClaudeDamnCheckIds.Dns, ClaudeDamnCheckIds.EgressIp },
         IpReputation: new IpReputationConfig("https://rep.example.test/check", "secret-api-key-123", 30, 14)));
     Assert(savedCfg.ExpectedExitCountry == "US", "国家代码应规范为大写", failures);
     Assert(savedCfg.FlClashController == "127.0.0.1:9090", "FlClash 端口应规范化", failures);
-    Assert(savedCfg.DisabledOptionalChecks is { Count: 1 } && savedCfg.DisabledOptionalChecks[0] == GuardianCheckIds.Dns, "核心硬检查 egress-ip 不得被加入禁用列表", failures);
+    Assert(savedCfg.DisabledOptionalChecks is { Count: 1 } && savedCfg.DisabledOptionalChecks[0] == ClaudeDamnCheckIds.Dns, "核心硬检查 egress-ip 不得被加入禁用列表", failures);
 
     // Same URL with empty key preserves existing API key
     var preserved = cfgStore.Save(
@@ -537,10 +548,10 @@ try
         preserveExistingApiKeyIfEmpty: true);
     Assert(string.IsNullOrEmpty(changedUrl.IpReputation?.Key), "更换 URL 时不得沿用旧 API Key", failures);
 
-    AssertThrows<ArgumentException>(() => cfgStore.Save(new GuardianConfig(
+    AssertThrows<ArgumentException>(() => cfgStore.Save(new ClaudeDamnConfig(
         IpReputation: new IpReputationConfig("http://insecure.example.test/api", "k", 25, 7))),
         "非 HTTPS 信誉源必须拒绝", failures);
-    AssertThrows<ArgumentException>(() => cfgStore.Save(new GuardianConfig(FlClashController: "10.0.0.2:9090")),
+    AssertThrows<ArgumentException>(() => cfgStore.Save(new ClaudeDamnConfig(FlClashController: "10.0.0.2:9090")),
         "远端 FlClash 控制地址必须拒绝", failures);
 }
 finally
@@ -634,6 +645,7 @@ finally
 // =========================================================================
 // 5. ClashInspector Pinned Rules & IPv6 Prefix Tests
 // =========================================================================
+await LiveRouteTests.Run(failures);
 var fullHeadRules = ClashInspector.PinnedDomains
     .Select(d => new ClashRuleEntry("DomainSuffix", d, "GLOBAL"))
     .Concat(ClashInspector.PinnedPorts.Select(p => new ClashRuleEntry("AND", $"((NETWORK,UDP),(DST-PORT,{p}))", "GLOBAL")))
@@ -653,15 +665,15 @@ Assert(!WindowsEnvironmentProbe.IsPublicOrNat64Ipv6Prefix(IPAddress.Parse("::1")
 // 6. Upgraded CheckEngine Matrix Tests (WFP, Skip, Downgrade, Path Gate, DNS Fake-IP, Retest)
 // =========================================================================
 var extProbe = new ExtendedFakeProbe();
-var extEngine = new GuardianCheckEngine(extProbe, inspector, new FakeClock());
+var extEngine = new ClaudeDamnCheckEngine(extProbe, inspector, new FakeClock());
 
 // 6a. Strict Path Gate: zero leaks when proxy/TUN offline
 extProbe.ProxyPathSkipped = true;
 extProbe.AdapterName = string.Empty;
 extProbe.ProxyClientAlive = false;
-var gateReport = await extEngine.RunAsync(new GuardianConfig(), true, CancellationToken.None);
-Assert(gateReport.Checks.Any(c => c.Id == GuardianCheckIds.EgressIp && c.Status == CheckStatus.Fail), "代理路径失效时出口 IP 必须失败", failures);
-Assert(gateReport.Checks.Any(c => c.Id == GuardianCheckIds.ProxyClient && c.Status == CheckStatus.Fail), "代理客户端离线必须失败", failures);
+var gateReport = await extEngine.RunAsync(new ClaudeDamnConfig(), true, CancellationToken.None);
+Assert(gateReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.EgressIp && c.Status == CheckStatus.Fail), "代理路径失效时出口 IP 必须失败", failures);
+Assert(gateReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ProxyClient && c.Status == CheckStatus.Fail), "代理客户端离线必须失败", failures);
 Assert(!gateReport.CanRecover, "代理路径失效时不得允许恢复", failures);
 
 // Restore healthy base state
@@ -669,77 +681,77 @@ extProbe.ResetHealthy();
 
 // 6b. Non-VPN active IPv6 route table leak
 extProbe.PublicIpv6Routes = new[] { "Ethernet" };
-var v6LeakReport = await extEngine.RunAsync(new GuardianConfig(), true, CancellationToken.None);
-Assert(v6LeakReport.Checks.Any(c => c.Id == GuardianCheckIds.Ipv6 && c.Status == CheckStatus.Fail && c.Blocking),
+var v6LeakReport = await extEngine.RunAsync(new ClaudeDamnConfig(), true, CancellationToken.None);
+Assert(v6LeakReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.Ipv6 && c.Status == CheckStatus.Fail && c.Blocking),
     "非 VPN 网卡存在公网 IPv6 路由时必须阻断失败", failures);
 extProbe.PublicIpv6Routes = Array.Empty<string>();
 
 // 6c. Fake-IP DNS tunnel mismatch
 extProbe.AdapterIsFakeIp = true;
 extProbe.ResolvedClaudeIps = new[] { "104.18.1.1" };
-var dnsMismatch = await extEngine.RunAsync(new GuardianConfig(), true, CancellationToken.None);
-Assert(dnsMismatch.Checks.Any(c => c.Id == GuardianCheckIds.Dns && c.Status == CheckStatus.Fail && c.Blocking),
+var dnsMismatch = await extEngine.RunAsync(new ClaudeDamnConfig(), true, CancellationToken.None);
+Assert(dnsMismatch.Checks.Any(c => c.Id == ClaudeDamnCheckIds.Dns && c.Status == CheckStatus.Fail && c.Blocking),
     "Fake-IP TUN 在线但 claude.ai 未解析到 198.18.* 必须失败", failures);
 extProbe.ResolvedClaudeIps = new[] { "198.18.0.42" };
 
 // 6d. WFP Strict Mode vs Advisory
 extProbe.WfpPolicyState = "off";
-var wfpAdvisory = await extEngine.RunAsync(new GuardianConfig(WfpStrictEnabled: false), true, CancellationToken.None);
-Assert(wfpAdvisory.Checks.Any(c => c.Id == GuardianCheckIds.WfpPolicy && c.Status == CheckStatus.Warn && !c.Blocking),
+var wfpAdvisory = await extEngine.RunAsync(new ClaudeDamnConfig(WfpStrictEnabled: false), true, CancellationToken.None);
+Assert(wfpAdvisory.Checks.Any(c => c.Id == ClaudeDamnCheckIds.WfpPolicy && c.Status == CheckStatus.Warn && !c.Blocking),
     "未开启 WFP 严格模式时 WFP 应为非阻断警告", failures);
 Assert(wfpAdvisory.CanRecover, "WFP 严格模式关闭时不应阻断恢复", failures);
 
-var wfpStrictOff = await extEngine.RunAsync(new GuardianConfig(WfpStrictEnabled: true), true, CancellationToken.None);
-Assert(wfpStrictOff.Checks.Any(c => c.Id == GuardianCheckIds.WfpPolicy && c.Status == CheckStatus.Fail && c.Blocking),
+var wfpStrictOff = await extEngine.RunAsync(new ClaudeDamnConfig(WfpStrictEnabled: true), true, CancellationToken.None);
+Assert(wfpStrictOff.Checks.Any(c => c.Id == ClaudeDamnCheckIds.WfpPolicy && c.Status == CheckStatus.Fail && c.Blocking),
     "开启 WFP 严格模式且未生效时必须阻断失败", failures);
 
 extProbe.WfpPolicyState = "active";
-var wfpStrictOn = await extEngine.RunAsync(new GuardianConfig(WfpStrictEnabled: true), true, CancellationToken.None);
-Assert(wfpStrictOn.Checks.Any(c => c.Id == GuardianCheckIds.WfpPolicy && c.Status == CheckStatus.Ok),
+var wfpStrictOn = await extEngine.RunAsync(new ClaudeDamnConfig(WfpStrictEnabled: true), true, CancellationToken.None);
+Assert(wfpStrictOn.Checks.Any(c => c.Id == ClaudeDamnCheckIds.WfpPolicy && c.Status == CheckStatus.Ok),
     "WFP 生效时应通过", failures);
 
 // 6e. Optional Check Disabling (Skip) & AllowOptionalFailures Downgrade
 extProbe.ClashRulesStatus = "fail";
 extProbe.ClashRulesDetail = "缺少置顶规则";
 extProbe.IpReputation = new IpReputationRecord(DateTimeOffset.UtcNow, Score: 88, Level: "high", IsProxy: true, IsVpn: false, IsTor: false, IsHosting: true, BlacklistCount: 2);
-var repCfg = new GuardianConfig(
+var repCfg = new ClaudeDamnConfig(
     IpReputation: new IpReputationConfig("https://rep.test/api", "key", Threshold: 25, CacheDays: 7));
 var dirtyRepReport = await extEngine.RunAsync(repCfg, true, CancellationToken.None);
-Assert(dirtyRepReport.Checks.Any(c => c.Id == GuardianCheckIds.IpRepScore && c.Status == CheckStatus.Fail && c.Blocking), "高风险分应失败", failures);
-Assert(dirtyRepReport.Checks.Any(c => c.Id == GuardianCheckIds.IpRepProxy && c.Status == CheckStatus.Fail && c.Blocking), "代理命中应失败", failures);
-Assert(dirtyRepReport.Checks.Any(c => c.Id == GuardianCheckIds.IpRepBlacklist && c.Status == CheckStatus.Fail && c.Blocking), "黑名单命中应失败", failures);
-Assert(dirtyRepReport.Checks.Any(c => c.Id == GuardianCheckIds.ClashRules && c.Status == CheckStatus.Fail && c.Blocking), "Clash 置顶缺失应失败", failures);
+Assert(dirtyRepReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.IpRepScore && c.Status == CheckStatus.Fail && c.Blocking), "高风险分应失败", failures);
+Assert(dirtyRepReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.IpRepProxy && c.Status == CheckStatus.Fail && c.Blocking), "代理命中应失败", failures);
+Assert(dirtyRepReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.IpRepBlacklist && c.Status == CheckStatus.Fail && c.Blocking), "黑名单命中应失败", failures);
+Assert(dirtyRepReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ClashRules && c.Status == CheckStatus.Fail && c.Blocking), "Clash 置顶缺失应失败", failures);
 
 // Downgrade optional failures -> Warn (non-blocking), while hard exit CN STILL fails!
 var downgradedReport = await extEngine.RunAsync(repCfg with { AllowOptionalFailures = true }, true, CancellationToken.None);
-Assert(downgradedReport.Checks.Any(c => c.Id == GuardianCheckIds.ClashRules && c.Status == CheckStatus.Warn && !c.Blocking), "允许可选失败时 Clash 失败应降级为警告", failures);
-Assert(downgradedReport.Checks.Any(c => c.Id == GuardianCheckIds.IpRepScore && c.Status == CheckStatus.Warn && !c.Blocking), "允许可选失败时高风险分应降级为警告", failures);
+Assert(downgradedReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ClashRules && c.Status == CheckStatus.Warn && !c.Blocking), "允许可选失败时 Clash 失败应降级为警告", failures);
+Assert(downgradedReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.IpRepScore && c.Status == CheckStatus.Warn && !c.Blocking), "允许可选失败时高风险分应降级为警告", failures);
 Assert(downgradedReport.CanRecover, "仅有可选检查降级警告时应允许恢复", failures);
 
 extProbe.ExitCountry = "CN";
 var hardCnStillBlocks = await extEngine.RunAsync(repCfg with { AllowOptionalFailures = true }, true, CancellationToken.None);
-Assert(hardCnStillBlocks.Checks.Any(c => c.Id == GuardianCheckIds.EgressIp && c.Status == CheckStatus.Fail && c.Blocking),
+Assert(hardCnStillBlocks.Checks.Any(c => c.Id == ClaudeDamnCheckIds.EgressIp && c.Status == CheckStatus.Fail && c.Blocking),
     "即使允许可选失败降级，CN 直连出口仍必须硬阻断", failures);
 extProbe.ExitCountry = "US";
 
 // Disabling optional checks emits Skip (never Ok), and hard checks cannot be disabled
 var skipReport = await extEngine.RunAsync(
-    repCfg with { DisabledOptionalChecks = new[] { GuardianCheckIds.ClashRules, GuardianCheckIds.IpRepScore, GuardianCheckIds.IpRepProxy, GuardianCheckIds.IpRepBlacklist, GuardianCheckIds.EgressIp } },
+    repCfg with { DisabledOptionalChecks = new[] { ClaudeDamnCheckIds.ClashRules, ClaudeDamnCheckIds.IpRepScore, ClaudeDamnCheckIds.IpRepProxy, ClaudeDamnCheckIds.IpRepBlacklist, ClaudeDamnCheckIds.EgressIp } },
     true,
     CancellationToken.None);
-Assert(skipReport.Checks.Any(c => c.Id == GuardianCheckIds.ClashRules && c.Status == CheckStatus.Skip && !c.Blocking), "禁用的可选检查应标为 Skip", failures);
-Assert(skipReport.Checks.Any(c => c.Id == GuardianCheckIds.EgressIp && c.Status == CheckStatus.Ok), "硬检查 egress-ip 不应被跳过", failures);
+Assert(skipReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ClashRules && c.Status == CheckStatus.Skip && !c.Blocking), "禁用的可选检查应标为 Skip", failures);
+Assert(skipReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.EgressIp && c.Status == CheckStatus.Ok), "硬检查 egress-ip 不应被跳过", failures);
 
 // 6f. 48h Drift Warning + RunSingleCheckAsync
 extProbe.IpDriftCount48h = 3;
-var driftReport = await extEngine.RunAsync(new GuardianConfig(), true, CancellationToken.None);
-Assert(driftReport.Checks.Any(c => c.Id == GuardianCheckIds.IpConsistency && c.Status == CheckStatus.Warn && c.Detail.Contains("48h", StringComparison.Ordinal)),
+var driftReport = await extEngine.RunAsync(new ClaudeDamnConfig(), true, CancellationToken.None);
+Assert(driftReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.IpConsistency && c.Status == CheckStatus.Warn && c.Detail.Contains("48h", StringComparison.Ordinal)),
     "48h 内出口 IP 漂移 >= 3 个应发出警告", failures);
 
 extProbe.ClashRulesStatus = "ok";
 extProbe.ClashRulesDetail = "已加载全部 16 条规则";
-var singleRetest = await extEngine.RunSingleCheckAsync(dirtyRepReport, GuardianCheckIds.ClashRules, repCfg, CancellationToken.None);
-Assert(singleRetest.Checks.Any(c => c.Id == GuardianCheckIds.ClashRules && c.Status == CheckStatus.Ok),
+var singleRetest = await extEngine.RunSingleCheckAsync(dirtyRepReport, ClaudeDamnCheckIds.ClashRules, repCfg, CancellationToken.None);
+Assert(singleRetest.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ClashRules && c.Status == CheckStatus.Ok),
     "单项复检应更新目标检查项为 Ok", failures);
 
 // =========================================================================
@@ -748,7 +760,7 @@ Assert(singleRetest.Checks.Any(c => c.Id == GuardianCheckIds.ClashRules && c.Sta
 var acctRoot = Path.Combine(Path.GetTempPath(), "cdg-acct-test-" + Guid.NewGuid().ToString("N"));
 try
 {
-    var baseDir = Path.Combine(acctRoot, "guardian");
+    var baseDir = Path.Combine(acctRoot, "claude-damn");
     var claudeData = Path.Combine(acctRoot, "ClaudeData");
     Directory.CreateDirectory(claudeData);
     File.WriteAllText(Path.Combine(claudeData, "Cookies"), "slot-a-cookie-secret");
@@ -800,7 +812,7 @@ try
     Assert(!mgr.ImportEncryptedSnapshot(snapPath, "C", "StrongPass!2026").Success, "槽位不匹配的快照导入必须拒绝", failures);
 
     // Import into clean second manager slot B & verify integrity
-    var baseDir2 = Path.Combine(acctRoot, "guardian2");
+    var baseDir2 = Path.Combine(acctRoot, "claude-damn2");
     var claudeData2 = Path.Combine(acctRoot, "ClaudeData2");
     var mgr2 = new AccountSlotManager(baseDir2, claudeData2, () => true, () => true, () => true);
     var importB = mgr2.ImportEncryptedSnapshot(snapPath, "B", "StrongPass!2026");
@@ -820,13 +832,13 @@ finally
 var diagRoot = Path.Combine(Path.GetTempPath(), "cdg-diag-test-" + Guid.NewGuid().ToString("N"));
 try
 {
-    var logPath = Path.Combine(diagRoot, "guardian.log");
-    var logger = new GuardianLogger(logPath);
+    var logPath = Path.Combine(diagRoot, "claude-damn.log");
+    var logger = new ClaudeDamnLogger(logPath);
     logger.LogAction("full-check", "ok", 123, driftReport.Checks, enabled: true);
     var tail = logger.ReadSanitizedTail();
     Assert(tail.Count == 1 && tail[0].Contains("action=full-check", StringComparison.Ordinal) &&
         tail[0].Contains("https-api=401") && tail[0].Contains("https-web=200"), "脱敏日志应记录内置主机响应码", failures);
-    var httpsCheck = driftReport.Checks.Single(check => check.Id == GuardianCheckIds.ClaudeDomains) with
+    var httpsCheck = driftReport.Checks.Single(check => check.Id == ClaudeDamnCheckIds.ClaudeDomains) with
     {
         Status = CheckStatus.Unknown, Detail = "private.example raw-error", IsCached = true,
         HttpsResults =
@@ -861,10 +873,10 @@ try
     var zipPath = Path.Combine(diagRoot, "diag.zip");
     DiagnosticsExporter.ExportZip(
         zipPath,
-        new GuardianConfig(
+        new ClaudeDamnConfig(
             ExpectedExitIp: "203.0.113.77",
             IpReputation: new IpReputationConfig("https://rep.secret.example/v1", "SUPER-SECRET-TOKEN-999", 25, 7)),
-        new GuardianState(false, string.Empty, null, DateTimeOffset.UtcNow),
+        new ClaudeDamnState(false, string.Empty, null, DateTimeOffset.UtcNow),
         driftReport,
         logger);
 
@@ -872,7 +884,7 @@ try
     using var zip = ZipFile.OpenRead(zipPath);
     var entryNames = zip.Entries.Select(e => e.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
     Assert(entryNames.Contains("environment.json") && entryNames.Contains("recent-status.json") &&
-           entryNames.Contains("config-redacted.json") && entryNames.Contains("guardian.log") &&
+           entryNames.Contains("config-redacted.json") && entryNames.Contains("claude-damn.log") &&
            entryNames.Contains("network-events.log"),
         "诊断包应包含全部 5 个标准文件", failures);
     foreach (var entry in zip.Entries)
@@ -907,9 +919,9 @@ Assert(badProxy1.State == "configuration_error" &&
 // 10. ProtectionPolicyEvaluator Fail-Closed State Machine Tests
 // =========================================================================
 extProbe.ResetHealthy();
-var smHealthyReport = await extEngine.RunAsync(new GuardianConfig(), true, CancellationToken.None);
+var smHealthyReport = await extEngine.RunAsync(new ClaudeDamnConfig(), true, CancellationToken.None);
 extProbe.ExitCountry = "CN";
-var smFailReport = await extEngine.RunAsync(new GuardianConfig(), true, CancellationToken.None);
+var smFailReport = await extEngine.RunAsync(new ClaudeDamnConfig(), true, CancellationToken.None);
 extProbe.ResetHealthy();
 
 var decTrip = ProtectionPolicyEvaluator.Evaluate(smFailReport, currentlyBlocked: false, ignoreWebRtc: false, allowClearBlock: false);
@@ -940,7 +952,7 @@ var leakingWithDowngrade = await leakingBrowserEngine.RunAsync(
     true,
     CancellationToken.None);
 Assert(
-    leakingWithDowngrade.Checks.Any(c => c.Id == GuardianCheckIds.WebRtc && c.Status == CheckStatus.Fail && c.Blocking),
+    leakingWithDowngrade.Checks.Any(c => c.Id == ClaudeDamnCheckIds.WebRtc && c.Status == CheckStatus.Fail && c.Blocking),
     "确认 WebRTC 公网泄露不得因 AllowOptionalFailures 降级为警告",
     failures);
 var decWebRtcLeakIgnored = ProtectionPolicyEvaluator.Evaluate(leakingWithDowngrade, currentlyBlocked: false, ignoreWebRtc: true, allowClearBlock: false);
@@ -949,7 +961,7 @@ Assert(
     "即使开启忽略 WebRTC 阻断，确认非 VPN 公网泄露仍必须立即阻断",
     failures);
 Assert(
-    ProtectionPolicyEvaluator.GetEffectiveBlockingFailures(incompleteBrowserReport, ignoreWebRtc: false).All(c => c.Id != GuardianCheckIds.WebRtc),
+    ProtectionPolicyEvaluator.GetEffectiveBlockingFailures(incompleteBrowserReport, ignoreWebRtc: false).All(c => c.Id != ClaudeDamnCheckIds.WebRtc),
     "WebRTC Unknown 不得触发自动阻断",
     failures);
 Assert(
@@ -963,45 +975,45 @@ Assert(
 //     WebRTC Reject Policy & True ISingleCheckProbe Retest
 // =========================================================================
 extProbe.ResetHealthy();
-var full23 = await extEngine.RunAsync(new GuardianConfig(), full: true, CancellationToken.None);
-var light23 = await extEngine.RunAsync(new GuardianConfig(), full: false, CancellationToken.None);
+var full23 = await extEngine.RunAsync(new ClaudeDamnConfig(), full: true, CancellationToken.None);
+var light23 = await extEngine.RunAsync(new ClaudeDamnConfig(), full: false, CancellationToken.None);
 Assert(full23.Checks.Count == 24, $"完整检查应输出 24 项（实际 {full23.Checks.Count}）", failures);
 Assert(light23.Checks.Count == 24, $"完成首次完整检查后，轻量刷新仍应保留 24 项（实际 {light23.Checks.Count}）", failures);
-Assert(light23.Checks.Any(c => c.Id == GuardianCheckIds.ClashRules) &&
-       light23.Checks.Any(c => c.Id == GuardianCheckIds.ClaudeDomains) &&
-       light23.Checks.Any(c => c.Id == GuardianCheckIds.IpRepScore),
+Assert(light23.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ClashRules) &&
+       light23.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ClaudeDomains) &&
+       light23.Checks.Any(c => c.Id == ClaudeDamnCheckIds.IpRepScore),
     "轻量刷新不得丢失 16-23 项扩展检查", failures);
 
 // Helper offline -> both helper-service and firewall-readiness fail & block
 extProbe.HelperAlive = false;
-var helperDownReport = await extEngine.RunAsync(new GuardianConfig(), full: false, CancellationToken.None);
-Assert(helperDownReport.Checks.Any(c => c.Id == GuardianCheckIds.HelperService && c.Status == CheckStatus.Fail && c.Blocking),
+var helperDownReport = await extEngine.RunAsync(new ClaudeDamnConfig(), full: false, CancellationToken.None);
+Assert(helperDownReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.HelperService && c.Status == CheckStatus.Fail && c.Blocking),
     "管理员助手离线时 helper-service 必须硬失败", failures);
-Assert(helperDownReport.Checks.Any(c => c.Id == GuardianCheckIds.FirewallReadiness && c.Status == CheckStatus.Fail && c.Blocking),
+Assert(helperDownReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.FirewallReadiness && c.Status == CheckStatus.Fail && c.Blocking),
     "管理员助手离线时 firewall-readiness 必须硬失败", failures);
 
 // Helper alive but Firewall API unhealthy -> firewall-readiness fails
 extProbe.HelperAlive = true;
 extProbe.FirewallApiOk = false;
-var fwBadReport = await extEngine.RunAsync(new GuardianConfig(), full: false, CancellationToken.None);
-Assert(fwBadReport.Checks.Any(c => c.Id == GuardianCheckIds.HelperService && c.Status == CheckStatus.Ok),
+var fwBadReport = await extEngine.RunAsync(new ClaudeDamnConfig(), full: false, CancellationToken.None);
+Assert(fwBadReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.HelperService && c.Status == CheckStatus.Ok),
     "管理员助手在线时 helper-service 应通过", failures);
-Assert(fwBadReport.Checks.Any(c => c.Id == GuardianCheckIds.FirewallReadiness && c.Status == CheckStatus.Fail && c.Blocking),
+Assert(fwBadReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.FirewallReadiness && c.Status == CheckStatus.Fail && c.Blocking),
     "防火墙状态读取失败时 firewall-readiness 必须硬失败", failures);
 extProbe.FirewallApiOk = true;
 
 // Active connections policy: 443 + loopback OK, non-443 remote Warn (Blocking only with BlockOnWarning)
 extProbe.ActiveConnections = new[] { "203.0.113.10:443", "127.0.0.1:7890", "[::1]:10808" };
-var connOkReport = await extEngine.RunAsync(new GuardianConfig(), full: false, CancellationToken.None);
-Assert(connOkReport.Checks.Any(c => c.Id == GuardianCheckIds.ActiveConnections && c.Status == CheckStatus.Ok),
+var connOkReport = await extEngine.RunAsync(new ClaudeDamnConfig(), full: false, CancellationToken.None);
+Assert(connOkReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ActiveConnections && c.Status == CheckStatus.Ok),
     "TCP 443 与本机回环连接应判定为正常", failures);
 
 extProbe.ActiveConnections = new[] { "198.51.100.5:8443" };
-var connWarnReport = await extEngine.RunAsync(new GuardianConfig(BlockOnWarning: false), full: false, CancellationToken.None);
-Assert(connWarnReport.Checks.Any(c => c.Id == GuardianCheckIds.ActiveConnections && c.Status == CheckStatus.Warn && !c.Blocking),
+var connWarnReport = await extEngine.RunAsync(new ClaudeDamnConfig(BlockOnWarning: false), full: false, CancellationToken.None);
+Assert(connWarnReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ActiveConnections && c.Status == CheckStatus.Warn && !c.Blocking),
     "非 443 远端端口应给出告警", failures);
-var connBlockReport = await extEngine.RunAsync(new GuardianConfig(BlockOnWarning: true), full: false, CancellationToken.None);
-Assert(connBlockReport.Checks.Any(c => c.Id == GuardianCheckIds.ActiveConnections && c.Status == CheckStatus.Warn && c.Blocking),
+var connBlockReport = await extEngine.RunAsync(new ClaudeDamnConfig(BlockOnWarning: true), full: false, CancellationToken.None);
+Assert(connBlockReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ActiveConnections && c.Status == CheckStatus.Warn && c.Blocking),
     "开启 BlockOnWarning 时非 443 远端端口应标记阻断", failures);
 extProbe.ActiveConnections = Array.Empty<string>();
 
@@ -1015,37 +1027,37 @@ var cleanBrowserProbe = new CountingBrowserProbe(new WebRtcBrowserResult(
     true,
     new[] { new WebRtcCandidate("a1b2c3.local", "mdns", "mDNS") },
     "ICE 候选收集完成"));
-var rejectEngine = new GuardianCheckEngine(extProbe, inspector, cleanBrowserProbe, new FakeClock());
-var rejectOkReport = await rejectEngine.RunAsync(new GuardianConfig(WebRtcPolicy: WebRtcPolicies.Reject), true, CancellationToken.None);
-Assert(rejectOkReport.Checks.Any(c => c.Id == GuardianCheckIds.WebRtc && c.Status == CheckStatus.Ok),
+var rejectEngine = new ClaudeDamnCheckEngine(extProbe, inspector, cleanBrowserProbe, new FakeClock());
+var rejectOkReport = await rejectEngine.RunAsync(new ClaudeDamnConfig(WebRtcPolicy: WebRtcPolicies.Reject), true, CancellationToken.None);
+Assert(rejectOkReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.WebRtc && c.Status == CheckStatus.Ok),
     "WebRTC reject 策略且 Clash 规则已核验、浏览器无公网候选时，STUN 全静默应判通过", failures);
 
-var proxySilentReport = await rejectEngine.RunAsync(new GuardianConfig(WebRtcPolicy: WebRtcPolicies.Proxy), true, CancellationToken.None);
-Assert(proxySilentReport.Checks.Any(c => c.Id == GuardianCheckIds.WebRtc && c.Status == CheckStatus.Unknown),
+var proxySilentReport = await rejectEngine.RunAsync(new ClaudeDamnConfig(WebRtcPolicy: WebRtcPolicies.Proxy), true, CancellationToken.None);
+Assert(proxySilentReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.WebRtc && c.Status == CheckStatus.Unknown),
     "WebRTC proxy 策略下 STUN 全静默仍必须保持 Unknown，不得假装通过", failures);
 
 extProbe.ClashRulesLoadedOverride = false;
-var rejectUnverifiedReport = await rejectEngine.RunAsync(new GuardianConfig(WebRtcPolicy: WebRtcPolicies.Reject), true, CancellationToken.None);
-Assert(rejectUnverifiedReport.Checks.Any(c => c.Id == GuardianCheckIds.WebRtc && c.Status == CheckStatus.Unknown),
+var rejectUnverifiedReport = await rejectEngine.RunAsync(new ClaudeDamnConfig(WebRtcPolicy: WebRtcPolicies.Reject), true, CancellationToken.None);
+Assert(rejectUnverifiedReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.WebRtc && c.Status == CheckStatus.Unknown),
     "WebRTC reject 策略但 Clash 置顶规则未核验时，STUN 静默不得判通过", failures);
 extProbe.ResetHealthy();
 
 // True ISingleCheckProbe retest: skips unrelated full capture and browser probe
 var singleStubProbe = new CountingSingleCheckProbe();
 var singleBrowserProbe = new CountingBrowserProbe(new WebRtcBrowserResult(true, "complete", true, Array.Empty<WebRtcCandidate>(), "ICE 完成"));
-var singleEngine = new GuardianCheckEngine(singleStubProbe, inspector, singleBrowserProbe, new FakeClock());
-var singleBase = await singleEngine.RunAsync(new GuardianConfig(), full: true, CancellationToken.None);
+var singleEngine = new ClaudeDamnCheckEngine(singleStubProbe, inspector, singleBrowserProbe, new FakeClock());
+var singleBase = await singleEngine.RunAsync(new ClaudeDamnConfig(), full: true, CancellationToken.None);
 Assert(singleStubProbe.FullCaptureCount == 1 && singleBrowserProbe.ProbeCount == 1, "首次完整检查应各触发一次全量与浏览器探测", failures);
 
 singleStubProbe.NextDnsIps = new[] { "198.18.0.99" };
-var dnsRetest = await singleEngine.RunSingleCheckAsync(singleBase, GuardianCheckIds.Dns, new GuardianConfig(), CancellationToken.None);
-Assert(singleStubProbe.FullCaptureCount == 1 && singleStubProbe.SingleCaptureCount == 1 && singleStubProbe.LastSingleCheckId == GuardianCheckIds.Dns,
+var dnsRetest = await singleEngine.RunSingleCheckAsync(singleBase, ClaudeDamnCheckIds.Dns, new ClaudeDamnConfig(), CancellationToken.None);
+Assert(singleStubProbe.FullCaptureCount == 1 && singleStubProbe.SingleCaptureCount == 1 && singleStubProbe.LastSingleCheckId == ClaudeDamnCheckIds.Dns,
     "单项复检 DNS 应仅调用 CaptureSingleCheckAsync 而不触发全量探测", failures);
 Assert(singleBrowserProbe.ProbeCount == 1, "单项复检 DNS 不得触发浏览器 WebRTC 探测", failures);
-Assert(dnsRetest.Checks.Any(c => c.Id == GuardianCheckIds.Dns && c.Detail.Contains("单项复检完成", StringComparison.Ordinal)),
+Assert(dnsRetest.Checks.Any(c => c.Id == ClaudeDamnCheckIds.Dns && c.Detail.Contains("单项复检完成", StringComparison.Ordinal)),
     "单项复检 DNS 应更新目标项详情", failures);
 
-_ = await singleEngine.RunSingleCheckAsync(dnsRetest, GuardianCheckIds.WebRtc, new GuardianConfig(), CancellationToken.None);
+_ = await singleEngine.RunSingleCheckAsync(dnsRetest, ClaudeDamnCheckIds.WebRtc, new ClaudeDamnConfig(), CancellationToken.None);
 Assert(singleStubProbe.FullCaptureCount == 1 && singleStubProbe.SingleCaptureCount == 2 && singleBrowserProbe.ProbeCount == 2,
     "单项复检 WebRTC 应仅通过单检路径并触发一次浏览器 ICE 探测", failures);
 
@@ -1069,8 +1081,8 @@ var policyCfgPath = Path.Combine(Path.GetTempPath(), "cdg-policy-" + Guid.NewGui
 var policyZipPath = Path.Combine(Path.GetTempPath(), "cdg-policy-" + Guid.NewGuid().ToString("N") + ".zip");
 try
 {
-    var pStore = new GuardianConfigStore(policyCfgPath);
-    var savedReject = pStore.Save(new GuardianConfig(
+    var pStore = new ClaudeDamnConfigStore(policyCfgPath);
+    var savedReject = pStore.Save(new ClaudeDamnConfig(
         WebRtcPolicy: WebRtcPolicies.Reject,
         TcpOnlyEnabled: true,
         IpReputation: new IpReputationConfig("https://rep.test/v1/{ip}", "KEY-XYZ", 25, 7)));
@@ -1078,7 +1090,7 @@ try
     Assert(savedReject.IpReputation?.Url == "https://rep.test/v1/{ip}", "包含 {ip} 占位符的 HTTPS 信誉 URL 应通过校验", failures);
 
     AssertThrows<ArgumentException>(
-        () => pStore.Save(new GuardianConfig(WebRtcPolicy: "bogus")),
+        () => pStore.Save(new ClaudeDamnConfig(WebRtcPolicy: "bogus")),
         "保存非法 WebRTC 策略必须拒绝并抛出 ArgumentException",
         failures);
     Assert(WebRtcPolicies.Normalize("bogus") == WebRtcPolicies.Proxy, "WebRtcPolicies.Normalize 对非法值应回退为 proxy", failures);
@@ -1086,9 +1098,9 @@ try
     DiagnosticsExporter.ExportZip(
         policyZipPath,
         savedReject,
-        new GuardianState(false, string.Empty, null, DateTimeOffset.UtcNow),
+        new ClaudeDamnState(false, string.Empty, null, DateTimeOffset.UtcNow),
         full23,
-        new GuardianLogger(Path.Combine(Path.GetTempPath(), "cdg-nolog-" + Guid.NewGuid().ToString("N") + ".log")));
+        new ClaudeDamnLogger(Path.Combine(Path.GetTempPath(), "cdg-nolog-" + Guid.NewGuid().ToString("N") + ".log")));
     using var pZip = ZipFile.OpenRead(policyZipPath);
     using var pSr = new StreamReader(pZip.GetEntry("config-redacted.json")!.Open(), Encoding.UTF8);
     var redactedJson = pSr.ReadToEnd();
@@ -1133,6 +1145,12 @@ try
         "proxy 策略下 STUN 规则应仅匹配 UDP 并指向代理组", failures);
     var w2 = ClashInspector.WriteClashVergePinnedRules("MySelectGroup", WebRtcPolicies.Proxy, clashDir);
     Assert(w2.Success && !w2.Changed, "重复写入相同配置应幂等无变更", failures);
+
+    File.WriteAllText(scriptPath, s1.Replace("claude-damn managed rules", "claude-desktop-previous managed rules"));
+    Assert(ClashInspector.HasManagedScriptRules(clashDir), "应识别旧版桌面规则", failures);
+    var migrated = ClashInspector.WriteClashVergePinnedRules("MySelectGroup", WebRtcPolicies.Proxy, clashDir);
+    Assert(migrated.Success && File.ReadAllText(scriptPath).Trim() == s1.Trim(),
+        "升级托管规则不能重复包装 main", failures);
 
     // Existing custom main wrapper + reject policy
     File.WriteAllText(
@@ -1211,7 +1229,7 @@ finally
 var guardRoot = Path.Combine(Path.GetTempPath(), "cdg-guard-test-" + Guid.NewGuid().ToString("N"));
 try
 {
-    var gBase = Path.Combine(guardRoot, "guardian");
+    var gBase = Path.Combine(guardRoot, "claude-damn");
     var gData = Path.Combine(guardRoot, "ClaudeData");
     Directory.CreateDirectory(gData);
     File.WriteAllText(Path.Combine(gData, "state.txt"), "acct-a");
@@ -1277,9 +1295,9 @@ finally
 extProbe.ResetHealthy();
 extProbe.ResolvedClaudeIps = Array.Empty<string>();
 extProbe.DnsProbeDetailOverride = "claude.ai DNS 解析失败：No such host is known";
-var dnsFailReport = await extEngine.RunAsync(new GuardianConfig(), full: true, CancellationToken.None);
+var dnsFailReport = await extEngine.RunAsync(new ClaudeDamnConfig(), full: true, CancellationToken.None);
 Assert(
-    dnsFailReport.Checks.Any(c => c.Id == GuardianCheckIds.Dns && c.Status == CheckStatus.Unknown && c.Blocking),
+    dnsFailReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.Dns && c.Status == CheckStatus.Unknown && c.Blocking),
     "claude.ai DNS 解析失败时必须判 Unknown 阻断，不得静默吞成 Ok",
     failures);
 extProbe.ResetHealthy();
@@ -1289,8 +1307,8 @@ extProbe.SystemProxyConfigured = true;
 extProbe.SystemProxyUri = "http://127.0.0.1:7897";
 extProbe.TunDirectExitIp = "203.0.113.10";
 extProbe.TunDirectExitCountry = "US";
-var dualMatchReport = await extEngine.RunAsync(new GuardianConfig(), full: true, CancellationToken.None);
-var dualMatchCheck = dualMatchReport.Checks.First(c => c.Id == GuardianCheckIds.EgressIp);
+var dualMatchReport = await extEngine.RunAsync(new ClaudeDamnConfig(), full: true, CancellationToken.None);
+var dualMatchCheck = dualMatchReport.Checks.First(c => c.Id == ClaudeDamnCheckIds.EgressIp);
 Assert(dualMatchCheck.Status == CheckStatus.Ok &&
        dualMatchCheck.Evidence.TryGetValue("system_proxy", out var spVal) && spVal == "true" &&
        dualMatchCheck.Evidence.TryGetValue("tun_ip", out var tipVal) && tipVal == "203.0.113.10",
@@ -1298,8 +1316,8 @@ Assert(dualMatchCheck.Status == CheckStatus.Ok &&
 
 extProbe.TunDirectExitIp = "114.114.114.114";
 extProbe.TunDirectExitCountry = "CN";
-var dualCountryDiverge = await extEngine.RunAsync(new GuardianConfig(), full: true, CancellationToken.None);
-var divergeCheck = dualCountryDiverge.Checks.First(c => c.Id == GuardianCheckIds.EgressIp);
+var dualCountryDiverge = await extEngine.RunAsync(new ClaudeDamnConfig(), full: true, CancellationToken.None);
+var divergeCheck = dualCountryDiverge.Checks.First(c => c.Id == ClaudeDamnCheckIds.EgressIp);
 Assert(divergeCheck.Status == CheckStatus.Fail && divergeCheck.Blocking &&
        divergeCheck.Detail.Contains("114.114.114.114", StringComparison.Ordinal) &&
        divergeCheck.Evidence.GetValueOrDefault("tun_country") == "CN",
@@ -1307,20 +1325,20 @@ Assert(divergeCheck.Status == CheckStatus.Fail && divergeCheck.Blocking &&
 
 extProbe.TunDirectExitIp = "198.51.100.88";
 extProbe.TunDirectExitCountry = "US";
-var dualIpDiverge = await extEngine.RunAsync(new GuardianConfig(), full: true, CancellationToken.None);
-Assert(dualIpDiverge.Checks.Any(c => c.Id == GuardianCheckIds.EgressIp && c.Status == CheckStatus.Unknown && c.Blocking),
+var dualIpDiverge = await extEngine.RunAsync(new ClaudeDamnConfig(), full: true, CancellationToken.None);
+Assert(dualIpDiverge.Checks.Any(c => c.Id == ClaudeDamnCheckIds.EgressIp && c.Status == CheckStatus.Unknown && c.Blocking),
     "系统代理与 TUN 同国不同出口 IP 时应判 Unknown 阻断", failures);
 
 extProbe.TunDirectExitIp = string.Empty;
 extProbe.TunDirectExitCountry = string.Empty;
 extProbe.TunDirectProbeDetail = "连接超时";
-var dualTunMissing = await extEngine.RunAsync(new GuardianConfig(), full: true, CancellationToken.None);
-Assert(dualTunMissing.Checks.Any(c => c.Id == GuardianCheckIds.EgressIp && c.Status == CheckStatus.Unknown && c.Blocking),
+var dualTunMissing = await extEngine.RunAsync(new ClaudeDamnConfig(), full: true, CancellationToken.None);
+Assert(dualTunMissing.Checks.Any(c => c.Id == ClaudeDamnCheckIds.EgressIp && c.Status == CheckStatus.Unknown && c.Blocking),
     "系统代理开启但 TUN 路径无出口时应判 Unknown 阻断", failures);
 extProbe.ResetHealthy();
 
 // Structured Evidence populated across all 23 checks
-var evidenceReport = await extEngine.RunAsync(new GuardianConfig(), full: true, CancellationToken.None);
+var evidenceReport = await extEngine.RunAsync(new ClaudeDamnConfig(), full: true, CancellationToken.None);
 Assert(evidenceReport.Checks.Count == 24 && evidenceReport.Checks.All(c => c.Evidence.Count > 0),
     "全部 24 项检查均必须填充非空结构化 Evidence 字典", failures);
 
@@ -1332,7 +1350,7 @@ Assert(!ProtectionPolicyEvaluator.EvaluateLaunchGate(null, currentlyBlocked: fal
 Assert(ProtectionPolicyEvaluator.EvaluateLaunchGate(evidenceReport, currentlyBlocked: false, ignoreWebRtc: false).Allowed,
     "环境健康且未阻断时安全启动门禁应允许启动", failures);
 extProbe.WfpPolicyState = "stale";
-var staleWfpReport = await extEngine.RunAsync(new GuardianConfig(WfpStrictEnabled: true), full: true, CancellationToken.None);
+var staleWfpReport = await extEngine.RunAsync(new ClaudeDamnConfig(WfpStrictEnabled: true), full: true, CancellationToken.None);
 Assert(!ProtectionPolicyEvaluator.EvaluateLaunchGate(staleWfpReport, currentlyBlocked: false, ignoreWebRtc: false).Allowed,
     "WFP 严格模式过期时安全启动门禁必须拒绝启动", failures);
 extProbe.ResetHealthy();
@@ -1365,6 +1383,13 @@ var badTokenResp = ParseResp(await dispatcher.HandleLineAsync(
     JsonSerializer.Serialize(new { token = "wrong-token", command = "status" })));
 Assert(!badTokenResp.GetProperty("ok").GetBoolean(), "错误 Token 必须被 Helper 拒绝", failures);
 
+foreach (var token in new[] { fakeExec.Token, "invalid" })
+{
+    var selfTest = ParseResp(await dispatcher.HandleLineAsync(
+        JsonSerializer.Serialize(new { token, command = "wfp-loopback-test" })));
+    Assert(selfTest.GetProperty("ok").GetBoolean() == (token == fakeExec.Token), "回环自测须验证助手令牌", failures);
+}
+
 var badCmdResp = ParseResp(await dispatcher.HandleLineAsync(
     JsonSerializer.Serialize(new { token = fakeExec.Token, command = "exec-shell" })));
 Assert(!badCmdResp.GetProperty("ok").GetBoolean(), "未知命令必须被 Helper 拒绝", failures);
@@ -1372,7 +1397,7 @@ Assert(!badCmdResp.GetProperty("ok").GetBoolean(), "未知命令必须被 Helper
 var statusResp = ParseResp(await dispatcher.HandleLineAsync(
     JsonSerializer.Serialize(new { token = fakeExec.Token, command = "status", allowLoopback = true })));
 Assert(statusResp.GetProperty("ok").GetBoolean() &&
-       statusResp.GetProperty("group").GetString() == "ClaudeDesktopGuardian.S-1-5-21-fake" &&
+       statusResp.GetProperty("group").GetString() == "claude-damn.S-1-5-21-fake" &&
        statusResp.GetProperty("helperDetail").GetString()!.Contains("版本") &&
        statusResp.GetProperty("helperDetail").GetString()!.Contains("观测于") &&
        statusResp.GetProperty("firewallApiOk").GetBoolean() &&
@@ -1440,12 +1465,12 @@ var okIpv6Resp = ParseResp(await dispatcher.HandleLineAsync(
 Assert(okIpv6Resp.GetProperty("ok").GetBoolean() && fakeExec.DisabledIpv6Adapters.Contains("Ethernet"),
     "合法非 VPN 网卡应调用禁用 IPv6 绑定", failures);
 
-// --cleanup-all removes WFP, clears all Guardian rules, restores original timezone & clears blocked state
+// --cleanup-all removes WFP, clears all claude-damn rules, restores original timezone & clears blocked state
 var cleanupStatePath = Path.Combine(Path.GetTempPath(), "cdg-cleanup-state-" + Guid.NewGuid().ToString("N") + ".json");
 try
 {
-    var csStore = new GuardianStateStore(cleanupStatePath);
-    csStore.Save(new GuardianState(
+    var csStore = new ClaudeDamnStateStore(cleanupStatePath);
+    csStore.Save(new ClaudeDamnState(
         Blocked: true,
         TripReason: "测试阻断",
         BlockedAt: DateTimeOffset.UtcNow,
@@ -1457,11 +1482,11 @@ try
     var cleanedState = csStore.Load();
     Assert(cleanupCode == 0 &&
            fakeExec.WfpRemovedCount >= 2 &&
-           fakeExec.ClearedAllPrefix == "ClaudeDesktopGuardian." &&
+           fakeExec.ClearedAllPrefix == "claude-damn." &&
            fakeExec.CurrentTimezone == "China Standard Time" &&
            !cleanedState.Blocked &&
            !cleanedState.TimezoneOverrideActive,
-        "--cleanup-all 应移除 WFP、清理全部 Guardian 防火墙规则并恢复原始时区与状态", failures);
+        "--cleanup-all 应移除 WFP、清理全部 claude-damn 防火墙规则并恢复原始时区与状态", failures);
 }
 finally
 {
@@ -1478,7 +1503,7 @@ var staThread = new Thread(() =>
     {
         var appXamlPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..",
-            "src", "ClaudeDesktopGuardian.App", "App.xaml"));
+            "src", "claude-damn.App", "App.xaml"));
         if (!File.Exists(appXamlPath))
         {
             wpfResourceError = $"未找到 App.xaml：{appXamlPath}";
@@ -1564,7 +1589,7 @@ Assert(UiPresentationState.FormatExitPathSummary(dualCountryDiverge.Network).Con
 var cliGuardRoot = Path.Combine(Path.GetTempPath(), "cdg-cliguard-" + Guid.NewGuid().ToString("N"));
 try
 {
-    var cgBase = Path.Combine(cliGuardRoot, "guardian");
+    var cgBase = Path.Combine(cliGuardRoot, "claude-damn");
     var cgData = Path.Combine(cliGuardRoot, "ClaudeData");
     Directory.CreateDirectory(cgData);
     File.WriteAllText(Path.Combine(cgData, "token.txt"), "account-a-live");
@@ -1596,7 +1621,7 @@ finally
 }
 
 // =========================================================================
-// 19. GuardianCliRunner Offline Contract & diagnose-proxy --config
+// 19. ClaudeDamnCliRunner Offline Contract & diagnose-proxy --config
 // =========================================================================
 var cliRoot = Path.Combine(Path.GetTempPath(), "cdg-cli-" + Guid.NewGuid().ToString("N"));
 try
@@ -1604,17 +1629,17 @@ try
     Directory.CreateDirectory(cliRoot);
     var cliCfgPath = Path.Combine(cliRoot, "config.json");
     var cliStatePath = Path.Combine(cliRoot, "state.json");
-    var cliLogPath = Path.Combine(cliRoot, "logs", "guardian.log");
+    var cliLogPath = Path.Combine(cliRoot, "logs", "claude-damn.log");
     var cliDataPath = Path.Combine(cliRoot, "ClaudeData");
     var cliHelperCommands = new List<string>();
 
-    GuardianCliContext MakeCliCtx(StringWriter stdout, StringWriter stderr, TextReader? stdin = null, Func<string, string?>? env = null, bool helperOk = true) =>
+    ClaudeDamnCliContext MakeCliCtx(StringWriter stdout, StringWriter stderr, TextReader? stdin = null, Func<string, string?>? env = null, bool helperOk = true) =>
         new()
         {
-            ConfigStore = new GuardianConfigStore(cliCfgPath),
-            StateStore = new GuardianStateStore(cliStatePath),
+            ConfigStore = new ClaudeDamnConfigStore(cliCfgPath),
+            StateStore = new ClaudeDamnStateStore(cliStatePath),
             AccountManager = new AccountSlotManager(cliRoot, cliDataPath, () => true, () => true, () => true),
-            Logger = new GuardianLogger(cliLogPath),
+            Logger = new ClaudeDamnLogger(cliLogPath),
             Probe = extProbe,
             ProcessInspector = inspector,
             Out = stdout,
@@ -1633,7 +1658,7 @@ try
     File.WriteAllText(badDiagCfg, """{"proxy_url":"ftp://127.0.0.1:21"}""", new UTF8Encoding(false));
     var diagOut = new StringWriter();
     var diagErr = new StringWriter();
-    var diagCode = await GuardianCliRunner.RunAsync(
+    var diagCode = await ClaudeDamnCliRunner.RunAsync(
         new[] { "diagnose-proxy", "--config", badDiagCfg },
         MakeCliCtx(diagOut, diagErr));
     Assert(diagCode == 2 && diagOut.ToString().Contains("\"configuration_error\"", StringComparison.Ordinal),
@@ -1644,7 +1669,7 @@ try
     // 19b. set-check-config & get-check-config (key never echoed)
     var setOut = new StringWriter();
     var setErr = new StringWriter();
-    var setCode = await GuardianCliRunner.RunAsync(
+    var setCode = await ClaudeDamnCliRunner.RunAsync(
         new[]
         {
             "set-check-config",
@@ -1654,7 +1679,7 @@ try
     Assert(setCode == 0, "CLI set-check-config 应成功：" + setErr, failures);
 
     var getOut = new StringWriter();
-    var getCode = await GuardianCliRunner.RunAsync(new[] { "get-check-config" }, MakeCliCtx(getOut, new StringWriter()));
+    var getCode = await ClaudeDamnCliRunner.RunAsync(new[] { "get-check-config" }, MakeCliCtx(getOut, new StringWriter()));
     var getJson = getOut.ToString();
     Assert(getCode == 0 &&
            getJson.Contains("\"keyConfigured\":true", StringComparison.Ordinal) &&
@@ -1663,45 +1688,45 @@ try
            !getJson.Contains("TOP-SECRET-CLI-KEY", StringComparison.Ordinal),
         "CLI get-check-config 必须回报 keyConfigured 且绝不回显明文密钥", failures);
     Assert(cliHelperCommands.SequenceEqual(new[] { "tcp-only-enable" }), "CLI 启用配置应通过认证助手应用策略", failures);
-    Assert(await GuardianCliRunner.RunAsync(new[] { "tcp-only-disable" },
+    Assert(await ClaudeDamnCliRunner.RunAsync(new[] { "tcp-only-disable" },
         MakeCliCtx(new StringWriter(), new StringWriter(), helperOk: false)) == 1,
         "CLI tcp-only-disable 助手清理失败时必须返回非零", failures);
-    Assert(await GuardianCliRunner.RunAsync(new[] { "set-check-config", """{"tcpOnlyEnabled":false}""" },
+    Assert(await ClaudeDamnCliRunner.RunAsync(new[] { "set-check-config", """{"tcpOnlyEnabled":false}""" },
         MakeCliCtx(new StringWriter(), new StringWriter(), helperOk: false)) == 1,
         "CLI set-check-config 关闭 TCP-only 失败时必须返回非零", failures);
     var stillEnabledOut = new StringWriter();
-    _ = await GuardianCliRunner.RunAsync(new[] { "get-check-config" }, MakeCliCtx(stillEnabledOut, new StringWriter()));
+    _ = await ClaudeDamnCliRunner.RunAsync(new[] { "get-check-config" }, MakeCliCtx(stillEnabledOut, new StringWriter()));
     Assert(stillEnabledOut.ToString().Contains("\"tcpOnlyEnabled\":true", StringComparison.Ordinal),
         "TCP-only 清理未确认前不得先将配置写成 false 掩盖残留规则", failures);
-    Assert(await GuardianCliRunner.RunAsync(new[] { "set-check-config", """{"tcpOnlyEnabled":false}""" },
+    Assert(await ClaudeDamnCliRunner.RunAsync(new[] { "set-check-config", """{"tcpOnlyEnabled":false}""" },
         MakeCliCtx(new StringWriter(), new StringWriter())) == 0 && cliHelperCommands.Last() == "tcp-only-disable",
         "CLI 关闭配置应清理专用托管策略", failures);
 
     // 19b2. set-check-config supports proxyClientMode / wfpStrictEnabled / wfpAllowLoopback / blockOnWarning
-    Assert(await GuardianCliRunner.RunAsync(
+    Assert(await ClaudeDamnCliRunner.RunAsync(
         new[] { "set-check-config", """{"proxyClientMode":"sing-box","wfpStrictEnabled":true,"wfpAllowLoopback":true,"blockOnWarning":true}""" },
         MakeCliCtx(new StringWriter(), new StringWriter())) == 0,
         "CLI set-check-config 应支持设置 proxyClientMode / wfpStrictEnabled / wfpAllowLoopback / blockOnWarning", failures);
     var extendedCfgOut = new StringWriter();
-    _ = await GuardianCliRunner.RunAsync(new[] { "get-check-config" }, MakeCliCtx(extendedCfgOut, new StringWriter()));
+    _ = await ClaudeDamnCliRunner.RunAsync(new[] { "get-check-config" }, MakeCliCtx(extendedCfgOut, new StringWriter()));
     var extendedCfgJson = extendedCfgOut.ToString();
     Assert(extendedCfgJson.Contains("\"proxyClientMode\":\"sing-box\"", StringComparison.Ordinal) &&
            extendedCfgJson.Contains("\"wfpStrictEnabled\":true", StringComparison.Ordinal) &&
            extendedCfgJson.Contains("\"wfpAllowLoopback\":true", StringComparison.Ordinal) &&
            extendedCfgJson.Contains("\"blockOnWarning\":true", StringComparison.Ordinal),
         "CLI get-check-config 应回显新增可配置项", failures);
-    Assert(await GuardianCliRunner.RunAsync(
+    Assert(await ClaudeDamnCliRunner.RunAsync(
         new[] { "set-check-config", """{"wfpStrictEnabled":"yes"}""" },
         MakeCliCtx(new StringWriter(), new StringWriter())) == 1,
         "CLI set-check-config 对非法布尔字段类型必须拒绝", failures);
-    Assert(await GuardianCliRunner.RunAsync(
+    Assert(await ClaudeDamnCliRunner.RunAsync(
         new[] { "set-check-config", """{"proxyClientMode":"auto","wfpStrictEnabled":false,"wfpAllowLoopback":false,"blockOnWarning":false}""" },
         MakeCliCtx(new StringWriter(), new StringWriter())) == 0,
         "CLI set-check-config 应可恢复默认安全开关", failures);
 
     // 19b3. CLI set-region timezone sync helper (unchanged, helper fail rollback, helper ok)
-    var regionStateStore = new GuardianStateStore(Path.Combine(cliRoot, "region-state.json"));
-    var tzUnchanged = await GuardianCliRunner.SyncRegionTimezoneAsync(
+    var regionStateStore = new ClaudeDamnStateStore(Path.Combine(cliRoot, "region-state.json"));
+    var tzUnchanged = await ClaudeDamnCliRunner.SyncRegionTimezoneAsync(
         "Pacific Standard Time",
         regionStateStore,
         (_, _) => Task.FromResult(JsonSerializer.SerializeToElement(new { ok = true })),
@@ -1709,7 +1734,7 @@ try
         currentTimezoneOverride: "Pacific Standard Time");
     Assert(tzUnchanged == "unchanged" && !regionStateStore.Load().TimezoneOverrideActive,
         "CLI 地区同步时区已匹配时不应修改 state.json", failures);
-    var tzFailed = await GuardianCliRunner.SyncRegionTimezoneAsync(
+    var tzFailed = await ClaudeDamnCliRunner.SyncRegionTimezoneAsync(
         "Tokyo Standard Time",
         regionStateStore,
         (_, _) => Task.FromResult(JsonSerializer.SerializeToElement(new { ok = false, error = "helper-offline" })),
@@ -1718,7 +1743,7 @@ try
     Assert(tzFailed.StartsWith("warn(", StringComparison.Ordinal) && !regionStateStore.Load().TimezoneOverrideActive,
         "CLI 地区同步时区失败时必须回滚 state.json 中的临时时区标记", failures);
     string? appliedTzArg = null;
-    var tzOk = await GuardianCliRunner.SyncRegionTimezoneAsync(
+    var tzOk = await ClaudeDamnCliRunner.SyncRegionTimezoneAsync(
         "Tokyo Standard Time",
         regionStateStore,
         (tzId, _) =>
@@ -1737,20 +1762,20 @@ try
         "CLI 地区同步时区成功时应调用助手并持久化原时区用于退出恢复", failures);
 
     // 19c. set-client / get-client / set-flclash-controller / checkdetail
-    Assert(await GuardianCliRunner.RunAsync(new[] { "set-client", "flclash" }, MakeCliCtx(new StringWriter(), new StringWriter())) == 0,
+    Assert(await ClaudeDamnCliRunner.RunAsync(new[] { "set-client", "flclash" }, MakeCliCtx(new StringWriter(), new StringWriter())) == 0,
         "CLI set-client flclash 应成功", failures);
     var clientOut = new StringWriter();
-    _ = await GuardianCliRunner.RunAsync(new[] { "get-client" }, MakeCliCtx(clientOut, new StringWriter()));
+    _ = await ClaudeDamnCliRunner.RunAsync(new[] { "get-client" }, MakeCliCtx(clientOut, new StringWriter()));
     Assert(clientOut.ToString().Trim() == "flclash", "CLI get-client 应返回 flclash", failures);
 
     extProbe.ResetHealthy();
     var detailOut = new StringWriter();
-    var detailCode = await GuardianCliRunner.RunAsync(new[] { "checkdetail" }, MakeCliCtx(detailOut, new StringWriter()));
+    var detailCode = await ClaudeDamnCliRunner.RunAsync(new[] { "checkdetail" }, MakeCliCtx(detailOut, new StringWriter()));
     var detailLines = detailOut.ToString().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
     Assert(detailCode == 0 && detailLines.Length == 24,
         $"CLI checkdetail 应返回 0 且输出 24 行（实际 code={detailCode}, lines={detailLines.Length}）", failures);
     var httpsOut = new StringWriter();
-    var httpsCode = await GuardianCliRunner.RunAsync(["check-item", GuardianCheckIds.ClaudeDomains], MakeCliCtx(httpsOut, new StringWriter()));
+    var httpsCode = await ClaudeDamnCliRunner.RunAsync(["check-item", ClaudeDamnCheckIds.ClaudeDomains], MakeCliCtx(httpsOut, new StringWriter()));
     Assert(detailLines.Any(line => line.StartsWith("claude-domains=ok") && line.Contains("api.anthropic.com=401")) &&
         httpsCode == 0 && httpsOut.ToString().Contains("api.anthropic.com 401（API 需要认证，符合预期）") &&
         httpsOut.ToString().Contains("claude.ai 200"), "CLI 详情应保留状态码，单项复检须解释 API 的预期 401", failures);
@@ -1758,28 +1783,28 @@ try
     // 19d. snapshot-export & snapshot-import via stdin password
     Directory.CreateDirectory(cliDataPath);
     File.WriteAllText(Path.Combine(cliDataPath, "cli-a.txt"), "from-cli-slot-a");
-    Assert(await GuardianCliRunner.RunAsync(new[] { "switch", "B", "--no-launch" }, MakeCliCtx(new StringWriter(), new StringWriter())) == 0,
+    Assert(await ClaudeDamnCliRunner.RunAsync(new[] { "switch", "B", "--no-launch" }, MakeCliCtx(new StringWriter(), new StringWriter())) == 0,
         "CLI switch B 应成功将现有数据归档至 A", failures);
     var cliSnapFile = Path.Combine(cliRoot, "cli-slot-a.csnap");
     var expOut = new StringWriter();
     var expErr = new StringWriter();
-    var expCode = await GuardianCliRunner.RunAsync(
+    var expCode = await ClaudeDamnCliRunner.RunAsync(
         new[] { "snapshot-export", "A", cliSnapFile },
         MakeCliCtx(expOut, expErr, stdin: new StringReader("CliStrongPass!2026\n")));
     Assert(expCode == 0 && File.Exists(cliSnapFile), "CLI snapshot-export (stdin 密码) 应成功：" + expErr, failures);
 
     var impRoot = Path.Combine(cliRoot, "import-target");
-    var impCtx = new GuardianCliContext
+    var impCtx = new ClaudeDamnCliContext
     {
-        ConfigStore = new GuardianConfigStore(Path.Combine(impRoot, "config.json")),
-        StateStore = new GuardianStateStore(Path.Combine(impRoot, "state.json")),
+        ConfigStore = new ClaudeDamnConfigStore(Path.Combine(impRoot, "config.json")),
+        StateStore = new ClaudeDamnStateStore(Path.Combine(impRoot, "state.json")),
         AccountManager = new AccountSlotManager(impRoot, Path.Combine(impRoot, "ClaudeData"), () => true, () => true, () => true),
-        Logger = new GuardianLogger(Path.Combine(impRoot, "logs", "guardian.log")),
+        Logger = new ClaudeDamnLogger(Path.Combine(impRoot, "logs", "claude-damn.log")),
         Out = new StringWriter(),
         Error = new StringWriter(),
         In = new StringReader("CliStrongPass!2026\n")
     };
-    var impCode = await GuardianCliRunner.RunAsync(new[] { "snapshot-import", cliSnapFile, "A" }, impCtx);
+    var impCode = await ClaudeDamnCliRunner.RunAsync(new[] { "snapshot-import", cliSnapFile, "A" }, impCtx);
     Assert(impCode == 0 && File.Exists(Path.Combine(impRoot, "accounts", "A", "cli-a.txt")),
         "CLI snapshot-import (stdin 密码) 应完整还原快照到空槽位 A", failures);
 }
@@ -1897,10 +1922,10 @@ try
     // 21c. DiagnosticsExporter extracts url_host accurately from {ip} template URL
     DiagnosticsExporter.ExportZip(
         diagTplZipPath,
-        new GuardianConfig(IpReputation: new IpReputationConfig("https://rep.template.test/v1/{ip}/score", "KEY-TPL-SECRET", 25, 7)),
-        new GuardianState(false, string.Empty, null, DateTimeOffset.UtcNow),
+        new ClaudeDamnConfig(IpReputation: new IpReputationConfig("https://rep.template.test/v1/{ip}/score", "KEY-TPL-SECRET", 25, 7)),
+        new ClaudeDamnState(false, string.Empty, null, DateTimeOffset.UtcNow),
         evidenceReport,
-        new GuardianLogger(Path.Combine(Path.GetTempPath(), "cdg-tpl-nolog-" + Guid.NewGuid().ToString("N") + ".log")));
+        new ClaudeDamnLogger(Path.Combine(Path.GetTempPath(), "cdg-tpl-nolog-" + Guid.NewGuid().ToString("N") + ".log")));
     using var tplZip = ZipFile.OpenRead(diagTplZipPath);
     using var tplSr = new StreamReader(tplZip.GetEntry("config-redacted.json")!.Open(), Encoding.UTF8);
     var tplJson = tplSr.ReadToEnd();
@@ -2055,7 +2080,7 @@ if (failures.Count > 0)
     return 1;
 }
 
-Console.WriteLine("All Claude Desktop Guardian tests passed (baseline + integrated modules).");
+Console.WriteLine("All claude-damn tests passed (baseline + integrated modules).");
 return 0;
 
 static void Assert(bool condition, string message, ICollection<string> failures)
@@ -2083,7 +2108,7 @@ static void AssertThrows<TException>(Action action, string message, ICollection<
     }
 }
 
-sealed class FakeClock : IGuardianClock
+sealed class FakeClock : IClaudeDamnClock
 {
     public DateTimeOffset UtcNow => new(2026, 11, 22, 0, 0, 0, TimeSpan.Zero);
 }
@@ -2110,7 +2135,7 @@ sealed class FakeProbe : IEnvironmentProbe
         };
 
     public Task<NetworkSnapshot> CaptureNetworkAsync(
-        GuardianConfig config,
+        ClaudeDamnConfig config,
         IReadOnlyList<ProcessInfo> protectedProcesses,
         bool full,
         CancellationToken cancellationToken)
@@ -2195,7 +2220,7 @@ sealed class ExtendedFakeProbe : IEnvironmentProbe
     }
 
     public Task<NetworkSnapshot> CaptureNetworkAsync(
-        GuardianConfig config,
+        ClaudeDamnConfig config,
         IReadOnlyList<ProcessInfo> protectedProcesses,
         bool full,
         CancellationToken cancellationToken)
@@ -2327,7 +2352,7 @@ sealed class FakeHelperExecutor : IHelperSystemExecutor
         ActiveFirewallRules.RemoveAll(r => string.Equals(r.Group, groupName, StringComparison.OrdinalIgnoreCase));
     }
 
-    public Task ClearAllGuardianFirewallRulesAsync(string rulePrefix)
+    public Task ClearAllClaudeDamnFirewallRulesAsync(string rulePrefix)
     {
         ClearedAllPrefix = rulePrefix;
         ActiveFirewallRules.RemoveAll(r => r.Group.StartsWith(rulePrefix, StringComparison.OrdinalIgnoreCase));
@@ -2349,6 +2374,7 @@ sealed class FakeHelperExecutor : IHelperSystemExecutor
     public HelperWfpStatus QueryWfpDetailedSafe(string? adapterGuid, bool allowLoopback) =>
         new("active", "mock wfp active", 1);
 
+    public Task<bool> TestWfpLoopbackAsync() => Task.FromResult(true);
     public HelperWfpStatus QueryWfpDetailed(string? adapterGuid, bool allowLoopback) =>
         new("active", "mock wfp active", 1);
 
@@ -2388,7 +2414,7 @@ sealed class CountingSingleCheckProbe : IEnvironmentProbe, ISingleCheckProbe
     public IReadOnlyList<string> NextDnsIps { get; set; } = new[] { "198.18.0.42" };
 
     public Task<NetworkSnapshot> CaptureNetworkAsync(
-        GuardianConfig config,
+        ClaudeDamnConfig config,
         IReadOnlyList<ProcessInfo> protectedProcesses,
         bool full,
         CancellationToken cancellationToken)
@@ -2422,13 +2448,13 @@ sealed class CountingSingleCheckProbe : IEnvironmentProbe, ISingleCheckProbe
     public Task<NetworkSnapshot> CaptureSingleCheckAsync(
         NetworkSnapshot previous,
         string checkId,
-        GuardianConfig config,
+        ClaudeDamnConfig config,
         IReadOnlyList<ProcessInfo> protectedProcesses,
         CancellationToken cancellationToken)
     {
         SingleCaptureCount++;
         LastSingleCheckId = checkId;
-        var updated = string.Equals(checkId, GuardianCheckIds.Dns, StringComparison.OrdinalIgnoreCase)
+        var updated = string.Equals(checkId, ClaudeDamnCheckIds.Dns, StringComparison.OrdinalIgnoreCase)
             ? previous with { ResolvedClaudeIps = NextDnsIps, DnsProbeDetail = "单项复检完成" }
             : previous;
         return Task.FromResult(updated);

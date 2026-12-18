@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./src/ClaudeDesktopGuardian.App/Assets/claude-desktop-guardian-icon.png" alt="claude-damn logo" width="168" />
+<img src="./src/claude-damn.App/Assets/claude-damn-icon.png" alt="claude-damn logo" width="168" />
 
 <h1>claude-damn</h1>
 
@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/snowpear-lab/claude-damn/releases"><img src="https://img.shields.io/github/v/release/snowpear-lab/claude-damn?style=flat-square&logo=github&color=D97706&label=Release" alt="Latest Release" /></a>
-  <a href="https://github.com/snowpear-lab/claude-damn/actions/workflows/guardian-ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/snowpear-lab/claude-damn/guardian-ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/snowpear-lab/claude-damn/actions/workflows/claude-damn-ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/snowpear-lab/claude-damn/claude-damn-ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Platform Windows x64" />
   <img src="https://img.shields.io/badge/.NET-8.0%20WPF-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 8 WPF" />
   <a href="https://github.com/snowpear-lab/claude-damn/stargazers"><img src="https://img.shields.io/github/stars/snowpear-lab/claude-damn?style=flat-square&logo=github&color=F59E0B" alt="GitHub Stars" /></a>
@@ -49,11 +49,11 @@
 | 防御レイヤー | 概要 |
 | :--- | :--- |
 | **WFP カーネルロック + ファイアウォール緊急停止** | ネイティブ WFP (`fwpuclnt.dll`) の `ALE_AUTH_CONNECT` により TUN インターフェース専用アウトバウンド許可を設定可能（ローカル MCP/プロキシ向けループバック許可は選択式）。有効化時に現行ユーザーの既存 Claude プロセスを終了・確認し、既存接続のバイパスを防止。**TUN 再接続時の WFP 自動再バインド**およびジャンクション重複による `stale` 誤検知修正、高並列ヘルパー名前付きパイプに対応。異常検知時は冪等な `HNetCfg.FwPolicy2` 遮断とプロセスツリー強制終了を連動実行します。 |
-| **Claude TCP-only *(独立設定・初期値オフ)*** | 専用グループ `ClaudeDesktopGuardian.<SID>.TcpOnly` で検出済み Claude EXE/MSIX の全アウトバウンド UDP（全ポート・全インターフェース・全プロファイル）を遮断（プロキシコアは対象外）。有効化・起動復元・修復時に既存セッション終了とルール再読込を検証。有効時にルール欠損・失効・証拠不足があれば起動を阻止し、任意チェックによる格下げ不可。正常終了・アンインストール時は管理ルールのみ清掃し設定を保持します。*（音声・映像等のリアルタイム機能に影響する場合があります。）* |
+| **Claude TCP-only *(独立設定・初期値オフ)*** | 専用グループ `claude-damn.<SID>.TcpOnly` で検出済み Claude EXE/MSIX の全アウトバウンド UDP（全ポート・全インターフェース・全プロファイル）を遮断（プロキシコアは対象外）。有効化・起動復元・修復時に既存セッション終了とルール再読込を検証。有効時にルール欠損・失効・証拠不足があれば起動を阻止し、任意チェックによる格下げ不可。正常終了・アンインストール時は管理ルールのみ清掃し設定を保持します。*（音声・映像等のリアルタイム機能に影響する場合があります。）* |
 | **Fail-Closed ロックと安全起動ゲート** | 遮断レベル異常を検知するとロック状態を永続化。Claude 終了や 5 秒軽量巡回では自動解除されず、ロック中に再起動された Claude も再終了します。「安全起動」ボタン／トレイメニューからは未ロックかつ全必須チェック合格時のみ起動を許可します。 |
 | **システムプロキシ / TUN 二重経路検証 & 厳格ゲート** | Windows HTTP プロキシ有効時は、プロキシ経由とプロキシ回避 TUN 直結の双方を並列計測し、国または出口 IP の乖離で遮断。プロキシクライアントや VPN/TUN アダプタがオフラインの場合は即座に外部プローブをスキップし、実 IP の直接露出を防ぎます。 |
 | **マルチクライアント対応 & 多段フォールバック** | `auto` / `Clash Verge` / `FlClash` / `sing-box` / `ClashX` / `Surge` / `WireGuard` / `other` に対応し、`198.18.*` Fake-IP TUN と `0.0.0.0/0` ルートを優先認識。IPv4 出口は Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb`、タイムゾーンは `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU マッピングで多段解決します。 |
-| **EXE / MSIX 両対応 & 単一インスタンス保護** | `%LOCALAPPDATA%\AnthropicClaude`、`%LOCALAPPDATA%\Programs\Claude`、MSIX `WindowsApps\Claude_` および `Claude-Data\<PFN>` を自動検出。ミューテックス (`Local\ClaudeDesktopGuardian.SingleInstance`) で多重起動を防ぎ、非同期バックグラウンド巡回・タイムアウト保護・トレイ安全終了を備えます。 |
+| **EXE / MSIX 両対応 & 単一インスタンス保護** | `%LOCALAPPDATA%\AnthropicClaude`、`%LOCALAPPDATA%\Programs\Claude`、MSIX `WindowsApps\Claude_` および `Claude-Data\<PFN>` を自動検出。ミューテックス (`Local\claude-damn.SingleInstance`) で多重起動を防ぎ、非同期バックグラウンド巡回・タイムアウト保護・トレイ安全終了を備えます。 |
 
 ### 2. 24 項目環境診断マトリクスと地域自動適応
 
@@ -72,7 +72,7 @@
 
 ### 3. マルチアカウントのトランザクション隔離と暗号化スナップショット
 
-- **`A–D` 独立アカウントスロット**：Fail-Closed 環境ゲート下でのみ切替を許可。プロセス間ミューテックス (`Local\ClaudeDesktopGuardian.AccountOp`)、`.new`/`.previous` ステージング入替、残存復旧、アトミックポインタ確定と自動ロールバックを採用。データは `%LOCALAPPDATA%\ClaudeDesktopGuardian\accounts` に独立保存されます。
+- **`A–D` 独立アカウントスロット**：Fail-Closed 環境ゲート下でのみ切替を許可。プロセス間ミューテックス (`Local\claude-damn.AccountOp`)、`.new`/`.previous` ステージング入替、残存復旧、アトミックポインタ確定と自動ロールバックを採用。データは `%LOCALAPPDATA%\claude-damn\accounts` に独立保存されます。
 - **アカウント間共有ホワイトリスト**：`keep-in-workspace.txt` に対応（絶対パス、`..` 越境、シンボリックリンクを自動拒否）。
 - **`.csnap` 暗号化スナップショット**：`claude-switcher` の `CSNAP001` 形式と完全互換（**PBKDF2-HMAC-SHA256** 200,000 回 + **AES-256-CBC** + Encrypt-then-MAC **HMAC-SHA256** + Zip-Slip 検証付き展開）。
 
@@ -81,7 +81,7 @@
 - **ワンクリック環境修復**：管理者ヘルパー経由で DNS キャッシュクリア、タイムゾーン同期、リークしている非 VPN NIC のみ IPv6 無効化、Clash Verge `Script.js` のモード別修復（プロキシグループ自動検出・既存 `main` 保持・再起動後 `/rules` 検証・失敗時自動ロールバック）、旧 `Merge.yaml` 削除、WFP ポリシー再適用を実行。
 - **読み取り専用診断ツール**：デバイスフィンガープリント検査、Claude Code CLI 環境検査、独立プロキシ通信診断 (`diagnose-proxy`、ログ・状態ファイル無生成、終了コード `0`/`1`/`2`)。
 - **使い捨て隔離ブラウザ**：拡張機能と非プロキシ UDP (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`) を強制無効化し、終了時に一時プロファイルを自動破棄。
-- **永続設定とマスク済み診断パッケージ**：`%LOCALAPPDATA%\ClaudeDesktopGuardian\config.json`、512 KiB 自動ローテーションのマスク済みログ (`logs\guardian.log`)、IP・API キーを除去した診断 `.zip` エクスポート。
+- **永続設定とマスク済み診断パッケージ**：`%LOCALAPPDATA%\claude-damn\config.json`、512 KiB 自動ローテーションのマスク済みログ (`logs\claude-damn.log`)、IP・API キーを除去した診断 `.zip` エクスポート。
 
 ---
 
@@ -90,17 +90,17 @@
 ```mermaid
 flowchart TB
     subgraph UI["ユーザー層（通常権限）"]
-        App["ClaudeDesktopGuardian.App (WPF / トレイ / WebView2 ICE)"]
-        Cli["ClaudeDesktopGuardian.Cli (ヘッドレス CLI)"]
+        App["claude-damn.App (WPF / トレイ / WebView2 ICE)"]
+        Cli["claude-damn.Cli (ヘッドレス CLI)"]
     end
 
-    subgraph Core["ClaudeDesktopGuardian.Core"]
+    subgraph Core["claude-damn.Core"]
         Engine["24 項目チェックエンジン & Fail-Closed 評価"]
         Accounts["A–D アトミックアカウント管理 & CSNAP001 暗号化"]
         Updater["GitHub Release OTA 検証 (SHA-256)"]
     end
 
-    subgraph Helper["ClaudeDesktopGuardian.Helper（管理者権限サービス）"]
+    subgraph Helper["claude-damn.Helper（管理者権限サービス）"]
         Pipe["ACL 保護名前付きパイプ (pipe.token)"]
         WFP["WFP アウトバウンドロック (fwpuclnt.dll / ALE_AUTH_CONNECT)"]
         FW["Windows Firewall COM (緊急遮断 & TCP-only)"]
@@ -168,7 +168,7 @@ flowchart TB
 <details>
 <summary><strong>証跡の解釈境界・WebRTC DNS 事前解決・TCP-only 操作仕様</strong></summary>
 
-- **証跡の限界**：HTTP `2xx`/`3xx` は到達性、期待される API `401` は認証要求を示し、`403`/`429` は警告、例外や無応答は未検証となります。いずれもアカウント有効性やメッセージ送信可否を保証しません。DNS は解決・Fake-IP 特徴のみ検証し、UDP バインドは送信完了を意味せず、Guardian の WebRTC プローブやルール読込はパケットキャプチャや Claude 内部挙動の代替ではありません。レピュテーション未設定・欠損・期限切れはクリーン IP を意味しません。
+- **証跡の限界**：HTTP `2xx`/`3xx` は到達性、期待される API `401` は認証要求を示し、`403`/`429` は警告、例外や無応答は未検証となります。いずれもアカウント有効性やメッセージ送信可否を保証しません。DNS は解決・Fake-IP 特徴のみ検証し、UDP バインドは送信完了を意味せず、claude-damn の WebRTC プローブやルール読込はパケットキャプチャや Claude 内部挙動の代替ではありません。レピュテーション未設定・欠損・期限切れはクリーン IP を意味しません。
 - **TCP-only 操作**：設定画面または CLI（`set-check-config '{"tcpOnlyEnabled":true}'` / `tcp-only-enable`）で有効化、`tcp-only-status` で参照、`tcp-only-disable` で無効化および管理ルール削除（最新版の稼働中ヘルパーが必要）。TCP-only は UDP のみ制御するため、TCP を TUN 限定にするには **WFP 厳格モード** を併用してください。
 - **WebRTC `701` 警告と事前解決**：ブラウザ ICE 計測前に通常の `stun:` ホスト名をシステム DNS で IPv4/IPv6 アドレスへ事前解決し、欠損アドレス族による重複解決エラーを防止します（`stuns:` と TURN URL はそのまま保持、DNS 失敗時も元 URL を残してエラーを報告）。ICE 収集完了・出口一致のグローバル候補あり・全ネイティブ STUN 成功かつ出口一致の状態で、ネイティブ検証済み STUN の `701 / STUN host lookup received error` のみが残る場合は非遮断警告として生証跡を保持します。想定外のグローバル IP が見つかった場合は常に `Fail` となり無視・格下げできません。
 
@@ -187,14 +187,16 @@ flowchart TB
 
 ### 方法 1：ビルド済み Release を使用 *（推奨）*
 
-1. [GitHub Releases](https://github.com/snowpear-lab/claude-damn/releases) から `ClaudeDesktopGuardian-<version>-windows-x64.zip` と `SHA256SUMS-release.txt` を取得します。
+1. [GitHub Releases](https://github.com/snowpear-lab/claude-damn/releases) から `claude-damn-<version>-windows-x64.zip` と `SHA256SUMS-release.txt` を取得します。
 2. PowerShell で SHA-256 を検証します：
    ```powershell
-   Get-FileHash .\ClaudeDesktopGuardian-*-windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
-3. 展開して `ClaudeDesktopGuardian.App.exe` を起動します（ログオン時自動起動タスクを登録する場合は `install.ps1` をご利用ください）。
+3. 展開して `claude-damn.App.exe` を起動します（ログオン時自動起動タスクを登録する場合は `install.ps1` をご利用ください）。
 
 ### 方法 2：ソースからビルド・インストール
+
+> **1.0.6～1.0.9 からの更新**　更新の確認から互換パッケージを取得すると、従来の実行ファイル名、タスク、データフォルダーが維持されます。標準版に切り替えるには、Claude と旧版を終了し、インストール先とユーザーデータをバックアップしてください。新版の初回起動前に、旧版専用のインストール先を指定して下記の `install.ps1` を実行します。指定先はミラー同期され、旧データは `%LOCALAPPDATA%\claude-damn` に移動します。新旧両方のデータフォルダーが存在する場合は処理を中止します。ZIP の展開だけでは移行されません。
 
 **管理者 PowerShell** で実行します：
 
@@ -217,7 +219,7 @@ flowchart TB
 
 ## システムプロキシ併用 TUN 専用モード
 
-Guardian の「安全起動」およびアカウント切替後の自動起動では Electron の `--no-proxy-server` を付与し、Codex など他アプリにシステムプロキシを残したまま Claude Desktop のみ TUN 経由に限定できます。
+claude-damn の「安全起動」およびアカウント切替後の自動起動では Electron の `--no-proxy-server` を付与し、Codex など他アプリにシステムプロキシを残したまま Claude Desktop のみ TUN 経由に限定できます。
 
 - **EXE / MSIX 両対応**：通常 EXE には起動引数と継承プロキシ環境変数（`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`）の除去を適用し、MSIX には Windows アプリケーションアクティベーション引数で渡します。システムプロキシ自体は変更しません。
 - **WFP 厳格モードとの連携**：仮想 NIC への厳密な限定には **WFP 厳格モード有効** かつ **「ローカルループバック許可」オフ** を推奨します。起動引数がプロキシ回避を、WFP が非 TUN 通信の遮断を担います。
@@ -229,7 +231,7 @@ Guardian の「安全起動」およびアカウント切替後の自動起動�
 
 ## CLI リファレンス
 
-`ClaudeDesktopGuardian.Cli.exe` はコアライブラリを共有し、スクリプト自動化やヘッドレス診断に利用できます：
+`claude-damn.Cli.exe` はコアライブラリを共有し、スクリプト自動化やヘッドレス診断に利用できます：
 
 | コマンド | 説明 |
 | :--- | :--- |
@@ -256,16 +258,16 @@ Guardian の「安全起動」およびアカウント切替後の自動起動�
 
 ```powershell
 # コアおよび WPF/Dispatcher/パイプ回帰テスト実行
-dotnet run --project tests\ClaudeDesktopGuardian.Tests.csproj -c Release
+dotnet run --project tests\claude-damn.Tests.csproj -c Release
 
 # 各プロジェクトのビルド
-dotnet build src\ClaudeDesktopGuardian.Core\ClaudeDesktopGuardian.Core.csproj -c Release
-dotnet build src\ClaudeDesktopGuardian.Helper\ClaudeDesktopGuardian.Helper.csproj -c Release
-dotnet build src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csproj -c Release
-dotnet build src\ClaudeDesktopGuardian.Cli\ClaudeDesktopGuardian.Cli.csproj -c Release
+dotnet build src\claude-damn.Core\claude-damn.Core.csproj -c Release
+dotnet build src\claude-damn.Helper\claude-damn.Helper.csproj -c Release
+dotnet build src\claude-damn.App\claude-damn.App.csproj -c Release
+dotnet build src\claude-damn.Cli\claude-damn.Cli.csproj -c Release
 
 # WebRTC スクリプト構文チェック
-node --check src\ClaudeDesktopGuardian.App\web\webrtc\leak-check.js
+node --check src\claude-damn.App\web\webrtc\leak-check.js
 ```
 
 テスト・JS 構文検証・PowerShell UTF-8 BOM/AST 検証・共有ランタイム発行（`publish\win-x64`、約 **164 MB**）を一括実行：
@@ -277,16 +279,16 @@ node --check src\ClaudeDesktopGuardian.App\web\webrtc\leak-check.js
 開発時は先に管理者ヘルパーを起動してから WPF アプリを起動します：
 
 ```powershell
-dotnet run --project src\ClaudeDesktopGuardian.Helper\ClaudeDesktopGuardian.Helper.csproj
-dotnet run --project src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csproj
+dotnet run --project src\claude-damn.Helper\claude-damn.Helper.csproj
+dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 ```
 
 ### GitHub Release OTA アップデート
 
 - 起動時または「アップデートを確認」から GitHub Release を読み取り専用で照会します。
 - 適用前に共有ランタイム zip を取得して `SHA256SUMS-release.txt` の **SHA-256** を照合し、UAC 承認後にタイムゾーンとネットワーク設定を復元してからファイルを置換します。
-- 失敗時は自動ロールバックされ、旧ディレクトリは `.rollback.<tx>` として保持されます。`%LOCALAPPDATA%\ClaudeDesktopGuardian` のアカウントデータや設定は上書きされません。
-- `guardian-vMAJOR.MINOR.PATCH` タグのプッシュで [`.github/workflows/guardian-release.yml`](./.github/workflows/guardian-release.yml) が Windows x64 zip と SHA-256 マニフェストを自動公開します。
+- 失敗時は自動ロールバックされ、旧ディレクトリは `.rollback.<tx>` として保持されます。`%LOCALAPPDATA%\claude-damn` のアカウントデータや設定は上書きされません。
+- `claude-damn-vMAJOR.MINOR.PATCH` タグのプッシュで [`.github/workflows/claude-damn-release.yml`](./.github/workflows/claude-damn-release.yml) が Windows x64 zip と SHA-256 マニフェストを自動公開します。
 
 > [!WARNING]
 > 旧バージョンが検査中に停止して応答しない場合、単一インスタンス機構により既存プロセスが前面表示され新版へ切り替わりません。必ず旧インスタンスを終了してから新版を起動してください。
@@ -298,13 +300,13 @@ dotnet run --project src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csp
 ```text
 claude-damn/
 ├── src/
-│   ├── ClaudeDesktopGuardian.App/      # WPF UI・システムトレイ・WebView2 ICE・アプリアイコン
-│   ├── ClaudeDesktopGuardian.Core/     # 24 項目エンジン・WFP/ルート検証・A–D アカウント・CSNAP001・OTA
-│   ├── ClaudeDesktopGuardian.Helper/   # 管理者名前付きパイプサービス (WFP / Firewall COM / 修復)
-│   └── ClaudeDesktopGuardian.Cli/      # コア共有 CLI ツール
+│   ├── claude-damn.App/      # WPF UI・システムトレイ・WebView2 ICE・アプリアイコン
+│   ├── claude-damn.Core/     # 24 項目エンジン・WFP/ルート検証・A–D アカウント・CSNAP001・OTA
+│   ├── claude-damn.Helper/   # 管理者名前付きパイプサービス (WFP / Firewall COM / 修復)
+│   └── claude-damn.Cli/      # コア共有 CLI ツール
 ├── tests/                              # 回帰テストスイート (STA/Dispatcher・仮想ネットワーク/FW/パイプ)
 ├── docs/                               # 技術評価・受入仕様ドキュメント
-├── .github/workflows/                  # CI (guardian-ci.yml) および Release (guardian-release.yml)
+├── .github/workflows/                  # CI (claude-damn-ci.yml) および Release (claude-damn-release.yml)
 ├── build.ps1                           # 統合検証・共有ランタイムビルドスクリプト
 ├── install.ps1                         # 管理者インストーラ / クリーンアンインストーラ
 ├── apply-update.ps1                    # SHA-256 検証付き OTA 更新スクリプト (UTF-8 BOM)

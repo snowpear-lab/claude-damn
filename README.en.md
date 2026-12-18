@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="./src/ClaudeDesktopGuardian.App/Assets/claude-desktop-guardian-icon.png" alt="claude-damn logo" width="168" />
+<img src="./src/claude-damn.App/Assets/claude-damn-icon.png" alt="claude-damn logo" width="168" />
 
 <h1>claude-damn</h1>
 
-<p><strong>Kernel-Level Network Guardian &amp; Multi-Account Isolation Workbench for Claude Desktop on Windows</strong></p>
+<p><strong>Kernel-Level Network Protection &amp; Multi-Account Isolation Workbench for Claude Desktop on Windows</strong></p>
 
 <p>
   Native <code>.NET 8 / WPF</code> &middot; WFP <code>ALE_AUTH_CONNECT</code> Lock &middot; 24-Point Verification Matrix &middot; Atomic <code>A–D</code> Account Slots &middot; GitHub Release OTA
@@ -12,7 +12,7 @@
 
 <p>
   <a href="https://github.com/snowpear-lab/claude-damn/releases"><img src="https://img.shields.io/github/v/release/snowpear-lab/claude-damn?style=flat-square&logo=github&color=D97706&label=Release" alt="Latest Release" /></a>
-  <a href="https://github.com/snowpear-lab/claude-damn/actions/workflows/guardian-ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/snowpear-lab/claude-damn/guardian-ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
+  <a href="https://github.com/snowpear-lab/claude-damn/actions/workflows/claude-damn-ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/snowpear-lab/claude-damn/claude-damn-ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Platform Windows x64" />
   <img src="https://img.shields.io/badge/.NET-8.0%20WPF-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 8 WPF" />
   <a href="https://github.com/snowpear-lab/claude-damn/stargazers"><img src="https://img.shields.io/github/stars/snowpear-lab/claude-damn?style=flat-square&logo=github&color=F59E0B" alt="GitHub Stars" /></a>
@@ -40,7 +40,7 @@
 ---
 
 > [!NOTE]
-> **claude-damn** is a native Windows desktop guardian and multi-account workbench built with `.NET 8` and `WPF`. It protects **Claude Desktop** (both classic EXE and MSIX builds) against real-IP, IPv6, DNS, route, and WebRTC leaks through kernel-level **Windows Filtering Platform (WFP)** rules, Fail-Closed firewall emergency kill-switches, a 24-point live inspection matrix, atomic `A–D` account isolation, and SHA-256 verified GitHub Release OTA updates.
+> **claude-damn** provides network protection and multi-account management for Claude Desktop on Windows. It uses `.NET 8` and `WPF`. It protects **Claude Desktop** (both classic EXE and MSIX builds) against real-IP, IPv6, DNS, route, and WebRTC leaks through kernel-level **Windows Filtering Platform (WFP)** rules, Fail-Closed firewall emergency kill-switches, a 24-point live inspection matrix, atomic `A–D` account isolation, and SHA-256 verified GitHub Release OTA updates.
 
 ## Key Capabilities
 
@@ -49,11 +49,11 @@
 | Mechanism | Description |
 | :--- | :--- |
 | **WFP Kernel Outbound Lock + Firewall Kill-Switch** | Optionally enables native WFP (`fwpuclnt.dll`) `ALE_AUTH_CONNECT` TUN-only outbound whitelisting (with optional loopback passthrough for local MCP/proxies). Enabling terminates existing current-user Claude Desktop processes and verifies exit so stale sockets cannot bypass `ALE_AUTH_CONNECT`, **automatically rebinds WFP when the TUN adapter reconnects**, and avoids junction-duplicate `stale` false positives. Paired with idempotent `HNetCfg.FwPolicy2` firewall blocking, ownership-verified process-tree termination on trip, and concurrent Helper named-pipe status queries. |
-| **Claude TCP-Only Mode *(Off by Default)*** | Blocks all outbound UDP across all ports, interfaces, and profiles for identified Claude EXE/MSIX binaries under the dedicated `ClaudeDesktopGuardian.<SID>.TcpOnly` group without touching proxy cores. Activation, startup recovery, and explicit repair verify old-session exit and read back rules. Once enabled, missing/stale rules or insufficient evidence block launch and cannot be downgraded by optional settings. Clean exit and uninstall remove only managed rules while preserving the toggle for next launch. *(May impact voice, video, or real-time features.)* |
+| **Claude TCP-Only Mode *(Off by Default)*** | Blocks all outbound UDP across all ports, interfaces, and profiles for identified Claude EXE/MSIX binaries under the dedicated `claude-damn.<SID>.TcpOnly` group without touching proxy cores. Activation, startup recovery, and explicit repair verify old-session exit and read back rules. Once enabled, missing/stale rules or insufficient evidence block launch and cannot be downgraded by optional settings. Clean exit and uninstall remove only managed rules while preserving the toggle for next launch. *(May impact voice, video, or real-time features.)* |
 | **Fail-Closed Lock & Safe Launch Gate** | Tripping a blocking fault enters a persistent locked state—neither Claude exiting nor 5-second light checks auto-unlock it, and any relaunched Claude process is forcibly terminated again. **Safe Launch Claude** (window & tray) launches EXE or MSIX only when unlocked and all hard checks pass. |
 | **Dual-Path Consistency & Strict Path Gate** | When a Windows HTTP system proxy is active, probes both the proxy path and a proxy-bypassing TUN path in parallel, keeping dual evidence and blocking on country or egress mismatch. Immediately skips all external probes whenever the proxy client or VPN/TUN adapter goes offline so the real IP is never exposed directly. |
 | **Multi-Client & Multi-Source Fallbacks** | Supports `auto`, `Clash Verge`, `FlClash`, `sing-box`, `ClashX`, `Surge`, `WireGuard`, and `other`, prioritizing `198.18.*` Fake-IP TUN adapters and `0.0.0.0/0` routes. IPv4 egress falls back through Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb`; timezone resolves through `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU/country mapping. |
-| **Dual Install Discovery & Single-Instance Protection** | Auto-discovers `%LOCALAPPDATA%\AnthropicClaude`, `%LOCALAPPDATA%\Programs\Claude`, and MSIX `WindowsApps\Claude_` + `Claude-Data\<PFN>`. Mutex (`Local\ClaudeDesktopGuardian.SingleInstance`) prevents duplicate instances; background async enumeration/probes keep WPF responsive with per-check timeouts and orderly tray-exit teardown. |
+| **Dual Install Discovery & Single-Instance Protection** | Auto-discovers `%LOCALAPPDATA%\AnthropicClaude`, `%LOCALAPPDATA%\Programs\Claude`, and MSIX `WindowsApps\Claude_` + `Claude-Data\<PFN>`. Mutex (`Local\claude-damn.SingleInstance`) prevents duplicate instances; background async enumeration/probes keep WPF responsive with per-check timeouts and orderly tray-exit teardown. |
 
 ### 2. 24-Point Inspection Matrix & Region Auto-Adaptation
 
@@ -72,7 +72,7 @@
 
 ### 3. Multi-Account Atomic Isolation & Encrypted Snapshots
 
-- **Isolated `A–D` Account Slots**: Gated by Fail-Closed environment checks (refuses switching while locked or unhealthy). Uses process mutex (`Local\ClaudeDesktopGuardian.AccountOp`), `.new`/`.previous` staging swaps, residual recovery, and atomic pointer commits with automatic rollback. Account data lives independently under `%LOCALAPPDATA%\ClaudeDesktopGuardian\accounts`.
+- **Isolated `A–D` Account Slots**: Gated by Fail-Closed environment checks (refuses switching while locked or unhealthy). Uses process mutex (`Local\claude-damn.AccountOp`), `.new`/`.previous` staging swaps, residual recovery, and atomic pointer commits with automatic rollback. Account data lives independently under `%LOCALAPPDATA%\claude-damn\accounts`.
 - **Cross-Account Shared Paths**: Supports a `keep-in-workspace.txt` whitelist that automatically rejects absolute paths, `..` traversal, and symlinks.
 - **`.csnap` Encrypted Snapshot Portability**: Fully compatible with `claude-switcher`'s `CSNAP001` archive format (**PBKDF2-HMAC-SHA256** 200,000 iterations + **AES-256-CBC** + Encrypt-then-MAC **HMAC-SHA256** + per-entry Zip-Slip validation).
 
@@ -81,7 +81,7 @@
 - **One-Click Environment Repair**: Executed via the elevated Helper—flushes DNS cache, syncs timezone, disables IPv6 bindings strictly on leaking non-VPN NICs, repairs Clash Verge `Script.js` by mode (auto-detects proxy groups, preserves custom `main`, restarts & verifies `/rules`, rolls back on failure), cleans legacy `Merge.yaml`, and refreshes WFP policy.
 - **Read-Only Audits**: Device fingerprint audit (CJK fonts, GPU, resolution, virtualization markers), Claude Code CLI audit, and standalone proxy transport diagnostics (`diagnose-proxy`, zero client logs or state mutations, exit codes `0` / `1` / `2`).
 - **Ephemeral Isolated Browser**: Launches with extensions disabled and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, wiping its temporary profile directory immediately upon window close.
-- **Redacted Logging & Diagnostic Bundle**: Persistent configuration in `%LOCALAPPDATA%\ClaudeDesktopGuardian\config.json`, 512 KiB rotating redacted logs (`logs\guardian.log`), and one-click `.zip` export stripped of IPs, API keys, and account secrets.
+- **Redacted Logging & Diagnostic Bundle**: Persistent configuration in `%LOCALAPPDATA%\claude-damn\config.json`, 512 KiB rotating redacted logs (`logs\claude-damn.log`), and one-click `.zip` export stripped of IPs, API keys, and account secrets.
 
 ---
 
@@ -90,17 +90,17 @@
 ```mermaid
 flowchart TB
     subgraph UI["User Layer (Standard Privileges)"]
-        App["ClaudeDesktopGuardian.App (WPF + Tray + WebView2 ICE)"]
-        Cli["ClaudeDesktopGuardian.Cli (Headless CLI)"]
+        App["claude-damn.App (WPF + Tray + WebView2 ICE)"]
+        Cli["claude-damn.Cli (Headless CLI)"]
     end
 
-    subgraph Core["ClaudeDesktopGuardian.Core"]
+    subgraph Core["claude-damn.Core"]
         Engine["24-Point Check Engine & Fail-Closed Evaluator"]
         Accounts["A–D Atomic Account Manager & CSNAP001 Crypto"]
         Updater["GitHub Release OTA Verifier (SHA-256)"]
     end
 
-    subgraph Helper["ClaudeDesktopGuardian.Helper (Elevated Service)"]
+    subgraph Helper["claude-damn.Helper (Elevated Service)"]
         Pipe["ACL-Protected Named Pipe (pipe.token)"]
         WFP["WFP Outbound Lock (fwpuclnt.dll / ALE_AUTH_CONNECT)"]
         FW["Windows Firewall COM (Emergency Block & TCP-Only)"]
@@ -168,7 +168,7 @@ flowchart TB
 <details>
 <summary><strong>Evidence Semantics, WebRTC DNS Pre-Resolution &amp; Verification Boundaries</strong></summary>
 
-- **HTTP & Evidence Boundaries**: HTTP `2xx`/`3xx` indicates normal reachability; expected API `401` indicates transport reached the server and requires auth; `403`/`429`/other server errors show `Warn`; exceptions or missing responses show `Unknown`. None of these prove account standing or messaging availability. DNS verifies resolution/Fake-IP traits only; bound UDP endpoints do not prove transmitted traffic; Guardian's WebRTC probe is independent of Claude's internal stack; firewall rule read-back does not substitute for packet capture; unconfigured, incomplete, or stale IP reputation sources never imply a clean IP.
+- **HTTP & Evidence Boundaries**: HTTP `2xx`/`3xx` indicates normal reachability; expected API `401` indicates transport reached the server and requires auth; `403`/`429`/other server errors show `Warn`; exceptions or missing responses show `Unknown`. None of these prove account standing or messaging availability. DNS verifies resolution/Fake-IP traits only; bound UDP endpoints do not prove transmitted traffic; claude-damn's WebRTC probe is independent of Claude's internal stack; firewall rule read-back does not substitute for packet capture; unconfigured, incomplete, or stale IP reputation sources never imply a clean IP.
 - **TCP-Only Controls**: Enable via Settings (**Claude TCP-only**) or CLI (`set-check-config '{"tcpOnlyEnabled":true}'` / `tcp-only-enable`), query via `tcp-only-status`, or disable and clean up managed rules via `tcp-only-disable` (requires an online up-to-date Helper). TCP-only constrains UDP only—keep **WFP Strict Mode** enabled to restrict TCP exclusively to the TUN interface.
 - **WebRTC `701` Handling & Pre-Resolution**: Prior to browser ICE probing, plain `stun:` hostnames are pre-resolved via system DNS into their IPv4/IPv6 addresses (preserving ports and transport parameters) to avoid spurious missing-family lookup errors; `stuns:` and TURN URLs remain untouched, and DNS failures preserve the original URL so real errors are still reported. If ICE gathering completes with public candidates matching the HTTP egress baseline, every native STUN probe succeeds matching the egress IP, and only `701 / STUN host lookup received error` remains for STUN hosts already verified by the native probe, WebRTC reports a non-blocking warning while preserving raw error and candidate evidence. Any unexpected public IP always fails and cannot be ignored or downgraded.
 
@@ -187,14 +187,16 @@ flowchart TB
 
 ### Option 1: Prebuilt Release *(Recommended)*
 
-1. Download `ClaudeDesktopGuardian-<version>-windows-x64.zip` and `SHA256SUMS-release.txt` from [GitHub Releases](https://github.com/snowpear-lab/claude-damn/releases).
+1. Download `claude-damn-<version>-windows-x64.zip` and `SHA256SUMS-release.txt` from [GitHub Releases](https://github.com/snowpear-lab/claude-damn/releases).
 2. Verify the archive checksum in PowerShell:
    ```powershell
-   Get-FileHash .\ClaudeDesktopGuardian-*-windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
-3. Extract to your preferred directory and launch `ClaudeDesktopGuardian.App.exe` (or run `install.ps1` from source to register auto-start scheduled tasks).
+3. Extract to your preferred directory and launch `claude-damn.App.exe` (or run `install.ps1` from source to register auto-start scheduled tasks).
 
 ### Option 2: Build & Install from Source
+
+> **Upgrading from 1.0.6–1.0.9** — Check for Updates selects the compatibility package and keeps the existing executable names, tasks and user data directory. To switch to the standard package, close Claude, exit the old app from the tray and back up the installation and user data. Before starting the new app, run `install.ps1` with `-InstallDir` set to the original dedicated installation directory. The installer mirrors that directory and moves the old data to `%LOCALAPPDATA%\claude-damn`. It stops if both data directories exist. Extracting a ZIP alone does not migrate data.
 
 Run in an **Administrator PowerShell**:
 
@@ -223,13 +225,13 @@ Run in an **Administrator PowerShell**:
 - **Strict Kernel Enforcement**: Enable **WFP Strict Mode** and keep **"Allow Local Loopback"** turned **OFF**. `--no-proxy-server` bypasses the system proxy while WFP blocks any non-TUN traffic—both layers complement each other and are not interchangeable.
 
 > [!IMPORTANT]
-> Fully close any running Claude Desktop instance before launching via Guardian (existing instances are rejected so Electron single-instance forwarding cannot drop `--no-proxy-server`). Launching Claude directly from a desktop shortcut or Windows startup will not attach `--no-proxy-server`, and strict WFP will continue blocking loopback proxy connections. Downstream proxy node selection behind TUN remains governed by your Clash/TUN rules.
+> Fully close any running Claude Desktop instance before launching via claude-damn (existing instances are rejected so Electron single-instance forwarding cannot drop `--no-proxy-server`). Launching Claude directly from a desktop shortcut or Windows startup will not attach `--no-proxy-server`, and strict WFP will continue blocking loopback proxy connections. Downstream proxy node selection behind TUN remains governed by your Clash/TUN rules.
 
 ---
 
 ## CLI Reference
 
-`ClaudeDesktopGuardian.Cli.exe` shares `ClaudeDesktopGuardian.Core` for scripting, automation, and headless verification:
+`claude-damn.Cli.exe` shares `claude-damn.Core` for scripting, automation, and headless verification:
 
 | Command | Description |
 | :--- | :--- |
@@ -256,16 +258,16 @@ Run in an **Administrator PowerShell**:
 
 ```powershell
 # Run core & WPF/Dispatcher/named-pipe regression tests
-dotnet run --project tests\ClaudeDesktopGuardian.Tests.csproj -c Release
+dotnet run --project tests\claude-damn.Tests.csproj -c Release
 
 # Build individual projects
-dotnet build src\ClaudeDesktopGuardian.Core\ClaudeDesktopGuardian.Core.csproj -c Release
-dotnet build src\ClaudeDesktopGuardian.Helper\ClaudeDesktopGuardian.Helper.csproj -c Release
-dotnet build src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csproj -c Release
-dotnet build src\ClaudeDesktopGuardian.Cli\ClaudeDesktopGuardian.Cli.csproj -c Release
+dotnet build src\claude-damn.Core\claude-damn.Core.csproj -c Release
+dotnet build src\claude-damn.Helper\claude-damn.Helper.csproj -c Release
+dotnet build src\claude-damn.App\claude-damn.App.csproj -c Release
+dotnet build src\claude-damn.Cli\claude-damn.Cli.csproj -c Release
 
 # Verify embedded WebRTC script syntax
-node --check src\ClaudeDesktopGuardian.App\web\webrtc\leak-check.js
+node --check src\claude-damn.App\web\webrtc\leak-check.js
 ```
 
 Run the full release pipeline (builds, regression tests, JS syntax check, PowerShell UTF-8 BOM/AST validation, and shared-runtime publish to `publish\win-x64` at ~164 MB):
@@ -277,18 +279,18 @@ Run the full release pipeline (builds, regression tests, JS syntax check, PowerS
 For local development, launch the elevated Helper before starting the WPF app:
 
 ```powershell
-dotnet run --project src\ClaudeDesktopGuardian.Helper\ClaudeDesktopGuardian.Helper.csproj
-dotnet run --project src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csproj
+dotnet run --project src\claude-damn.Helper\claude-damn.Helper.csproj
+dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 ```
 
 *Regression tests include STA / WPF Dispatcher responsiveness checks (ensuring full, light, and single-item checks never freeze UI input and WebView2 stays on the UI thread) as well as isolated random-pipe Clash TUN diagnostic tests that touch no real proxy or system settings.*
 
 ### GitHub Release OTA Updates
 
-- Guardian performs a read-only check against GitHub Releases on startup (or manually via **Check for Updates**).
+- claude-damn performs a read-only check against GitHub Releases on startup (or manually via **Check for Updates**).
 - Before installing, it downloads the shared-runtime package, verifies its **SHA-256** checksum against `SHA256SUMS-release.txt`, requests UAC elevation, restores timezone and network policies, and atomically swaps binaries.
-- Failed updates roll back automatically; previous binaries are preserved under `.rollback.<tx>`. User account slots, configuration, and runtime state in `%LOCALAPPDATA%\ClaudeDesktopGuardian` are untouched by OTA updates.
-- Pushing a `guardian-vMAJOR.MINOR.PATCH` tag triggers [`.github/workflows/guardian-release.yml`](./.github/workflows/guardian-release.yml) to build and publish the Windows x64 zip and SHA-256 manifest.
+- Failed updates roll back automatically; previous binaries are preserved under `.rollback.<tx>`. User account slots, configuration, and runtime state in `%LOCALAPPDATA%\claude-damn` are untouched by OTA updates.
+- Pushing a `claude-damn-vMAJOR.MINOR.PATCH` tag triggers [`.github/workflows/claude-damn-release.yml`](./.github/workflows/claude-damn-release.yml) to build and publish the Windows x64 zip and SHA-256 manifest.
 
 > [!WARNING]
 > If upgrading from an older version stuck during a check, the single-instance mutex will focus the hung process instead of launching the new binary. Terminate the old instance first before launching the updated build.
@@ -300,13 +302,13 @@ dotnet run --project src\ClaudeDesktopGuardian.App\ClaudeDesktopGuardian.App.csp
 ```text
 claude-damn/
 ├── src/
-│   ├── ClaudeDesktopGuardian.App/      # WPF UI, tray integration, WebView2 ICE probe & app icon
-│   ├── ClaudeDesktopGuardian.Core/     # 24-point check engine, WFP/route/probe logic, A–D slots, CSNAP001, OTA
-│   ├── ClaudeDesktopGuardian.Helper/   # Elevated named-pipe service (WFP, Firewall COM, TCP-only, repairs)
-│   └── ClaudeDesktopGuardian.Cli/      # Headless CLI reusing Core
+│   ├── claude-damn.App/      # WPF UI, tray integration, WebView2 ICE probe & app icon
+│   ├── claude-damn.Core/     # 24-point check engine, WFP/route/probe logic, A–D slots, CSNAP001, OTA
+│   ├── claude-damn.Helper/   # Elevated named-pipe service (WFP, Firewall COM, TCP-only, repairs)
+│   └── claude-damn.Cli/      # Headless CLI reusing Core
 ├── tests/                              # Regression suite (STA/Dispatcher, synthetic network/firewall/pipe tests)
 ├── docs/                               # Technical evaluation & acceptance documentation
-├── .github/workflows/                  # CI (guardian-ci.yml) & tag-driven Release (guardian-release.yml)
+├── .github/workflows/                  # CI (claude-damn-ci.yml) & tag-driven Release (claude-damn-release.yml)
 ├── build.ps1                           # Full validation & shared-runtime publish script
 ├── install.ps1                         # Elevated installer / clean uninstaller
 ├── apply-update.ps1                    # Verified OTA swap & rollback script (UTF-8 BOM)

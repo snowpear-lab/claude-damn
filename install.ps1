@@ -10,7 +10,7 @@ $installRoot = $InstallDir.Trim()
 if ([string]::IsNullOrWhiteSpace($installRoot)) {
     throw 'InstallDir 不能为空。'
 }
-$userState = Join-Path $env:LOCALAPPDATA 'ClaudeDesktopGuardian'
+$userState = Join-Path $env:LOCALAPPDATA 'claude-damn'
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) 'claude-damn.lnk'
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -18,14 +18,36 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     throw '安装与卸载均需要管理员 PowerShell。'
 }
 
+# Discover the previous product identity only from the selected installation.
+function Find-PreviousProductName([string]$Directory) {
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container)) { return }
+    $names = @(Get-ChildItem -LiteralPath $Directory -Filter 'ClaudeDesktop*.App.exe' -File | ForEach-Object {
+        if ($_.Name -match '^(ClaudeDesktop[A-Za-z]+)\.App\.exe$') {
+            $prefix = $Matches[1]
+            if (((Test-Path -LiteralPath (Join-Path $Directory "$prefix.Core.dll") -PathType Leaf) -or
+                 (Test-Path -LiteralPath (Join-Path $Directory 'claude-damn.Core.dll') -PathType Leaf)) -and
+                (Test-Path -LiteralPath (Join-Path $Directory "$prefix.Helper.exe") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $Directory "$prefix.Cli.exe") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $Directory 'web\webrtc\leak-check.js') -PathType Leaf)) { $prefix }
+            else { throw '旧安装目录不完整或无法识别，已停止镜像同步。' }
+        }
+    })
+    if ($names.Count -gt 1) { throw '发现多套旧版文件，无法确定要迁移的版本。' }
+    if ($names.Count -eq 1) { return $names[0] }
+}
+
+$previous = Find-PreviousProductName $installRoot
 if ($Uninstall) {
-    Get-Process -Name 'ClaudeDesktopGuardian.App', 'ClaudeDesktopGuardian.Helper' -ErrorAction SilentlyContinue |
+    if ($previous) {
+        throw '该目录仍为旧版。请用对应版本的安装脚本卸载，以清理原有规则和计划任务。'
+    }
+    Get-Process -Name 'claude-damn.App', 'claude-damn.Helper' -ErrorAction SilentlyContinue |
         Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 400
 
     $helperCandidates = @(
-        (Join-Path $installRoot 'ClaudeDesktopGuardian.Helper.exe'),
-        (Join-Path $installRoot 'helper\ClaudeDesktopGuardian.Helper.exe')
+        (Join-Path $installRoot 'claude-damn.Helper.exe'),
+        (Join-Path $installRoot 'helper\claude-damn.Helper.exe')
     )
     $installedHelper = $helperCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     $stateFile = Join-Path $userState 'state.json'
@@ -36,8 +58,8 @@ if ($Uninstall) {
         }
     }
 
-    Unregister-ScheduledTask -TaskName 'ClaudeDesktopGuardian' -Confirm:$false -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName 'ClaudeDesktopGuardian.Helper' -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName 'claude-damn' -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName 'claude-damn.Helper' -Confirm:$false -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName 'ClaudeBodyguard' -Confirm:$false -ErrorAction SilentlyContinue
 
     if (Test-Path -LiteralPath $shortcutPath) {
@@ -51,19 +73,63 @@ if ($Uninstall) {
 }
 
 $publishDir = Join-Path $root 'publish\win-x64'
-if (-not $SkipBuild -or -not (Test-Path -LiteralPath (Join-Path $publishDir 'ClaudeDesktopGuardian.App.exe'))) {
+if (-not $SkipBuild -or -not (Test-Path -LiteralPath (Join-Path $publishDir 'claude-damn.App.exe'))) {
     & (Join-Path $root 'build.ps1')
 }
 
-# Stop running Guardian processes cleanly before updating install directory
-$existingProcs = Get-Process -Name 'ClaudeDesktopGuardian.App', 'ClaudeDesktopGuardian.Helper', 'ClaudeDesktopGuardian.Cli' -ErrorAction SilentlyContinue
+function Update-ManagedRuleNames([string]$Previous, [string]$Sid, $Rules) {
+    $oldGroup = "$Previous.$Sid"
+    foreach ($rule in @($Rules)) {
+        $group = [string]$rule.Grouping
+        if ($group -notin @($oldGroup, "$oldGroup.TcpOnly")) { continue }
+        $suffix = if ($group -eq $oldGroup) { '\.[0-9A-F]{16}$' } else { '\.Managed\.Udp\.[0-9A-F]{16}$' }
+        if ($rule.Name -notmatch ('^' + [regex]::Escape($group) + $suffix)) { continue }
+        $oldName = $rule.Name
+        $rule.Name = 'claude-damn' + $oldName.Substring($Previous.Length)
+        try { $rule.Grouping = 'claude-damn' + $group.Substring($Previous.Length) }
+        catch { $rule.Name = $oldName; throw }
+        if ($rule.Description -like "$Previous managed *") {
+            $rule.Description = 'claude-damn' + $rule.Description.Substring($Previous.Length)
+        }
+    }
+}
+
+$processNames = @('claude-damn.App', 'claude-damn.Helper', 'claude-damn.Cli')
+if ($previous) {
+    $oldState = Join-Path $env:LOCALAPPDATA $previous
+    if (Test-Path -LiteralPath $oldState) {
+        if (-not (Test-Path -LiteralPath $oldState -PathType Container)) { throw '旧数据路径不是目录。' }
+        if ((Get-Item -LiteralPath $oldState).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw '旧数据目录为链接，请先检查数据路径。'
+        }
+        if (Test-Path -LiteralPath $userState) {
+            throw "新旧数据目录同时存在，已暂停升级以避免覆盖配置和账号。请先备份并核对 $oldState 和 $userState。"
+        }
+    }
+    $processNames += @("$previous.App", "$previous.Helper", "$previous.Cli")
+}
+
+# Stop running claude-damn processes before updating the installation.
+$existingProcs = Get-Process -Name $processNames -ErrorAction SilentlyContinue
 if ($existingProcs) {
     $existingProcs | Stop-Process -Force -ErrorAction SilentlyContinue
     for ($i = 0; $i -lt 25; $i++) {
         Start-Sleep -Milliseconds 200
-        if (-not (Get-Process -Name 'ClaudeDesktopGuardian.App', 'ClaudeDesktopGuardian.Helper', 'ClaudeDesktopGuardian.Cli' -ErrorAction SilentlyContinue)) {
+        if (-not (Get-Process -Name $processNames -ErrorAction SilentlyContinue)) {
             break
         }
+    }
+}
+
+if (Get-Process -Name $processNames -ErrorAction SilentlyContinue) {
+    throw '程序仍在运行，安装已取消。'
+}
+if ($previous) {
+    # Preserve block/UDP policy in place. The persistent WFP sublayer keeps its existing GUID.
+    $firewall = New-Object -ComObject HNetCfg.FwPolicy2
+    Update-ManagedRuleNames $previous ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) $firewall.Rules
+    if (Test-Path -LiteralPath $oldState -PathType Container) {
+        Rename-Item -LiteralPath $oldState -NewName 'claude-damn'
     }
 }
 
@@ -73,8 +139,8 @@ if ($LASTEXITCODE -ge 8) {
     throw "复制安装文件到 $installRoot 失败（robocopy 退出码 $LASTEXITCODE），请确认没有其他程序占用该目录。"
 }
 
-$app = Join-Path $installRoot 'ClaudeDesktopGuardian.App.exe'
-$helper = Join-Path $installRoot 'ClaudeDesktopGuardian.Helper.exe'
+$app = Join-Path $installRoot 'claude-damn.App.exe'
+$helper = Join-Path $installRoot 'claude-damn.Helper.exe'
 $appAction = New-ScheduledTaskAction -Execute $app
 $helperAction = New-ScheduledTaskAction -Execute $helper
 $trigger = New-ScheduledTaskTrigger -AtLogOn
@@ -83,10 +149,19 @@ $taskSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries
 Unregister-ScheduledTask -TaskName 'ClaudeBodyguard' -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName 'ClaudeDesktopGuardian' -Action $appAction -Trigger $trigger -Settings $taskSettings -Force | Out-Null
-Register-ScheduledTask -TaskName 'ClaudeDesktopGuardian.Helper' -Action $helperAction -Trigger $trigger -Settings $taskSettings -RunLevel Highest -Force | Out-Null
-Start-ScheduledTask -TaskName 'ClaudeDesktopGuardian.Helper'
-Start-ScheduledTask -TaskName 'ClaudeDesktopGuardian'
+Register-ScheduledTask -TaskName 'claude-damn' -Action $appAction -Trigger $trigger -Settings $taskSettings -Force | Out-Null
+Register-ScheduledTask -TaskName 'claude-damn.Helper' -Action $helperAction -Trigger $trigger -Settings $taskSettings -RunLevel Highest -Force | Out-Null
+if ($previous) {
+    foreach ($oldTask in @($previous, "$previous.Helper")) {
+        $task = Get-ScheduledTask -TaskName $oldTask -TaskPath '\' -ErrorAction SilentlyContinue
+        if ($task -and $task.Actions.Count -eq 1 -and
+            $task.Actions[0].Execute -in @((Join-Path $installRoot "$previous.App.exe"), (Join-Path $installRoot "$previous.Helper.exe"))) {
+            Unregister-ScheduledTask -TaskName $oldTask -TaskPath '\' -Confirm:$false
+        }
+    }
+}
+Start-ScheduledTask -TaskName 'claude-damn.Helper'
+Start-ScheduledTask -TaskName 'claude-damn'
 
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($shortcutPath)

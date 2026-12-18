@@ -2,7 +2,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Windows.Threading;
-using ClaudeDesktopGuardian.Core;
+using ClaudeDamn.Core;
 
 internal static class UiResponsivenessTests
 {
@@ -39,7 +39,7 @@ internal static class UiResponsivenessTests
 
     private static async Task CheckEngineAsync(Dispatcher dispatcher, ICollection<string> failures)
     {
-        var config = new GuardianConfig(ExpectedExitIp: "203.0.113.10", ExpectedExitCountry: "US");
+        var config = new ClaudeDamnConfig(ExpectedExitIp: "203.0.113.10", ExpectedExitCountry: "US");
         var snapshot = await new ExtendedFakeProbe().CaptureNetworkAsync(
             config, Array.Empty<ProcessInfo>(), true, CancellationToken.None);
         foreach (var kind in new[] { "full", "light", "single" })
@@ -49,17 +49,17 @@ internal static class UiResponsivenessTests
             var probe = new BlockingProbe(dispatcher, entered, releaseProbe, snapshot);
             var inspector = new ThreadRecordingInspector(dispatcher);
             var browser = new ThreadRecordingBrowser(dispatcher);
-            var engine = new GuardianCheckEngine(probe, inspector, browser);
+            var engine = new ClaudeDamnCheckEngine(probe, inspector, browser);
             var heartbeat = Task.Run(async () =>
             {
                 await entered.Task;
                 await dispatcher.InvokeAsync(() => releaseProbe.Set());
             });
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var previous = new GuardianReport(DateTimeOffset.UtcNow, Array.Empty<CheckResult>(),
+            var previous = new ClaudeDamnReport(DateTimeOffset.UtcNow, Array.Empty<CheckResult>(),
                 probe.Snapshot, Array.Empty<ProcessInfo>());
             var report = kind == "single"
-                ? await engine.RunSingleCheckAsync(previous, GuardianCheckIds.WebRtc, config, timeout.Token)
+                ? await engine.RunSingleCheckAsync(previous, ClaudeDamnCheckIds.WebRtc, config, timeout.Token)
                 : await engine.RunAsync(config, full: kind == "full", timeout.Token);
             await heartbeat;
             if (inspector.RanOnUi || probe.RanOnUi || !probe.HeartbeatWhileProbing)
@@ -81,7 +81,7 @@ internal static class UiResponsivenessTests
     {
         foreach (var kind in new[] { "enabled", "disabled", "timeout", "cancel" })
         {
-            var pipeName = "guardian-ui-regression-" + Guid.NewGuid().ToString("N");
+            var pipeName = "claude-damn-ui-regression-" + Guid.NewGuid().ToString("N");
             using var serverLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             using var callerLifetime = new CancellationTokenSource();
             await using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
@@ -158,7 +158,7 @@ internal static class UiResponsivenessTests
         internal bool HeartbeatWhileProbing { get; private set; }
         internal bool UsedSingleCheck { get; private set; }
 
-        public Task<NetworkSnapshot> CaptureNetworkAsync(GuardianConfig config,
+        public Task<NetworkSnapshot> CaptureNetworkAsync(ClaudeDamnConfig config,
             IReadOnlyList<ProcessInfo> protectedProcesses, bool full, CancellationToken cancellationToken)
         {
             RanOnUi = dispatcher.CheckAccess();
@@ -168,7 +168,7 @@ internal static class UiResponsivenessTests
         }
 
         public Task<NetworkSnapshot> CaptureSingleCheckAsync(NetworkSnapshot previous, string checkId,
-            GuardianConfig config, IReadOnlyList<ProcessInfo> protectedProcesses, CancellationToken cancellationToken)
+            ClaudeDamnConfig config, IReadOnlyList<ProcessInfo> protectedProcesses, CancellationToken cancellationToken)
         {
             UsedSingleCheck = true;
             return CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);

@@ -1,17 +1,18 @@
 param(
-    [Parameter(Mandatory)][string]$PublishDir
+    [Parameter(Mandatory)][string]$PublishDir,
+    [string]$InstallId = 'claude-damn'
 )
 
 $ErrorActionPreference = 'Stop'
-$cli = Join-Path $PublishDir 'ClaudeDesktopGuardian.Cli.exe'
+$cli = Join-Path $PublishDir "$InstallId.Cli.exe"
 $helpText = & $cli --help
 if ($LASTEXITCODE) { throw 'Packaged CLI failed to start.' }
 foreach ($name in @('routing-preview','routing-scope','routing-simulate','routing-acceptance','network-history','claude-routing')) {
     if (-not ($helpText -match [regex]::Escape($name))) { throw "Missing CLI command $name" }
 }
 
-$sample = Join-Path ([IO.Path]::GetTempPath()) ('guardian-routing-' + [guid]::NewGuid().ToString('N') + '.json')
-function Test-GuardianRoutingCommand([string]$Command, [object]$Payload, [int]$ExpectedCode) {
+$sample = Join-Path ([IO.Path]::GetTempPath()) ('claude-damn-routing-' + [guid]::NewGuid().ToString('N') + '.json')
+function Test-ClaudeDamnRoutingCommand([string]$Command, [object]$Payload, [int]$ExpectedCode) {
     [IO.File]::WriteAllText($sample, ($Payload | ConvertTo-Json -Depth 8 -Compress))
     $result = & $cli $Command $sample
     if ($LASTEXITCODE -ne $ExpectedCode) {
@@ -46,17 +47,17 @@ try {
         if ($expected -eq 'A') {
             $run.Observations += @{ Id=$scenario; Source='receiver'; Result='A'; Time='2026-12-13T00:00:03Z' }
         }
-        if ($scenario -eq 'first') { Test-GuardianRoutingCommand 'routing-acceptance' $run 2 }
+        if ($scenario -eq 'first') { Test-ClaudeDamnRoutingCommand 'routing-acceptance' $run 2 }
     }
-    Test-GuardianRoutingCommand 'routing-acceptance' $run 0
+    Test-ClaudeDamnRoutingCommand 'routing-acceptance' $run 0
     $run.Observations += @{ Id=''; Source='alternate'; Result='B'; Time='2026-12-13T00:00:03Z' }
-    Test-GuardianRoutingCommand 'routing-acceptance' $run 1
-    Test-GuardianRoutingCommand 'routing-simulate' @{ mode='tunnel' } 2
-    Test-GuardianRoutingCommand 'routing-simulate' @{
+    Test-ClaudeDamnRoutingCommand 'routing-acceptance' $run 1
+    Test-ClaudeDamnRoutingCommand 'routing-simulate' @{ mode='tunnel' } 2
+    Test-ClaudeDamnRoutingCommand 'routing-simulate' @{
         mode='rule'
         rules=@(@{ type='Domain'; payload='assets.claudemcpcontent.com'; proxy='DIRECT' })
     } 1
-    Test-GuardianRoutingCommand 'routing-simulate' @{ mode='global'; proxies=@{ GLOBAL=@{ type='WireGuard' } } } 0
+    Test-ClaudeDamnRoutingCommand 'routing-simulate' @{ mode='global'; proxies=@{ GLOBAL=@{ type='WireGuard' } } } 0
 }
 finally {
     if (Test-Path -LiteralPath $sample -PathType Leaf) { Remove-Item -LiteralPath $sample -Force }

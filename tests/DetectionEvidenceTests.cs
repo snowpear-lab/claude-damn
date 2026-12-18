@@ -1,6 +1,6 @@
-using ClaudeDesktopGuardian.App;
-using ClaudeDesktopGuardian.Core;
-using ClaudeDesktopGuardian.Helper;
+using ClaudeDamn.App;
+using ClaudeDamn.Core;
+using ClaudeDamn.Helper;
 using System.Net;
 using System.IO;
 using System.Net.NetworkInformation;
@@ -16,34 +16,34 @@ internal static class DetectionEvidenceTests
         new[] { new DestinationRoute("203.0.113.10", 27, 27, true) };
 
     public static IReadOnlyDictionary<string, CollectionObservation> HealthyObservations() =>
-        new[] { GuardianCheckIds.DefaultRoute, GuardianCheckIds.ActiveConnections, GuardianCheckIds.Dns,
-                GuardianCheckIds.Ipv6, GuardianCheckIds.ClaudeDomains, GuardianCheckIds.EgressIp }
+        new[] { ClaudeDamnCheckIds.DefaultRoute, ClaudeDamnCheckIds.ActiveConnections, ClaudeDamnCheckIds.Dns,
+                ClaudeDamnCheckIds.Ipv6, ClaudeDamnCheckIds.ClaudeDomains, ClaudeDamnCheckIds.EgressIp }
             .ToDictionary(id => id, _ => new CollectionObservation(true, DateTimeOffset.UtcNow));
 
     public static async Task RunAsync(List<string> failures)
     {
         void Check(bool condition, string message) { if (!condition) failures.Add(message); }
-        var config = new GuardianConfig();
-        Check(!config.TcpOnlyEnabled && !JsonSerializer.Deserialize<GuardianConfig>("{}")!.TcpOnlyEnabled,
+        var config = new ClaudeDamnConfig();
+        Check(!config.TcpOnlyEnabled && !JsonSerializer.Deserialize<ClaudeDamnConfig>("{}")!.TcpOnlyEnabled,
             "新旧配置默认不启用 TCP-only");
         var healthy = await new ExtendedFakeProbe().CaptureNetworkAsync(config, Array.Empty<ProcessInfo>(), true, default);
         var probe = new SnapshotProbe(healthy);
-        var engine = new GuardianCheckEngine(probe, new FakeInspector());
-        async Task<CheckResult> Evaluate(string id, NetworkSnapshot snapshot, GuardianConfig? cfg = null)
+        var engine = new ClaudeDamnCheckEngine(probe, new FakeInspector());
+        async Task<CheckResult> Evaluate(string id, NetworkSnapshot snapshot, ClaudeDamnConfig? cfg = null)
         {
             probe.Snapshot = snapshot;
             return (await engine.RunAsync(cfg ?? config, true, default)).Checks.Single(check => check.Id == id);
         }
-        var emptyDns = await Evaluate(GuardianCheckIds.Dns, healthy with { ResolvedClaudeIps = Array.Empty<string>(), DnsProbeDetail = "" });
+        var emptyDns = await Evaluate(ClaudeDamnCheckIds.Dns, healthy with { ResolvedClaudeIps = Array.Empty<string>(), DnsProbeDetail = "" });
         Check(emptyDns.Status == CheckStatus.Unknown && emptyDns.Blocking, "空 DNS 结果不得误绿");
-        var emptyDnsDowngraded = await Evaluate(GuardianCheckIds.Dns,
+        var emptyDnsDowngraded = await Evaluate(ClaudeDamnCheckIds.Dns,
             healthy with { ResolvedClaudeIps = Array.Empty<string>(), DnsProbeDetail = "" },
             config with { AllowOptionalFailures = true });
         Check(emptyDnsDowngraded.Status == CheckStatus.Warn && !emptyDnsDowngraded.Blocking,
             "开启可选降级时，DNS 兜底空结果应与 DNS 失败分支一致降级为 Warn");
-        var malformedDns = await Evaluate(GuardianCheckIds.Dns, healthy with { ResolvedClaudeIps = new[] { "invalid" } });
+        var malformedDns = await Evaluate(ClaudeDamnCheckIds.Dns, healthy with { ResolvedClaudeIps = new[] { "invalid" } });
         Check(malformedDns.Status == CheckStatus.Unknown, "非法 DNS 地址不得误绿");
-        foreach (var id in new[] { GuardianCheckIds.ActiveConnections, GuardianCheckIds.Ipv6, GuardianCheckIds.DefaultRoute })
+        foreach (var id in new[] { ClaudeDamnCheckIds.ActiveConnections, ClaudeDamnCheckIds.Ipv6, ClaudeDamnCheckIds.DefaultRoute })
         {
             var observations = new Dictionary<string, CollectionObservation>(healthy.Observations!)
             { [id] = new(false, DateTimeOffset.UtcNow, "synthetic-native-error") };
@@ -51,9 +51,9 @@ internal static class DetectionEvidenceTests
             Check(result.Status == CheckStatus.Unknown && result.Blocking, id + " 读取失败必须 Unknown 并阻断");
             Check(result.Evidence["collection_error"] == "synthetic-native-error", id + " 应保留采集错误");
         }
-        var emptyConnections = await Evaluate(GuardianCheckIds.ActiveConnections, healthy);
+        var emptyConnections = await Evaluate(ClaudeDamnCheckIds.ActiveConnections, healthy);
         Check(emptyConnections.Status == CheckStatus.Ok, "成功采集且无连接可通过");
-        var udp = await Evaluate(GuardianCheckIds.ActiveConnections, healthy with
+        var udp = await Evaluate(ClaudeDamnCheckIds.ActiveConnections, healthy with
         { UdpEndpoints = new[] { new TransportEndpoint(1001, "UDP", "0.0.0.0", 12345) } });
         Check(udp.Evidence["udp_bound_endpoints"] == "1" && udp.Detail.Contains("不证明已经发送"),
             "UDP 端点不能冒充出站数据包");
@@ -62,7 +62,7 @@ internal static class DetectionEvidenceTests
                      ("200", CheckStatus.Ok), ("302", CheckStatus.Ok), ("401", CheckStatus.Ok),
                      ("403", CheckStatus.Warn), ("429", CheckStatus.Warn), ("500", CheckStatus.Warn) })
         {
-            var result = await Evaluate(GuardianCheckIds.ClaudeDomains,
+            var result = await Evaluate(ClaudeDamnCheckIds.ClaudeDomains,
                 healthy with { ClaudeHttps = ClaudeDomainCatalog.ProbeHosts.ToDictionary(host => host,
                     host => host == "api.anthropic.com" ? value : "200") },
                 config with { ClaudeDomains = new[] { "api.anthropic.com" } });
@@ -86,56 +86,56 @@ internal static class DetectionEvidenceTests
         };
         var warnOnlyReport = await engine.RunAsync(
             config with { IpReputation = new IpReputationConfig("https://rep.test/{ip}", "", 25, 7) }, true, default);
-        Check(warnOnlyReport.Checks.Single(c => c.Id == GuardianCheckIds.ClaudeDomains).Status == CheckStatus.Warn &&
-              warnOnlyReport.Checks.Single(c => c.Id == GuardianCheckIds.ClashRules).Status == CheckStatus.Warn &&
-              warnOnlyReport.Checks.Single(c => c.Id == GuardianCheckIds.IpRepProxy).Status == CheckStatus.Warn &&
+        Check(warnOnlyReport.Checks.Single(c => c.Id == ClaudeDamnCheckIds.ClaudeDomains).Status == CheckStatus.Warn &&
+              warnOnlyReport.Checks.Single(c => c.Id == ClaudeDamnCheckIds.ClashRules).Status == CheckStatus.Warn &&
+              warnOnlyReport.Checks.Single(c => c.Id == ClaudeDamnCheckIds.IpRepProxy).Status == CheckStatus.Warn &&
               ProtectionPolicyEvaluator.EvaluateLaunchGate(warnOnlyReport, false, false).Allowed &&
               ProtectionPolicyEvaluator.Evaluate(warnOnlyReport, false, false).Action == ProtectionAction.None,
             "OptionalResult 产生的 Warn（含 claude.ai=403、Clash 告警、信誉缺字段）默认不得阻断安全启动或急停 Claude");
         var blockOnWarnReport = await engine.RunAsync(config with { BlockOnWarning = true }, true, default);
         Check(!ProtectionPolicyEvaluator.EvaluateLaunchGate(blockOnWarnReport, false, false).Allowed,
             "显式开启 BlockOnWarning 时，OptionalResult 的 Warn 应按配置阻断启动");
-        var web401 = await Evaluate(GuardianCheckIds.ClaudeDomains,
+        var web401 = await Evaluate(ClaudeDamnCheckIds.ClaudeDomains,
             healthy with { ClaudeHttps = ClaudeDomainCatalog.ProbeHosts.ToDictionary(host => host,
                 host => host == "claude.ai" ? "401" : "200") },
             config with { ClaudeDomains = new[] { "claude.ai" } });
         Check(web401.Status == CheckStatus.Warn && !web401.Blocking, "仅预期 API 401 可作为正常的需认证响应，且 401 警告默认不阻断");
-        var partialHttps = await Evaluate(GuardianCheckIds.ClaudeDomains,
+        var partialHttps = await Evaluate(ClaudeDamnCheckIds.ClaudeDomains,
             healthy with { ClaudeHttps = new Dictionary<string, string> { ["api.anthropic.com"] = "200" } });
         Check(partialHttps.Status == CheckStatus.Unknown && partialHttps.Blocking &&
             partialHttps.Evidence["statuses"].Contains("claude.ai=missing") && partialHttps.Detail.Contains("通过 1/5"),
             "缺少必要域名响应时须标出缺项并保留已成功的结果");
         await VerifyHttpsDetails(healthy, warnOnlyReport, failures);
-        var disabled = await Evaluate(GuardianCheckIds.TcpOnlyPolicy, healthy);
+        var disabled = await Evaluate(ClaudeDamnCheckIds.TcpOnlyPolicy, healthy);
         Check(disabled.Status == CheckStatus.Skip && !disabled.Blocking, "TCP-only 默认关闭显示 Skip");
         foreach (var (state, expected) in new[] { ("active", CheckStatus.Ok), ("off", CheckStatus.Fail),
                      ("stale", CheckStatus.Fail), ("invalid", CheckStatus.Fail), ("unknown", CheckStatus.Unknown), ("", CheckStatus.Unknown) })
         {
-            var result = await Evaluate(GuardianCheckIds.TcpOnlyPolicy, healthy with { TcpOnlyState = state },
+            var result = await Evaluate(ClaudeDamnCheckIds.TcpOnlyPolicy, healthy with { TcpOnlyState = state },
                 config with { TcpOnlyEnabled = true, AllowOptionalFailures = true });
             Check(result.Status == expected && result.Blocking, "TCP-only " + state + " 不可被可选降级设置绕过");
         }
-        var oldHelper = await Evaluate(GuardianCheckIds.TcpOnlyPolicy, healthy with { TcpOnlyState = null },
+        var oldHelper = await Evaluate(ClaudeDamnCheckIds.TcpOnlyPolicy, healthy with { TcpOnlyState = null },
             config with { TcpOnlyEnabled = true });
         Check(oldHelper.Status == CheckStatus.Unknown, "旧助手缺字段必须 Unknown");
         foreach (var effective in new bool?[] { false, null })
         {
-            var result = await Evaluate(GuardianCheckIds.FirewallReadiness, healthy with { FirewallPolicyEffective = effective });
+            var result = await Evaluate(ClaudeDamnCheckIds.FirewallReadiness, healthy with { FirewallPolicyEffective = effective });
             Check(result.Status == (effective == false ? CheckStatus.Fail : CheckStatus.Unknown), "失效或未读取的防火墙策略不得通过");
         }
         var specificRoute = healthy with { DestinationRoutes = new[]
             { new DestinationRoute("203.0.113.11", 4, 27, true) }, AdapterHasDefaultRoute = true };
-        Check((await Evaluate(GuardianCheckIds.DefaultRoute, specificRoute)).Status == CheckStatus.Fail,
+        Check((await Evaluate(ClaudeDamnCheckIds.DefaultRoute, specificRoute)).Status == CheckStatus.Fail,
             "更具体的物理接口路由必须覆盖看似正常的默认路由判定");
         var singleBaseline = await engine.RunAsync(config, true, default);
         probe.Snapshot = specificRoute;
-        var singleUpdated = await engine.RunSingleCheckAsync(singleBaseline, GuardianCheckIds.Dns, config, default);
-        Check(singleUpdated.Checks.Single(check => check.Id == GuardianCheckIds.DefaultRoute).Status == CheckStatus.Fail,
+        var singleUpdated = await engine.RunSingleCheckAsync(singleBaseline, ClaudeDamnCheckIds.Dns, config, default);
+        Check(singleUpdated.Checks.Single(check => check.Id == ClaudeDamnCheckIds.DefaultRoute).Status == CheckStatus.Fail,
             "单项复检刷新依赖后不得保留已失效路由的旧绿色结果");
         var observed = DateTimeOffset.Parse("2026-11-01T00:00:00Z");
         var cached = new Dictionary<string, CollectionObservation>(healthy.Observations!)
-        { [GuardianCheckIds.Dns] = new(true, observed, IsCached: true) };
-        var cachedDns = await Evaluate(GuardianCheckIds.Dns, healthy with { Observations = cached });
+        { [ClaudeDamnCheckIds.Dns] = new(true, observed, IsCached: true) };
+        var cachedDns = await Evaluate(ClaudeDamnCheckIds.Dns, healthy with { Observations = cached });
         Check(cachedDns.ObservedAt == observed && cachedDns.IsCached && cachedDns.Evidence["cached"] == "true",
             "复用证据应保留真实观测时间，不能刷新成当前时间");
         Check(!EvidenceFreshness.NeedsEgressRefresh(observed.AddSeconds(59), new(true, observed), "203.0.113.10") &&
@@ -159,24 +159,24 @@ internal static class DetectionEvidenceTests
             check.Detail.IndexOf("本轮检查超时", StringComparison.Ordinal) ==
             check.Detail.LastIndexOf("本轮检查超时", StringComparison.Ordinal)),
             "连续超时不得重复拼接旧证据前缀");
-        var singleFailed = EvidenceFreshness.AfterSingleCheckFailure(beforeTimeout, GuardianCheckIds.Asn, 25_001, true);
-        Check(singleFailed.Checks.Single(check => check.Id == GuardianCheckIds.Asn).Status == CheckStatus.Unknown &&
-              singleFailed.Checks.Single(check => check.Id == GuardianCheckIds.EgressIp).Status == CheckStatus.Ok &&
+        var singleFailed = EvidenceFreshness.AfterSingleCheckFailure(beforeTimeout, ClaudeDamnCheckIds.Asn, 25_001, true);
+        Check(singleFailed.Checks.Single(check => check.Id == ClaudeDamnCheckIds.Asn).Status == CheckStatus.Unknown &&
+              singleFailed.Checks.Single(check => check.Id == ClaudeDamnCheckIds.EgressIp).Status == CheckStatus.Ok &&
               ProtectionPolicyEvaluator.EvaluateLaunchGate(singleFailed, false, false).Allowed &&
               ProtectionPolicyEvaluator.Evaluate(singleFailed, false, false).Action == ProtectionAction.None,
             "可选检查单项复检超时只应影响目标项，不得污染硬检查或急停 Claude");
         Check(!ProtectionPolicyEvaluator.EvaluateLaunchGate(afterTimeout, false, false).Allowed,
             "超时后旧证据不能继续允许启动");
-        var confirmed = beforeTimeout with { Checks = beforeTimeout.Checks.Select(check => check.Id == GuardianCheckIds.WebRtc
+        var confirmed = beforeTimeout with { Checks = beforeTimeout.Checks.Select(check => check.Id == ClaudeDamnCheckIds.WebRtc
             ? check with { Status = CheckStatus.Fail, Blocking = true } : check).ToArray() };
         Check(EvidenceFreshness.AfterTimeout(confirmed, 45_001).HasConfirmedWebRtcLeak &&
-              EvidenceFreshness.AfterSingleCheckFailure(confirmed, GuardianCheckIds.WebRtc, 25_001, true).HasConfirmedWebRtcLeak,
+              EvidenceFreshness.AfterSingleCheckFailure(confirmed, ClaudeDamnCheckIds.WebRtc, 25_001, true).HasConfirmedWebRtcLeak,
             "采集超时不得把确认的 WebRTC 泄漏降级为 Unknown");
         var browser = new CountingBrowserProbe(new(true, "complete", true, Array.Empty<WebRtcCandidate>(), "synthetic"));
-        var contextEngine = new GuardianCheckEngine(probe, new FakeInspector(), browser);
+        var contextEngine = new ClaudeDamnCheckEngine(probe, new FakeInspector(), browser);
         var initialContext = await contextEngine.RunAsync(config, true, default);
         probe.Snapshot = healthy with { ContextChanged = true, ExitIp = "203.0.113.11", NetworkContext = "new-synthetic-context" };
-        var newContext = await contextEngine.RunSingleCheckAsync(initialContext, GuardianCheckIds.Dns, config, default);
+        var newContext = await contextEngine.RunSingleCheckAsync(initialContext, ClaudeDamnCheckIds.Dns, config, default);
         Check(browser.ProbeCount == 2 && newContext.Checks.Count == 24, "网络上下文变化时单项复检须刷新 ICE 依赖并保留 24 项");
         probe.Snapshot = specificRoute;
         await contextEngine.RunAsync(config, true, default);
@@ -270,7 +270,7 @@ internal static class DetectionEvidenceTests
         var installedPaths = new[] { installation.Version1 };
         var executor = new WindowsHelperSystemExecutor(firewall, () =>
             new ClaudeInstallation("", "", "", installedPaths, "", null));
-        var group = "ClaudeDesktopGuardian.synthetic.TcpOnly";
+        var group = "claude-damn.synthetic.TcpOnly";
         var enabled = await executor.EnableTcpOnlyAsync(group);
         Check(enabled.State == "active", "TCP-only 应能创建并读回规则");
         var expectedRule = firewall.Rules.Single();
@@ -326,7 +326,7 @@ internal static class DetectionEvidenceTests
         Check((await msix.EnableTcpOnlyAsync(group)).State == "active" && msixStore.Rules.Count == 2 &&
               msixStore.Rules.Any(rule => rule.Application == "" && rule.PackageSid.StartsWith("S-1-15-2-")),
             "MSIX 包 SID 与 EXE 身份必须同时覆盖");
-        var blockGroup = "ClaudeDesktopGuardian.synthetic";
+        var blockGroup = "claude-damn.synthetic";
         var blockRuleName = blockGroup + "." + HelperCommandDispatcher.HashPath(installation.Version2);
         await msix.AddFirewallBlockRuleAsync(blockRuleName, blockGroup, installation.Version2);
         await msix.AddFirewallPackageBlockRuleAsync(blockGroup);
@@ -391,7 +391,7 @@ internal static class DetectionEvidenceTests
 
         // Auto-refresh stale WFP on reconnect + one-click recovery policy refresh gates
         var strictCfg = config with { WfpStrictEnabled = true, TcpOnlyEnabled = true };
-        var staleWfpReport = new GuardianReport(
+        var staleWfpReport = new ClaudeDamnReport(
             DateTimeOffset.UtcNow,
             Array.Empty<CheckResult>(),
             healthy with
@@ -431,20 +431,20 @@ internal static class DetectionEvidenceTests
         var guiCfgPath = Path.Combine(Path.GetTempPath(), "cdg-gui-tcponly-" + Guid.NewGuid().ToString("N") + ".json");
         try
         {
-            var guiStore = new GuardianConfigStore(guiCfgPath);
-            var enabledStart = guiStore.Save(new GuardianConfig(TcpOnlyEnabled: true));
+            var guiStore = new ClaudeDamnConfigStore(guiCfgPath);
+            var enabledStart = guiStore.Save(new ClaudeDamnConfig(TcpOnlyEnabled: true));
             var helperCalls = new List<string>();
             var disableThrew = false;
             try
             {
-                await ClaudeDesktopGuardian.App.MainWindow.SaveConfigWithTcpOnlyTransitionAsync(
+                await ClaudeDamn.App.MainWindow.SaveConfigWithTcpOnlyTransitionAsync(
                     enabledStart,
                     enabledStart with { TcpOnlyEnabled = false },
                     guiStore,
                     cmd =>
                     {
                         helperCalls.Add(cmd);
-                        return Task.FromResult(new ClaudeDesktopGuardian.App.HelperCallResult(false, "助手离线", null));
+                        return Task.FromResult(new ClaudeDamn.App.HelperCallResult(false, "助手离线", null));
                     });
             }
             catch (InvalidOperationException)
@@ -454,36 +454,36 @@ internal static class DetectionEvidenceTests
             Check(disableThrew && guiStore.Load().TcpOnlyEnabled && helperCalls.SequenceEqual(new[] { "tcp-only-disable" }),
                 "GUI 关闭 TCP-only 清理失败时不得先将配置写成 false 掩盖残留规则");
 
-            var (disabledSaved, disabledNotice) = await ClaudeDesktopGuardian.App.MainWindow.SaveConfigWithTcpOnlyTransitionAsync(
+            var (disabledSaved, disabledNotice) = await ClaudeDamn.App.MainWindow.SaveConfigWithTcpOnlyTransitionAsync(
                 enabledStart,
                 enabledStart with { TcpOnlyEnabled = false },
                 guiStore,
                 cmd =>
                 {
                     helperCalls.Add(cmd);
-                    return Task.FromResult(new ClaudeDesktopGuardian.App.HelperCallResult(true, "已清理", null));
+                    return Task.FromResult(new ClaudeDamn.App.HelperCallResult(true, "已清理", null));
                 });
             Check(!disabledSaved.TcpOnlyEnabled && !guiStore.Load().TcpOnlyEnabled && disabledNotice.Contains("已清理", StringComparison.Ordinal),
                 "GUI 关闭 TCP-only 确认清理后应落盘 false");
 
-            var (reEnabledSaved, reEnabledNotice) = await ClaudeDesktopGuardian.App.MainWindow.SaveConfigWithTcpOnlyTransitionAsync(
+            var (reEnabledSaved, reEnabledNotice) = await ClaudeDamn.App.MainWindow.SaveConfigWithTcpOnlyTransitionAsync(
                 disabledSaved,
                 disabledSaved with { TcpOnlyEnabled = true },
                 guiStore,
                 cmd =>
                 {
                     helperCalls.Add(cmd);
-                    return Task.FromResult(new ClaudeDesktopGuardian.App.HelperCallResult(false, "助手离线", null));
+                    return Task.FromResult(new ClaudeDamn.App.HelperCallResult(false, "助手离线", null));
                 });
             Check(reEnabledSaved.TcpOnlyEnabled && guiStore.Load().TcpOnlyEnabled && reEnabledNotice.Contains("未确认", StringComparison.Ordinal),
                 "GUI 启用 TCP-only 应保持 Fail-Closed 先落盘 true 并提示助手未确认");
 
-            var appVersion = typeof(ClaudeDesktopGuardian.App.MainWindow).Assembly.GetName().Version;
+            var appVersion = typeof(ClaudeDamn.App.MainWindow).Assembly.GetName().Version;
             Check(appVersion is not null && appVersion >= new Version(1, 0, 5),
                 $"本地构建程序集版本不得回落为 1.0.0（实际 {appVersion}）");
 
             // Helper reconnect timezone preservation & immediate re-sync regression (same network context)
-            var activeTzReport = new GuardianReport(
+            var activeTzReport = new ClaudeDamnReport(
                 DateTimeOffset.UtcNow,
                 Array.Empty<CheckResult>(),
                 healthy with
@@ -514,7 +514,7 @@ internal static class DetectionEvidenceTests
                   !ProtectionPolicyEvaluator.ShouldSyncTimezoneAfterReconnect(true, config, activeTzReport) &&
                   !ProtectionPolicyEvaluator.ShouldSyncTimezoneAfterReconnect(
                       true,
-                      config with { DisabledOptionalChecks = new[] { GuardianCheckIds.Timezone } },
+                      config with { DisabledOptionalChecks = new[] { ClaudeDamnCheckIds.Timezone } },
                       driftedTzReport),
                 "同网络上下文重连后若系统时区偏离出口时区，须立即重新同步（除非用户禁用了时区检查）");
 
@@ -533,13 +533,13 @@ internal static class DetectionEvidenceTests
                   !guiStore.TryReloadIfChanged(ref cfgFp, out _),
                 "CLI/外部更新 config.json 后 TryReloadIfChanged 必须检测到变化并加载最新信誉源与策略");
 
-            var staleUiBaseline = new GuardianConfig(TcpOnlyEnabled: true, IpReputation: null);
-            var diskAfterCli = new GuardianConfig(
+            var staleUiBaseline = new ClaudeDamnConfig(TcpOnlyEnabled: true, IpReputation: null);
+            var diskAfterCli = new ClaudeDamnConfig(
                 TcpOnlyEnabled: true,
                 BlockOnWarning: true,
                 IpReputation: new IpReputationConfig("https://api.ipquery.io/{ip}", "SECRET-KEY", 25, 7));
             var uiToggledTcpOnly = staleUiBaseline with { TcpOnlyEnabled = false, IpReputation = null };
-            var mergedPreserve = ClaudeDesktopGuardian.App.MainWindow.MergeUiEditsOverLatestConfig(
+            var mergedPreserve = ClaudeDamn.App.MainWindow.MergeUiEditsOverLatestConfig(
                 staleUiBaseline,
                 diskAfterCli,
                 uiToggledTcpOnly);
@@ -550,7 +550,7 @@ internal static class DetectionEvidenceTests
                 "GUI 在旧表单状态下仅修改 TCP-only 保存时，不得覆盖 CLI 刚写入的 IP 信誉源与非 UI 字段");
 
             var uiExplicitClear = diskAfterCli with { IpReputation = null };
-            var mergedClear = ClaudeDesktopGuardian.App.MainWindow.MergeUiEditsOverLatestConfig(
+            var mergedClear = ClaudeDamn.App.MainWindow.MergeUiEditsOverLatestConfig(
                 diskAfterCli,
                 diskAfterCli,
                 uiExplicitClear);
@@ -561,7 +561,7 @@ internal static class DetectionEvidenceTests
             {
                 IpReputation = new IpReputationConfig("https://api.ipquery.io/{ip}", "", 40, 14)
             };
-            var mergedThreshold = ClaudeDesktopGuardian.App.MainWindow.MergeUiEditsOverLatestConfig(
+            var mergedThreshold = ClaudeDamn.App.MainWindow.MergeUiEditsOverLatestConfig(
                 diskAfterCli,
                 diskAfterCli,
                 uiUpdatedThreshold);
@@ -586,14 +586,14 @@ internal static class DetectionEvidenceTests
         }
     }
 
-    private static async Task VerifyHttpsDetails(NetworkSnapshot healthy, GuardianReport warning, List<string> failures)
+    private static async Task VerifyHttpsDetails(NetworkSnapshot healthy, ClaudeDamnReport warning, List<string> failures)
     {
-        const string id = GuardianCheckIds.ClaudeDomains;
-        var config = new GuardianConfig();
+        const string id = ClaudeDamnCheckIds.ClaudeDomains;
+        var config = new ClaudeDamnConfig();
         void Check(bool condition, string message) { if (!condition) failures.Add(message); }
-        MonitorRow Row(GuardianReport report) => new MonitorSnapshot(report, config).Rows.Single(row => row.Check.Id == id);
+        MonitorRow Row(ClaudeDamnReport report) => new MonitorSnapshot(report, config).Rows.Single(row => row.Check.Id == id);
         var probe = new SnapshotProbe(healthy);
-        var engine = new GuardianCheckEngine(probe, new FakeInspector());
+        var engine = new ClaudeDamnCheckEngine(probe, new FakeInspector());
         var normal = Row(await engine.RunAsync(config, true, default));
         Check(normal.Check.Status == CheckStatus.Ok && normal.Value == "5/5" &&
             normal.Check.HttpsResults!.Any(result => result.Code == "401" && result.Status == CheckStatus.Ok),
@@ -606,14 +606,14 @@ internal static class DetectionEvidenceTests
                 ["api.anthropic.com"] = "1.1.1.1", ["cdn.claude.ai"] = "8.8.8.8"
             })
         };
-        var expanded = Row(await new GuardianCheckEngine(new SnapshotProbe(expandedNetwork), new FakeInspector())
+        var expanded = Row(await new ClaudeDamnCheckEngine(new SnapshotProbe(expandedNetwork), new FakeInspector())
             .RunAsync(config, true, default));
         Check(expanded.Value == "出口异常" && expanded.Check.Status == CheckStatus.Warn &&
             expanded.Check.Detail.Contains("可达 6/6") && expanded.Check.Detail.Contains("出口一致 1/2") &&
             expanded.Check.Detail.Contains("未验证 4") && expanded.Check.Detail.Contains("出口异常 1") &&
             expanded.Check.HttpsResults!.Any(r => r.Domain == "cdn.claude.ai" && r.Code == "404" && r.ExitMatches == false),
             "扩展 HTTPS 必须区分响应、出口不一致和无回显");
-        var noEcho = Row(await new GuardianCheckEngine(new SnapshotProbe(healthy with
+        var noEcho = Row(await new ClaudeDamnCheckEngine(new SnapshotProbe(healthy with
         {
             DomainExits = new DomainExitEvidence("1.1.1.1", false, new Dictionary<string, string>())
         }), new FakeInspector()).RunAsync(config, true, default));
@@ -696,9 +696,9 @@ internal static class DetectionEvidenceTests
     private sealed class SnapshotProbe(NetworkSnapshot snapshot) : IEnvironmentProbe, ISingleCheckProbe
     {
         public NetworkSnapshot Snapshot { get; set; } = snapshot;
-        public Task<NetworkSnapshot> CaptureNetworkAsync(GuardianConfig config, IReadOnlyList<ProcessInfo> processes,
+        public Task<NetworkSnapshot> CaptureNetworkAsync(ClaudeDamnConfig config, IReadOnlyList<ProcessInfo> processes,
             bool full, CancellationToken token) => Task.FromResult(Snapshot);
-        public Task<NetworkSnapshot> CaptureSingleCheckAsync(NetworkSnapshot previous, string id, GuardianConfig config,
+        public Task<NetworkSnapshot> CaptureSingleCheckAsync(NetworkSnapshot previous, string id, ClaudeDamnConfig config,
             IReadOnlyList<ProcessInfo> processes, CancellationToken token) => Task.FromResult(Snapshot);
     }
 
@@ -721,7 +721,7 @@ internal static class DetectionEvidenceTests
 
     private sealed class SyntheticInstallation : IDisposable
     {
-        private readonly string _root = Path.Combine(Path.GetTempPath(), "guardian-evidence-" + Guid.NewGuid().ToString("N"));
+        private readonly string _root = Path.Combine(Path.GetTempPath(), "claude-damn-evidence-" + Guid.NewGuid().ToString("N"));
         public string Version1 => Path.Combine(_root, "Claude", "app-1", "Claude.exe");
         public string Version2 => Path.Combine(_root, "Claude", "app-2", "Claude.exe");
         public SyntheticInstallation()

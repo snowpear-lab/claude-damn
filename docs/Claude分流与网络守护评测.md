@@ -7,9 +7,9 @@
 在仓库根目录使用 Windows 和 .NET 8，保留命令退出码及失败项。
 
 ```powershell
-dotnet run --project tests/ClaudeDesktopGuardian.Tests.csproj -c Release -- --routing
-dotnet run --project tests/ClaudeDesktopGuardian.Tests.csproj -c Release
-dotnet build src/ClaudeDesktopGuardian.Cli/ClaudeDesktopGuardian.Cli.csproj -c Release
+dotnet run --project tests/claude-damn.Tests.csproj -c Release -- --routing
+dotnet run --project tests/claude-damn.Tests.csproj -c Release
+dotnet build src/claude-damn.Cli/claude-damn.Cli.csproj -c Release
 git diff --check
 ```
 

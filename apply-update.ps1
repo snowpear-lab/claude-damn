@@ -31,11 +31,11 @@ function Test-PathWithin([string]$Root, [string]$Candidate) {
     return $fullCandidate.StartsWith($fullRoot + '\', [StringComparison]::OrdinalIgnoreCase)
 }
 
-function Get-InstalledGuardianProcesses {
+function Get-InstalledClaudeDamnProcesses {
     $names = @(
-        'ClaudeDesktopGuardian.App.exe',
-        'ClaudeDesktopGuardian.Helper.exe',
-        'ClaudeDesktopGuardian.Cli.exe'
+        'claude-damn.App.exe',
+        'claude-damn.Helper.exe',
+        'claude-damn.Cli.exe'
     )
     return @(Get-CimInstance Win32_Process | Where-Object {
         $_.Name -in $names -and
@@ -45,7 +45,7 @@ function Get-InstalledGuardianProcesses {
 }
 
 function Start-PreviousTasks {
-    foreach ($taskName in @('ClaudeDesktopGuardian.Helper', 'ClaudeDesktopGuardian')) {
+    foreach ($taskName in @('claude-damn.Helper', 'claude-damn')) {
         if ($taskNames -contains $taskName -and $taskEnabled[$taskName]) {
             Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
         }
@@ -73,27 +73,27 @@ try {
     }
 
     $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $ParentProcessId"
-    $expectedAppPath = Join-Path $installRoot 'ClaudeDesktopGuardian.App.exe'
+    $expectedAppPath = Join-Path $installRoot 'claude-damn.App.exe'
     if (-not $parent -or [string]::IsNullOrWhiteSpace($parent.ExecutablePath) -or
         -not [StringComparer]::OrdinalIgnoreCase.Equals(
             [IO.Path]::GetFullPath($parent.ExecutablePath), $expectedAppPath)) {
-        throw '更新请求的 Guardian 进程无效。'
+        throw '更新请求的 claude-damn 进程无效。'
     }
 
     $ownerSidResult = Invoke-CimMethod -InputObject $parent -MethodName GetOwnerSid
     $ownerProfile = Get-CimInstance Win32_UserProfile -Filter "SID = '$($ownerSidResult.Sid)'"
     if (-not $ownerProfile -or [string]::IsNullOrWhiteSpace($ownerProfile.LocalPath)) {
-        throw '无法确认 Guardian 用户的更新目录。'
+        throw '无法确认 claude-damn 用户的更新目录。'
     }
 
-    $updatesRoot = [IO.Path]::GetFullPath((Join-Path $ownerProfile.LocalPath 'AppData\Local\ClaudeDesktopGuardian\updates')).TrimEnd('\')
+    $updatesRoot = [IO.Path]::GetFullPath((Join-Path $ownerProfile.LocalPath 'AppData\Local\claude-damn\updates')).TrimEnd('\')
     $packagePath = [IO.Path]::GetFullPath($PackagePath)
     $packageDirectory = [IO.Path]::GetDirectoryName($packagePath).TrimEnd('\')
     $packageName = [IO.Path]::GetFileName($packagePath)
     if (-not (Test-PathWithin $updatesRoot $packageDirectory) -or
         [IO.Path]::GetFileName($packageDirectory) -notmatch '^[0-9a-fA-F]{32}$' -or
-        $packageName -notmatch '^ClaudeDesktopGuardian-\d+\.\d+\.\d+-windows-x64\.zip$') {
-        throw '更新包不在 Guardian 的专属暂存目录中。'
+        $packageName -notmatch '^claude-damn-\d+\.\d+\.\d+-windows-x64\.zip$') {
+        throw '更新包不在 claude-damn 的专属暂存目录中。'
     }
 
     $readyPath = [IO.Path]::GetFullPath($ReadyPath)
@@ -120,10 +120,10 @@ try {
     catch {
     }
     if (Get-Process -Id $ParentProcessId -ErrorAction SilentlyContinue) {
-        throw 'Guardian 尚未安全退出，更新已取消。'
+        throw 'claude-damn 尚未安全退出，更新已取消。'
     }
 
-    foreach ($taskName in @('ClaudeDesktopGuardian', 'ClaudeDesktopGuardian.Helper')) {
+    foreach ($taskName in @('claude-damn', 'claude-damn.Helper')) {
         $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
         if ($task) {
             $taskNames += $taskName
@@ -133,22 +133,22 @@ try {
         }
     }
 
-    $activeProcesses = Get-InstalledGuardianProcesses
-    if ($activeProcesses | Where-Object { $_.Name -in @('ClaudeDesktopGuardian.App.exe', 'ClaudeDesktopGuardian.Cli.exe') }) {
-        throw '其他 Guardian 界面或 CLI 进程仍在运行，更新已取消。'
+    $activeProcesses = Get-InstalledClaudeDamnProcesses
+    if ($activeProcesses | Where-Object { $_.Name -in @('claude-damn.App.exe', 'claude-damn.Cli.exe') }) {
+        throw '其他 claude-damn 界面或 CLI 进程仍在运行，更新已取消。'
     }
-    foreach ($helper in @($activeProcesses | Where-Object { $_.Name -eq 'ClaudeDesktopGuardian.Helper.exe' })) {
+    foreach ($helper in @($activeProcesses | Where-Object { $_.Name -eq 'claude-damn.Helper.exe' })) {
         Stop-Process -Id $helper.ProcessId -Force -ErrorAction SilentlyContinue
         Wait-Process -Id $helper.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
     }
     Start-Sleep -Milliseconds 500
-    if (Get-InstalledGuardianProcesses) {
-        throw 'Guardian 助手仍在运行，更新已取消。'
+    if (Get-InstalledClaudeDamnProcesses) {
+        throw 'claude-damn 助手仍在运行，更新已取消。'
     }
 
     $actualHash = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash
     if (-not [StringComparer]::OrdinalIgnoreCase.Equals($actualHash, $ExpectedSha256)) {
-        throw 'Guardian 退出后更新包已变化，SHA-256 复核失败。'
+        throw 'claude-damn 退出后更新包已变化，SHA-256 复核失败。'
     }
 
     $transactionId = [Guid]::NewGuid().ToString('N')
@@ -185,9 +185,9 @@ try {
 
     [IO.Compression.ZipFile]::ExtractToDirectory($packagePath, $newRoot)
     foreach ($requiredFile in @(
-        'ClaudeDesktopGuardian.App.exe',
-        'ClaudeDesktopGuardian.Helper.exe',
-        'ClaudeDesktopGuardian.Cli.exe',
+        'claude-damn.App.exe',
+        'claude-damn.Helper.exe',
+        'claude-damn.Cli.exe',
         'apply-update.ps1',
         'VERSION')) {
         if (-not (Test-Path -LiteralPath (Join-Path $newRoot $requiredFile) -PathType Leaf)) {
@@ -197,7 +197,7 @@ try {
 
     $version = (Get-Content -LiteralPath (Join-Path $newRoot 'VERSION') -Raw).Trim()
     if ($version -notmatch '^\d+\.\d+\.\d+$' -or
-        $packageName -ne "ClaudeDesktopGuardian-$version-windows-x64.zip") {
+        $packageName -ne "claude-damn-$version-windows-x64.zip") {
         throw '更新包版本号与资产名称不一致。'
     }
 
@@ -205,16 +205,16 @@ try {
     $backupMoved = $true
     Move-Item -LiteralPath $newRoot -Destination $installRoot
 
-    if ($taskNames -contains 'ClaudeDesktopGuardian.Helper') {
-        Set-ScheduledTask -TaskName 'ClaudeDesktopGuardian.Helper' -Action (
-            New-ScheduledTaskAction -Execute (Join-Path $installRoot 'ClaudeDesktopGuardian.Helper.exe')) | Out-Null
+    if ($taskNames -contains 'claude-damn.Helper') {
+        Set-ScheduledTask -TaskName 'claude-damn.Helper' -Action (
+            New-ScheduledTaskAction -Execute (Join-Path $installRoot 'claude-damn.Helper.exe')) | Out-Null
     }
-    if ($taskNames -contains 'ClaudeDesktopGuardian') {
-        Set-ScheduledTask -TaskName 'ClaudeDesktopGuardian' -Action (
-            New-ScheduledTaskAction -Execute (Join-Path $installRoot 'ClaudeDesktopGuardian.App.exe')) | Out-Null
+    if ($taskNames -contains 'claude-damn') {
+        Set-ScheduledTask -TaskName 'claude-damn' -Action (
+            New-ScheduledTaskAction -Execute (Join-Path $installRoot 'claude-damn.App.exe')) | Out-Null
     }
 
-    foreach ($taskName in @('ClaudeDesktopGuardian.Helper', 'ClaudeDesktopGuardian')) {
+    foreach ($taskName in @('claude-damn.Helper', 'claude-damn')) {
         if ($taskNames -contains $taskName -and $taskEnabled[$taskName]) {
             Start-ScheduledTask -TaskName $taskName
         }
@@ -222,20 +222,20 @@ try {
 
     $startupDeadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
     while ([DateTimeOffset]::UtcNow -lt $startupDeadline) {
-        $activeProcesses = Get-InstalledGuardianProcesses
-        $helperReady = -not ($taskNames -contains 'ClaudeDesktopGuardian.Helper') -or
-            -not $taskEnabled['ClaudeDesktopGuardian.Helper'] -or
-            [bool]($activeProcesses | Where-Object { $_.Name -eq 'ClaudeDesktopGuardian.Helper.exe' })
-        $appReady = -not ($taskNames -contains 'ClaudeDesktopGuardian') -or
-            -not $taskEnabled['ClaudeDesktopGuardian'] -or
-            [bool]($activeProcesses | Where-Object { $_.Name -eq 'ClaudeDesktopGuardian.App.exe' })
+        $activeProcesses = Get-InstalledClaudeDamnProcesses
+        $helperReady = -not ($taskNames -contains 'claude-damn.Helper') -or
+            -not $taskEnabled['claude-damn.Helper'] -or
+            [bool]($activeProcesses | Where-Object { $_.Name -eq 'claude-damn.Helper.exe' })
+        $appReady = -not ($taskNames -contains 'claude-damn') -or
+            -not $taskEnabled['claude-damn'] -or
+            [bool]($activeProcesses | Where-Object { $_.Name -eq 'claude-damn.App.exe' })
         if ($helperReady -and $appReady) {
             break
         }
         Start-Sleep -Milliseconds 500
     }
     if (-not $helperReady -or -not $appReady) {
-        throw '更新后的 Guardian 启动验证失败。'
+        throw '更新后的 claude-damn 启动验证失败。'
     }
 
     Remove-Item -LiteralPath $packageDirectory -Recurse -Force -ErrorAction SilentlyContinue
@@ -245,12 +245,12 @@ catch {
     $failure = $_.Exception.Message
     if ($backupMoved -and (Test-Path -LiteralPath $backupRoot -PathType Container)) {
         try {
-            foreach ($taskName in @('ClaudeDesktopGuardian', 'ClaudeDesktopGuardian.Helper')) {
+            foreach ($taskName in @('claude-damn', 'claude-damn.Helper')) {
                 if ($taskNames -contains $taskName) {
                     Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
                 }
             }
-            foreach ($process in (Get-InstalledGuardianProcesses)) {
+            foreach ($process in (Get-InstalledClaudeDamnProcesses)) {
                 Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
                 Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
             }
