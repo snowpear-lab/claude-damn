@@ -118,8 +118,8 @@ internal static class MonitorLayoutTests
         root.Elements().Where(element => element.Name.LocalName == "WebView2").Remove();
         var wfpActions = root.Descendants(wpf + "Button").Where(button => button.Attribute("Click")?.Value == "EnableWfpButton_Click")
             .Select(button => button.Attribute(window.GetNamespaceOfPrefix("x")! + "Name")?.Value).ToHashSet();
-        if (!wfpActions.IsSupersetOf(["BtnEnableWfpHome", "BtnEnableWfpQuick", "BtnEnableWfpTool"]))
-            failures.Add("首页、检测详情和维护工具应共用 WFP 启用与刷新操作");
+        if (!wfpActions.IsSupersetOf(["BtnEnableWfpHome", "BtnEnableWfpTool"]) || wfpActions.Count != 2)
+            failures.Add("WFP 启用与刷新只应保留首页和维护工具两个入口");
         root.Descendants().Attributes().Where(attribute => attribute.Name.LocalName is "Click" or "SelectionChanged").Remove();
         root.Descendants(wpf + "Image").Attributes("Source").Remove();
         var app = new Application { Resources = resources };
@@ -261,6 +261,12 @@ internal static class MonitorLayoutTests
                     ((FrameworkElement)homeWfp.Template.FindName("Spinner", homeWfp)).Visibility != Visibility.Visible)
                     failures.Add($"{size} 下启用 WFP 时应显示加载状态并防止重复点击");
                 ButtonVisuals.SetIsBusy(homeWfp, false);
+                var primaryWidth = primary.ActualWidth;
+                ButtonVisuals.SetIsBusy(primary, true);
+                grid.UpdateLayout();
+                if (primary.ActualWidth != primaryWidth || ((ContentPresenter)primary.Template.FindName("Label", primary)).Visibility != Visibility.Hidden)
+                    failures.Add($"{size} 下纯文字按钮的加载状态挤占了其他按钮的位置");
+                ButtonVisuals.SetIsBusy(primary, false);
                 var face = (Grid)checkButton.Template.FindName("Face", checkButton);
                 var tint = (Border)checkButton.Template.FindName("Tint", checkButton);
                 if (!VisualStateManager.GoToState(checkButton, "MouseOver", true) || !WaitForRender(() => tint.Opacity > 0))
@@ -306,10 +312,17 @@ internal static class MonitorLayoutTests
                     items.Any(item => item.Id == id)) != 4)
                     failures.Add($"{size} 下网络指标应直接定位到相关检测项");
                 tabs.SelectedItem = details;
+                var evidenceTabs = (TabControl)grid.FindName("EvidenceTabs");
+                evidenceTabs.SelectedItem = grid.FindName("EvidenceLiveTab");
                 grid.UpdateLayout();
                 if (udpStatus.ActualHeight == 0 || webRtcStatus.ActualHeight == 0 ||
                     webRtcStatus.TranslatePoint(new Point(), udpStatus).Y < udpStatus.ActualHeight)
                     failures.Add($"{size} 下 Claude UDP 阻断和 WebRTC 检测状态应分行显示");
+                if (((TextBox)grid.FindName("NetworkHistoryBox")).ActualWidth < 100 ||
+                    ((ComboBox)grid.FindName("HistoryRangeBox")).Items.Count != 3 ||
+                    ((TextBlock)grid.FindName("WfpDetailText")).ActualWidth < 100)
+                    failures.Add($"{size} 下实时证据中的网络历史或 WFP 状态不可用");
+                evidenceTabs.SelectedItem = grid.FindName("EvidenceDetailTab");
                 list.ScrollIntoView(httpsRow);
                 grid.UpdateLayout();
                 if (!Children<TextBlock>(list).Any(block => block.Text == httpsRow.Reading &&
@@ -318,10 +331,8 @@ internal static class MonitorLayoutTests
                     failures.Add($"{size} 下 HTTPS 原因应能换行，详情应从顶部显示");
                 list.ScrollIntoView(dashboardSnapshot.Rows[0]);
                 grid.UpdateLayout();
-                if (((TextBlock)grid.FindName("RoutingScopeText")).ActualWidth < 100 ||
-                    ((TextBox)grid.FindName("NetworkHistoryBox")).ActualWidth < 100 ||
-                    ((ComboBox)grid.FindName("HistoryRangeBox")).Items.Count != 3)
-                    failures.Add($"{size} 下保护范围或网络历史不可用");
+                if (((TextBlock)grid.FindName("RoutingScopeText")).ActualWidth < 100)
+                    failures.Add($"{size} 下保护范围不可用");
                 var detailsHighlight = (Border)details.Template.FindName("TabSelection", details);
                 if (!WaitForRender(() => homeHighlight.Opacity == 0 && detailsHighlight.Opacity == 1))
                     failures.Add($"{size} 下侧栏选中背景未随页面切换");
@@ -359,13 +370,6 @@ internal static class MonitorLayoutTests
                     ButtonVisuals.SetIsBusy(retest, false);
                     if (!retest.IsEnabled) failures.Add("复检完成后按钮仍被禁用");
                 }
-                var quick = (Button)grid.FindName("BtnEnableWfpQuick");
-                var quickWidth = quick.ActualWidth;
-                ButtonVisuals.SetIsBusy(quick, true);
-                grid.UpdateLayout();
-                if (quick.ActualWidth != quickWidth || ((ContentPresenter)quick.Template.FindName("Label", quick)).Visibility != Visibility.Hidden)
-                    failures.Add($"{size} 下纯文字按钮的加载状态挤占了其他按钮的位置");
-                ButtonVisuals.SetIsBusy(quick, false);
                 foreach (var button in new[] { "CheckButton", "RecoverButton", "BtnLaunchClaude", "BtnCopyEvidence" })
                 {
                     var control = (Button)grid.FindName(button);
@@ -395,6 +399,13 @@ internal static class MonitorLayoutTests
                     failures.Add($"{size} 下域名清单无法展开");
                 disclosureButton.IsChecked = false;
                 if (disclosure.IsExpanded) failures.Add($"{size} 下域名清单无法收起");
+                var settingsScroll = (ScrollViewer)grid.FindName("SettingsScroll");
+                var saveButton = (Button)grid.FindName("BtnSaveSettings");
+                settingsScroll.ScrollToTop();
+                grid.UpdateLayout();
+                if (saveButton.TranslatePoint(new Point(0, saveButton.ActualHeight), grid).Y > grid.ActualHeight + 0.5 ||
+                    saveButton.TranslatePoint(new Point(), settingsScroll).Y < settingsScroll.ActualHeight)
+                    failures.Add($"{size} 下保存设置栏应固定在设置页底部，滚动到顶部时仍可见");
                 if (((Button)grid.FindName("BtnSaveSettings")).ActualWidth < 120 ||
                     ((Button)grid.FindName("BtnPreviousSettings")).ActualWidth < 70 ||
                     ((Button)grid.FindName("BtnPreviewDraft")).ActualWidth < 120 ||

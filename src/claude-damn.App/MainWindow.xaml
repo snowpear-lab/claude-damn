@@ -74,200 +74,194 @@
                     <Grid MinHeight="{Binding ViewportHeight, ElementName=DashboardScroll}">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <Border Style="{StaticResource ClaudeDamnCardStyle}" Padding="18,8">
+
+                        <!-- 1. 状态横幅：结论、原因、建议与唯一主操作 -->
+                        <Border x:Name="HomeActionCard" Margin="0,0,0,8" Padding="16,7"
+                                Background="{StaticResource StatusUnknownBackgroundBrush}" BorderBrush="{StaticResource StatusUnknownBrush}"
+                                BorderThickness="1" CornerRadius="12" AutomationProperties.LiveSetting="Polite">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="1.05*"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <Grid Width="104" Height="104" ToolTip="通过率 = 通过项 ÷ 未跳过项，未验证项计入分母">
-                                    <Ellipse Stroke="{StaticResource ControlPressedBrush}" StrokeThickness="8"/>
-                                    <Ellipse x:Name="PassRing" Stroke="{StaticResource BrandBrush}" StrokeThickness="8"
-                                             RenderTransformOrigin="0.5,0.5" StrokeDashArray="{Binding Ring}">
-                                        <Ellipse.RenderTransform><RotateTransform Angle="-90"/></Ellipse.RenderTransform>
-                                    </Ellipse>
-                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                                        <TextBlock x:Name="PassRateText" Text="{Binding PassRate}" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center"/>
-                                        <TextBlock Text="通过率" Style="{StaticResource MetricLabelTextStyle}" HorizontalAlignment="Center"/>
-                                    </StackPanel>
-                                </Grid>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="7,0">
-                                    <ItemsControl x:Name="StatusCounts" ItemsSource="{Binding Counts}" AutomationProperties.Name="各状态检测项数">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Button Style="{StaticResource DashboardActionStyle}" Padding="0,4" Tag="{Binding Filter}"
-                                                        ToolTip="{Binding Description}" AutomationProperties.Name="{Binding Description}"
-                                                        IsEnabled="{Binding HasResult}" Click="DashboardCounter_Click">
-                                                    <StackPanel HorizontalAlignment="Center">
-                                                        <TextBlock Text="{Binding Value}" Style="{StaticResource MetricValueTextStyle}" HorizontalAlignment="Center" FontSize="24" Margin="0,0,0,3"/>
-                                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                                            <Ellipse Width="6" Height="6" Fill="{Binding Tone}" Margin="0,0,4,0"/>
-                                                            <TextBlock Text="{Binding Filter.Title}" Style="{StaticResource MetricLabelTextStyle}"/>
-                                                        </StackPanel>
-                                                    </StackPanel>
-                                                </Button>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <TextBlock x:Name="DashboardSummary" Text="{Binding Summary}" Style="{StaticResource MetricStatusTextStyle}"
-                                               HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Margin="0,5,0,0"/>
+                                <StackPanel VerticalAlignment="Center">
+                                    <DockPanel>
+                                        <Ellipse x:Name="HomeActionDot" Width="9" Height="9" Fill="{StaticResource StatusUnknownBrush}" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                                        <TextBlock x:Name="HomeActionTitle" Text="正在准备检查" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource StatusUnknownBrush}"/>
+                                        <TextBlock x:Name="HomeActionMessage" Text="首页会集中显示已启用组件的状态。" TextTrimming="CharacterEllipsis"
+                                                   ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                    <TextBlock x:Name="HomeActionSteps" Text="点击“立即完整检查”开始。" Style="{StaticResource MetricStatusTextStyle}"
+                                               TextWrapping="Wrap" TextTrimming="None" ToolTip="{x:Null}" Margin="18,4,0,0"/>
                                 </StackPanel>
-                                <Border Grid.Column="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0" Padding="14,0,0,0">
-                                    <ItemsControl x:Name="MetricStrip" ItemsSource="{Binding Metrics}" AutomationProperties.Name="网络指标" VerticalAlignment="Center">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Button Style="{StaticResource DashboardActionStyle}" Padding="5,2" Tag="{Binding Reading.Id}"
-                                                        ToolTip="{Binding Description}" AutomationProperties.Name="{Binding Description}"
-                                                        IsEnabled="{Binding HasResult}" Click="DashboardCheck_Click">
-                                                    <StackPanel>
-                                                        <TextBlock Text="{Binding Reading.Title}" Style="{StaticResource MetricLabelTextStyle}"/>
-                                                        <DockPanel>
-                                                            <TextBlock Text="{Binding Reading.Value}" Style="{StaticResource MetricValueTextStyle}" Foreground="{Binding Tone}"/>
-                                                            <TextBlock Text="{Binding Reading.Caption}" Style="{StaticResource MetricStatusTextStyle}" VerticalAlignment="Center" Margin="7,3,0,0"/>
-                                                        </DockPanel>
-                                                    </StackPanel>
-                                                </Button>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </Border>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                                    <Button x:Name="BtnHomeActionSecondary" Content="查看异常" Style="{StaticResource MiniRowButtonStyle}" Click="HomeActionSecondary_Click" Margin="0,0,8,0"/>
+                                    <Button x:Name="BtnHomeActionPrimary" Content="立即完整检查" Style="{StaticResource SecondaryButtonStyle}" Padding="14,5" FontWeight="SemiBold" Click="HomeActionPrimary_Click"/>
+                                </StackPanel>
                             </Grid>
                         </Border>
-                        <Grid Grid.Row="1" Margin="0,8,0,16">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            <Border x:Name="HomeActionCard" Margin="0,0,0,8" Padding="12,5"
-                                    Background="{StaticResource StatusUnknownBackgroundBrush}" BorderBrush="{StaticResource StatusUnknownBrush}"
-                                    BorderThickness="1" CornerRadius="10" AutomationProperties.LiveSetting="Polite">
+
+                        <!-- 2. 一览：通过率与状态计数 | 网络指标 -->
+                        <Border Grid.Row="1" Style="{StaticResource ClaudeDamnCardStyle}" Padding="18,6" Margin="0,0,0,8">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="1.05*"/>
+                                        <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <DockPanel>
-                                            <Ellipse x:Name="HomeActionDot" Width="8" Height="8" Fill="{StaticResource StatusUnknownBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                            <TextBlock x:Name="HomeActionTitle" Text="正在准备检查" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource StatusUnknownBrush}"/>
-                                            <TextBlock x:Name="HomeActionMessage" Text="首页会集中显示已启用组件的状态。" TextTrimming="CharacterEllipsis"
-                                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Margin="12,0,0,0" VerticalAlignment="Center"/>
-                                        </DockPanel>
-                                        <TextBlock x:Name="HomeActionSteps" Text="点击“立即完整检查”开始。" Style="{StaticResource MetricStatusTextStyle}"
-                                                   TextWrapping="Wrap" TextTrimming="None" ToolTip="{x:Null}" Margin="16,3,0,0"/>
+                                    <Grid Width="96" Height="96" ToolTip="通过率 = 通过项 ÷ 未跳过项，未验证项计入分母">
+                                        <Ellipse Stroke="{StaticResource ControlPressedBrush}" StrokeThickness="8"/>
+                                        <Ellipse x:Name="PassRing" Stroke="{StaticResource BrandBrush}" StrokeThickness="8"
+                                                 RenderTransformOrigin="0.5,0.5" StrokeDashArray="{Binding Ring}">
+                                            <Ellipse.RenderTransform><RotateTransform Angle="-90"/></Ellipse.RenderTransform>
+                                        </Ellipse>
+                                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                            <TextBlock x:Name="PassRateText" Text="{Binding PassRate}" FontSize="22" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="通过率" Style="{StaticResource MetricLabelTextStyle}" HorizontalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="7,0">
+                                        <ItemsControl x:Name="StatusCounts" ItemsSource="{Binding Counts}" AutomationProperties.Name="各状态检测项数">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Style="{StaticResource DashboardActionStyle}" Padding="0,4" Tag="{Binding Filter}"
+                                                            ToolTip="{Binding Description}" AutomationProperties.Name="{Binding Description}"
+                                                            IsEnabled="{Binding HasResult}" Click="DashboardCounter_Click">
+                                                        <StackPanel HorizontalAlignment="Center">
+                                                            <TextBlock Text="{Binding Value}" Style="{StaticResource MetricValueTextStyle}" HorizontalAlignment="Center" FontSize="24" Margin="0,0,0,3"/>
+                                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                                <Ellipse Width="6" Height="6" Fill="{Binding Tone}" Margin="0,0,4,0"/>
+                                                                <TextBlock Text="{Binding Filter.Title}" Style="{StaticResource MetricLabelTextStyle}"/>
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock x:Name="DashboardSummary" Text="{Binding Summary}" Style="{StaticResource MetricStatusTextStyle}"
+                                                   HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Margin="0,5,0,0"/>
                                     </StackPanel>
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                                        <Button x:Name="BtnHomeActionSecondary" Content="查看异常" Style="{StaticResource MiniRowButtonStyle}" Click="HomeActionSecondary_Click" Margin="0,0,8,0"/>
-                                        <Button x:Name="BtnHomeActionPrimary" Content="立即完整检查" Style="{StaticResource MiniRowButtonStyle}" Click="HomeActionPrimary_Click"/>
-                                    </StackPanel>
+                                    <Border Grid.Column="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0" Padding="14,0,0,0">
+                                        <ItemsControl x:Name="MetricStrip" ItemsSource="{Binding Metrics}" AutomationProperties.Name="网络指标" VerticalAlignment="Center">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Style="{StaticResource DashboardActionStyle}" Padding="5,2" Tag="{Binding Reading.Id}"
+                                                            ToolTip="{Binding Description}" AutomationProperties.Name="{Binding Description}"
+                                                            IsEnabled="{Binding HasResult}" Click="DashboardCheck_Click">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Reading.Title}" Style="{StaticResource MetricLabelTextStyle}"/>
+                                                            <DockPanel>
+                                                                <TextBlock Text="{Binding Reading.Value}" Style="{StaticResource MetricValueTextStyle}" Foreground="{Binding Tone}"/>
+                                                                <TextBlock Text="{Binding Reading.Caption}" Style="{StaticResource MetricStatusTextStyle}" VerticalAlignment="Center" Margin="7,3,0,0"/>
+                                                            </DockPanel>
+                                                        </StackPanel>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </Border>
                                 </Grid>
-                            </Border>
-                            <DockPanel Grid.Row="1" Margin="0,0,0,6">
-                                <Button DockPanel.Dock="Right" Click="ViewIssues_Click" Style="{StaticResource MiniRowButtonStyle}" AutomationProperties.Name="查看异常">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="查看异常" VerticalAlignment="Center"/>
-                                        <Path Data="M1,1 L5,5 L1,9" Stroke="{StaticResource MutedBrush}" StrokeThickness="1.3"
-                                              StrokeLineJoin="Round" VerticalAlignment="Center" Margin="7,0,2,0"/>
-                                    </StackPanel>
-                                </Button>
-                                <Button x:Name="BtnEnableWfpHome" DockPanel.Dock="Right" Content="启用 WFP" Margin="0,0,8,0"
-                                        ui:ButtonVisuals.Icon="{StaticResource ShieldIcon}" Style="{StaticResource MiniRowButtonStyle}"
-                                        Click="EnableWfpButton_Click" ToolTip="按当前设置启用或刷新 Claude 的 WFP 出站锁，完成后自动复检"/>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="全部检测" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="DashboardTotal" Text="{Binding Total}" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                                </StackPanel>
-                                <TextBlock x:Name="HomeWfpErrorText" Style="{StaticResource MetricStatusTextStyle}" Foreground="{StaticResource StatusErrorBrush}" MaxHeight="22"
-                                           AutomationProperties.LiveSetting="Polite" TextAlignment="Right" VerticalAlignment="Center" Margin="10,0"/>
-                            </DockPanel>
+                        </Border>
 
-                            <ItemsControl Grid.Row="2" x:Name="DashboardGroups" ItemsSource="{Binding Groups}" Margin="-6,0" AutomationProperties.Name="全部检测状态">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Style="{StaticResource ClaudeDamnCardStyle}" Margin="6,0" Padding="6,0,6,6">
-                                            <DockPanel>
-                                                <Border DockPanel.Dock="Top" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
-                                                        Padding="0,6" Margin="9,0,9,0">
-                                                    <DockPanel>
-                                                        <TextBlock Text="{Binding Summary}" DockPanel.Dock="Right" Style="{StaticResource MetricStatusTextStyle}" VerticalAlignment="Center"/>
-                                                        <TextBlock Text="{Binding Icon}" FontFamily="Segoe MDL2 Assets" FontSize="16"
-                                                                   Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                                        <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"/>
-                                                    </DockPanel>
-                                                </Border>
-                                                <ItemsControl ItemsSource="{Binding Items}" AlternationCount="100">
-                                                    <ItemsControl.ItemsPanel>
-                                                        <ItemsPanelTemplate><UniformGrid Columns="1"/></ItemsPanelTemplate>
-                                                    </ItemsControl.ItemsPanel>
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate>
-                                                            <Button Click="DashboardCheck_Click" Tag="{Binding Id}" ToolTip="{Binding Description}"
-                                                                    AutomationProperties.Name="{Binding Description}" IsEnabled="{Binding HasResult}"
-                                                                    Style="{StaticResource DashboardRowStyle}">
-                                                                <DockPanel>
-                                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                                                        <Ellipse Width="6" Height="6" Fill="{Binding Tone}" Margin="7,0,5,0"/>
-                                                                        <TextBlock Text="{Binding Status}" Foreground="{Binding Tone}" FontSize="12"/>
-                                                                    </StackPanel>
-                                                                    <TextBlock Text="{Binding Title}" DockPanel.Dock="Left" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                                                    <TextBlock Text="{Binding Value}" Style="{StaticResource MetricStatusTextStyle}" Typography.NumeralAlignment="Tabular"
-                                                                               TextAlignment="Right" VerticalAlignment="Center" Margin="4,0,2,0"/>
-                                                                </DockPanel>
-                                                            </Button>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </DockPanel>
+                        <!-- 3. 全部检测 -->
+                        <DockPanel Grid.Row="2" Margin="0,0,0,6">
+                            <Button x:Name="BtnEnableWfpHome" DockPanel.Dock="Right" Content="启用 WFP"
+                                    ui:ButtonVisuals.Icon="{StaticResource ShieldIcon}" Style="{StaticResource MiniRowButtonStyle}"
+                                    Click="EnableWfpButton_Click" ToolTip="按当前设置启用或刷新 Claude 的 WFP 出站锁，完成后自动复检"/>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="全部检测" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="DashboardTotal" Text="{Binding Total}" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                            </StackPanel>
+                            <TextBlock x:Name="HomeWfpErrorText" Style="{StaticResource MetricStatusTextStyle}" Foreground="{StaticResource StatusErrorBrush}" MaxHeight="22"
+                                       AutomationProperties.LiveSetting="Polite" TextAlignment="Right" VerticalAlignment="Center" Margin="10,0"/>
+                        </DockPanel>
+
+                        <ItemsControl Grid.Row="3" x:Name="DashboardGroups" ItemsSource="{Binding Groups}" Margin="-6,0,-6,10" AutomationProperties.Name="全部检测状态">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource ClaudeDamnCardStyle}" Margin="6,0" Padding="6,0,6,6">
+                                        <DockPanel>
+                                            <Border DockPanel.Dock="Top" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
+                                                    Padding="0,6" Margin="9,0,9,0">
+                                                <DockPanel>
+                                                    <TextBlock Text="{Binding Summary}" DockPanel.Dock="Right" Style="{StaticResource MetricStatusTextStyle}" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding Icon}" FontFamily="Segoe MDL2 Assets" FontSize="16"
+                                                               Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                    <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"/>
+                                                </DockPanel>
+                                            </Border>
+                                            <ItemsControl ItemsSource="{Binding Items}" AlternationCount="100">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate><UniformGrid Columns="1"/></ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Button Click="DashboardCheck_Click" Tag="{Binding Id}" ToolTip="{Binding Description}"
+                                                                AutomationProperties.Name="{Binding Description}" IsEnabled="{Binding HasResult}"
+                                                                Style="{StaticResource DashboardRowStyle}">
+                                                            <DockPanel>
+                                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                                    <Ellipse Width="6" Height="6" Fill="{Binding Tone}" Margin="7,0,5,0"/>
+                                                                    <TextBlock Text="{Binding Status}" Foreground="{Binding Tone}" FontSize="12"/>
+                                                                </StackPanel>
+                                                                <TextBlock Text="{Binding Title}" DockPanel.Dock="Left" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                                <TextBlock Text="{Binding Value}" Style="{StaticResource MetricStatusTextStyle}" Typography.NumeralAlignment="Tabular"
+                                                                           TextAlignment="Right" VerticalAlignment="Center" Margin="4,0,2,0"/>
+                                                            </DockPanel>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- 4. 连接概况（窄高窗口时位于首屏下方） -->
+                        <Border Grid.Row="4" Style="{StaticResource ClaudeDamnCardStyle}" Padding="18,12">
+                                    <UniformGrid Rows="1" AutomationProperties.Name="连接概况">
+                                        <StackPanel Margin="0,0,14,0">
+                                            <TextBlock Text="VPN / TUN 网卡" Style="{StaticResource MetricLabelTextStyle}"/>
+                                            <TextBlock x:Name="AdapterText" Text="—" Style="{StaticResource OverviewValueStyle}"/>
+                                            <TextBlock x:Name="ProxyClientText" Text="等待检查代理客户端" Style="{StaticResource MetricStatusTextStyle}"/>
+                                        </StackPanel>
+                                        <Border Padding="14,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="IPv4 与 IPv6 出口" Style="{StaticResource MetricLabelTextStyle}"/>
+                                                <TextBlock x:Name="ExitIpText" Text="—" Style="{StaticResource OverviewValueStyle}"/>
+                                                <TextBlock x:Name="ExitIpv6Text" Text="等待检查 IPv6" Style="{StaticResource MetricStatusTextStyle}"/>
+                                            </StackPanel>
                                         </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </Grid>
-                        <Border Grid.Row="2" Style="{StaticResource ClaudeDamnCardStyle}" Padding="4,14">
-                            <UniformGrid Rows="1">
-                                <Border Padding="14,0">
-                                    <StackPanel>
-                                        <TextBlock Text="VPN / TUN 网卡" Style="{StaticResource MetricStatusTextStyle}"/>
-                                        <TextBlock x:Name="AdapterText" Text="—" Style="{StaticResource OverviewValueStyle}"/>
-                                        <TextBlock x:Name="ProxyClientText" Text="等待检查代理客户端" Style="{StaticResource MetricStatusTextStyle}"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Padding="14,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0">
-                                    <StackPanel>
-                                        <TextBlock Text="IPv4 与 IPv6 出口" Style="{StaticResource MetricStatusTextStyle}"/>
-                                        <TextBlock x:Name="ExitIpText" Text="—" Style="{StaticResource OverviewValueStyle}"/>
-                                        <TextBlock x:Name="ExitIpv6Text" Text="等待检查 IPv6" Style="{StaticResource MetricStatusTextStyle}"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Padding="14,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0">
-                                    <StackPanel>
-                                        <TextBlock Text="DNS 服务器" Style="{StaticResource MetricStatusTextStyle}"/>
-                                        <TextBlock x:Name="DnsText" Text="—" Style="{StaticResource OverviewValueStyle}"/>
-                                        <TextBlock x:Name="DnsSubText" Text="等待 DNS 隧道验证" Style="{StaticResource MetricStatusTextStyle}"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Padding="14,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0">
-                                    <StackPanel>
-                                        <TextBlock Text="Claude 进程与账号" Style="{StaticResource MetricStatusTextStyle}"/>
-                                        <TextBlock x:Name="ProcessText" Text="—" Style="{StaticResource OverviewValueStyle}"/>
-                                        <TextBlock x:Name="AccountSubText" Text="当前账号槽位：未绑定" Style="{StaticResource MetricStatusTextStyle}"/>
-                                    </StackPanel>
-                                </Border>
-                            </UniformGrid>
+                                        <Border Padding="14,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="DNS 服务器" Style="{StaticResource MetricLabelTextStyle}"/>
+                                                <TextBlock x:Name="DnsText" Text="—" Style="{StaticResource OverviewValueStyle}"/>
+                                                <TextBlock x:Name="DnsSubText" Text="等待 DNS 隧道验证" Style="{StaticResource MetricStatusTextStyle}"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Padding="14,0,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1,0,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="Claude 进程与账号" Style="{StaticResource MetricLabelTextStyle}"/>
+                                                <TextBlock x:Name="ProcessText" Text="—" Style="{StaticResource OverviewValueStyle}"/>
+                                                <TextBlock x:Name="AccountSubText" Text="当前账号槽位：未绑定" Style="{StaticResource MetricStatusTextStyle}"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
                         </Border>
                     </Grid>
                 </ScrollViewer>
@@ -372,78 +366,79 @@
                         </DockPanel>
                     </Border>
 
-                    <!-- Right: Live Evidence & WFP Quick Controls -->
+                    <!-- Right: 当前项详情 / 实时证据 -->
                     <Border Grid.Column="1" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="7,0,0,0">
-                        <ScrollViewer x:Name="EvidenceScroll" VerticalScrollBarVisibility="Auto">
-                            <StackPanel>
-                                <DockPanel Margin="0,0,0,8">
-                                    <Button x:Name="BtnCopyEvidence" DockPanel.Dock="Right" Content="复制详情" ui:ButtonVisuals.Icon="{StaticResource CopyIcon}" IsEnabled="False" Style="{StaticResource MiniRowButtonStyle}" Click="CopyEvidenceButton_Click"/>
-                                    <TextBlock x:Name="SelectedEvidenceHeaderText" Text="检查详情" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                </DockPanel>
-                                <TextBox x:Name="SelectedEvidenceText" IsReadOnly="True" TextWrapping="Wrap" Style="{StaticResource ClaudeDamnTextBoxStyle}"
-                                         AutomationProperties.Name="检查详情" MinHeight="82" MaxHeight="220" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
-                                         Text="选择左侧检查项，查看完整读数和采集详情。"/>
-                                <TextBlock Text="阻断原因" Style="{StaticResource MetricLabelTextStyle}" Margin="0,12,0,4"/>
-                                <TextBlock x:Name="TripReasonText" Text="暂无" TextWrapping="Wrap" Foreground="{StaticResource StatusWarnBrush}"/>
-                                <TextBlock Text="Claude 保护范围" Style="{StaticResource MetricLabelTextStyle}" Margin="0,12,0,4"/>
-                                <TextBlock x:Name="RoutingScopeText" AutomationProperties.Name="Claude 保护范围" Text="等待本轮检查" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}"/>
-                                <DockPanel Margin="0,12,0,4">
-                                    <ComboBox x:Name="HistoryRangeBox" DockPanel.Dock="Right" Width="112" SelectedIndex="0" AutomationProperties.Name="网络事件时间范围" Style="{StaticResource ClaudeDamnComboBoxStyle}">
-                                        <ComboBoxItem Content="24 小时"/>
-                                        <ComboBoxItem Content="7 天"/>
-                                        <ComboBoxItem Content="30 天"/>
-                                    </ComboBox>
-                                    <TextBlock Text="网络事件" Style="{StaticResource MetricLabelTextStyle}" VerticalAlignment="Center"/>
-                                </DockPanel>
-                                <TextBlock x:Name="HistorySummaryText" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
-                                <TextBox x:Name="NetworkHistoryBox" IsReadOnly="True" AutomationProperties.Name="近期网络事件"
-                                         Text="暂无网络事件" Style="{StaticResource ClaudeDamnTextBoxStyle}" MaxHeight="140" ToolTip="最多显示最近 100 条，关闭日志时仅显示本次运行最近 30 条"
-                                         TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
-
-                                <Border Background="{StaticResource SubCardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="12" Margin="0,12,0,0">
+                        <TabControl x:Name="EvidenceTabs" Style="{StaticResource SegmentTabControlStyle}" AutomationProperties.Name="检测证据">
+                            <TabItem x:Name="EvidenceDetailTab" Header="当前项详情">
+                                <ScrollViewer x:Name="EvidenceScroll" VerticalScrollBarVisibility="Auto">
                                     <StackPanel>
-                                        <TextBlock Text="WFP 内核级 TUN-only 出站锁" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource AccentHoverBrush}"/>
-                                        <TextBlock x:Name="WfpDetailText" Text="正在读取 WFP 状态…" Foreground="{StaticResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,5,0,10"/>
-                                        <WrapPanel>
-                                            <Button x:Name="BtnEnableWfpQuick" Content="启用 / 刷新 WFP" Style="{StaticResource SecondaryButtonStyle}" Padding="10,5" FontSize="12" Click="EnableWfpButton_Click" Margin="0,0,8,4"/>
-                                            <Button x:Name="BtnDisableWfpQuick" Content="移除 WFP" Style="{StaticResource DangerButtonStyle}" Padding="10,5" FontSize="12" Click="DisableWfpButton_Click" Margin="0,0,8,4"/>
-                                            <Button x:Name="BtnReconnectHelperQuick" Content="启动 / 重连助手" Style="{StaticResource SecondaryButtonStyle}" Padding="10,5" FontSize="12" Click="ReconnectHelperButton_Click" Margin="0,0,0,4" ToolTip="若管理员助手离线或此前取消了 UAC，可点击重新拉起并刷新状态"/>
-                                        </WrapPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <Button x:Name="BtnCopyEvidence" DockPanel.Dock="Right" Content="复制详情" ui:ButtonVisuals.Icon="{StaticResource CopyIcon}" IsEnabled="False" Style="{StaticResource MiniRowButtonStyle}" Click="CopyEvidenceButton_Click"/>
+                                            <TextBlock x:Name="SelectedEvidenceHeaderText" Text="检查详情" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <TextBox x:Name="SelectedEvidenceText" IsReadOnly="True" TextWrapping="Wrap" Style="{StaticResource ClaudeDamnTextBoxStyle}"
+                                                 AutomationProperties.Name="检查详情" MinHeight="120" MaxHeight="320" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
+                                                 Text="选择左侧检查项，查看完整读数和采集详情。"/>
+                                        <TextBlock Text="阻断原因" Style="{StaticResource MetricLabelTextStyle}" Margin="0,14,0,4"/>
+                                        <TextBlock x:Name="TripReasonText" Text="暂无" TextWrapping="Wrap" Foreground="{StaticResource StatusWarnBrush}"/>
+                                        <TextBlock Text="Claude 保护范围" Style="{StaticResource MetricLabelTextStyle}" Margin="0,14,0,4"/>
+                                        <TextBlock x:Name="RoutingScopeText" AutomationProperties.Name="Claude 保护范围" Text="等待本轮检查" TextWrapping="Wrap" Foreground="{StaticResource TextBrush}"/>
                                     </StackPanel>
-                                </Border>
+                                </ScrollViewer>
+                            </TabItem>
+                            <TabItem x:Name="EvidenceLiveTab" Header="实时证据">
+                                <ScrollViewer x:Name="LiveEvidenceScroll" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel>
+                                        <TextBlock Text="WFP 出站锁" Style="{StaticResource MetricLabelTextStyle}" Margin="0,0,0,4"/>
+                                        <TextBlock x:Name="WfpDetailText" Text="正在读取 WFP 状态…" TextWrapping="Wrap"
+                                                   ToolTip="启用、刷新或移除 WFP 请使用首页或维护工具"/>
 
-                                <Grid Margin="0,14,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                    </Grid.RowDefinitions>
-                                    <TextBlock Text="Claude 出站 UDP 阻断" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                    <TextBlock x:Name="UdpProtectionStatus" Grid.Column="1" Text="等待检查" FontWeight="SemiBold" Margin="8,0,0,0"/>
-                                    <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="仅核验 Claude 的防火墙规则，WebRTC 由守护程序另行探测。"
-                                               TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,12"/>
-                                    <TextBlock Grid.Row="2" Text="WebRTC 泄露检测" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                    <TextBlock x:Name="WebRtcStatus" Grid.Row="2" Grid.Column="1" Text="等待检查" FontWeight="SemiBold" Margin="8,0,0,0"/>
-                                </Grid>
-                                <TextBlock x:Name="WebRtcSummary" Text="等待 STUN 和 ICE 检测" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,6"/>
-                                <TextBox x:Name="WebRtcText" AutomationProperties.Name="WebRTC 检测详情" IsReadOnly="True" TextWrapping="Wrap" Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource LineBrush}" Foreground="{StaticResource TextBrush}" FontFamily="Consolas" FontSize="12" MinHeight="92" MaxHeight="170" VerticalScrollBarVisibility="Auto" Padding="9"/>
-                                <CheckBox x:Name="IgnoreWebRtcCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="忽略 WebRTC 未验证"
-                                          ToolTip="仅忽略未验证状态，确认泄露时仍会自动断网" Click="IgnoreWebRtcCheckBox_Click" Margin="0,8,0,0"/>
+                                        <DockPanel Margin="0,14,0,4">
+                                            <ComboBox x:Name="HistoryRangeBox" DockPanel.Dock="Right" Width="112" SelectedIndex="0" AutomationProperties.Name="网络事件时间范围" Style="{StaticResource ClaudeDamnComboBoxStyle}">
+                                                <ComboBoxItem Content="24 小时"/>
+                                                <ComboBoxItem Content="7 天"/>
+                                                <ComboBoxItem Content="30 天"/>
+                                            </ComboBox>
+                                            <TextBlock Text="网络事件" Style="{StaticResource MetricLabelTextStyle}" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <TextBlock x:Name="HistorySummaryText" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,4"/>
+                                        <TextBox x:Name="NetworkHistoryBox" IsReadOnly="True" AutomationProperties.Name="近期网络事件"
+                                                 Text="暂无网络事件" Style="{StaticResource ClaudeDamnTextBoxStyle}" MaxHeight="140" ToolTip="最多显示最近 100 条，关闭日志时仅显示本次运行最近 30 条"
+                                                 TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
 
-                                <TextBlock Text="TCP 连接与 UDP 绑定端点" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,14,0,5"/>
-                                <TextBox x:Name="ConnectionsText" AutomationProperties.Name="TCP 连接与 UDP 绑定端点" IsReadOnly="True" TextWrapping="Wrap" Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource LineBrush}" Foreground="{StaticResource TextBrush}" FontFamily="Consolas" FontSize="12" MinHeight="74" MaxHeight="140" VerticalScrollBarVisibility="Auto" Padding="9"/>
+                                        <Grid Margin="0,14,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Text="Claude 出站 UDP 阻断" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="UdpProtectionStatus" Grid.Column="1" Text="等待检查" FontWeight="SemiBold" Margin="8,0,0,0"/>
+                                            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="仅核验 Claude 的防火墙规则，WebRTC 由守护程序另行探测。"
+                                                       TextWrapping="Wrap" Style="{StaticResource MetricStatusTextStyle}" Margin="0,4,0,12"/>
+                                            <TextBlock Grid.Row="2" Text="WebRTC 泄露检测" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="WebRtcStatus" Grid.Row="2" Grid.Column="1" Text="等待检查" FontWeight="SemiBold" Margin="8,0,0,0"/>
+                                        </Grid>
+                                        <TextBlock x:Name="WebRtcSummary" Text="等待 STUN 和 ICE 检测" TextWrapping="Wrap" Style="{StaticResource MetricStatusTextStyle}" Margin="0,4,0,6"/>
+                                        <TextBox x:Name="WebRtcText" AutomationProperties.Name="WebRTC 检测详情" IsReadOnly="True" TextWrapping="Wrap" Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource LineBrush}" Foreground="{StaticResource TextBrush}" FontFamily="Consolas" FontSize="12" MinHeight="92" MaxHeight="170" VerticalScrollBarVisibility="Auto" Padding="9"/>
+                                        <CheckBox x:Name="IgnoreWebRtcCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="忽略 WebRTC 未验证"
+                                                  ToolTip="仅忽略未验证状态，确认泄露时仍会自动断网" Click="IgnoreWebRtcCheckBox_Click" Margin="0,8,0,0"/>
 
-                                <TextBlock Text="时区与地区" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,14,0,5"/>
-                                <TextBlock x:Name="TimezoneText" Text="出口时区检测中" Foreground="{StaticResource TextBrush}" FontSize="12.5" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="TimezoneStatusText" Text="系统时区检测中" Foreground="{StaticResource MutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                                <TextBlock x:Name="LocaleStatusText" Text="地区格式检测中" Foreground="{StaticResource MutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                        <TextBlock Text="TCP 连接与 UDP 绑定端点" Style="{StaticResource MetricLabelTextStyle}" Margin="0,14,0,5"/>
+                                        <TextBox x:Name="ConnectionsText" AutomationProperties.Name="TCP 连接与 UDP 绑定端点" IsReadOnly="True" TextWrapping="Wrap" Background="{StaticResource FieldBrush}" BorderBrush="{StaticResource LineBrush}" Foreground="{StaticResource TextBrush}" FontFamily="Consolas" FontSize="12" MinHeight="74" MaxHeight="140" VerticalScrollBarVisibility="Auto" Padding="9"/>
 
-                            </StackPanel>
-                        </ScrollViewer>
+                                        <TextBlock Text="时区与地区" Style="{StaticResource MetricLabelTextStyle}" Margin="0,14,0,5"/>
+                                        <TextBlock x:Name="TimezoneText" Text="出口时区检测中" Foreground="{StaticResource TextBrush}" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="TimezoneStatusText" Text="系统时区检测中" Style="{StaticResource MetricStatusTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                        <TextBlock x:Name="LocaleStatusText" Text="地区格式检测中" Style="{StaticResource MetricStatusTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                        </TabControl>
                     </Border>
                 </Grid>
             </TabItem>
@@ -685,8 +680,13 @@
             </TabItem>
 
             <TabItem x:Name="SettingsTab" Header="防护设置" Tag="&#xE713;" Background="#797A7C" Style="{StaticResource ClaudeDamnTabItemStyle}">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="SettingsForm">
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -772,6 +772,18 @@
 
                             <!-- Right: Protection & IP Reputation -->
                             <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="双层防护与日志策略" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                                        <CheckBox x:Name="WfpStrictCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="启用 WFP 内核级 TUN-only 出站锁（严格模式）" Margin="0,0,0,8"
+                                                  ToolTip="开启后与防火墙急停双层协同：未生效时将被视为阻断异常；保存设置时自动尝试应用"/>
+                                        <CheckBox x:Name="WfpLoopbackCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="WFP 允许本机回环通信（127.0.0.1 / ::1，供本地 MCP/代理）" Margin="0,0,0,8"/>
+                                        <CheckBox x:Name="TcpOnlyCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="Claude TCP-only：阻断 Claude 全部出站 UDP（默认关闭）" Margin="0,0,0,8"
+                                                  ToolTip="独立于 WFP；启用时关闭既有 Claude 会话并验证规则。可能影响通话/实时功能；不阻断代理内核。开启后缺少生效证据会阻止启动。"/>
+                                        <CheckBox x:Name="AllowOptionalFailuresCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="非关键检查失败降级为警告（核心硬检查永不降级）" Margin="0,0,0,8"/>
+                                        <CheckBox x:Name="LoggingEnabledCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="启用脱敏运行日志（logs\claude-damn.log，512 KiB 自动轮转）"/>
+                                    </StackPanel>
+                                </Border>
                                 <Border Style="{StaticResource ClaudeDamnCardStyle}" Padding="16" Margin="0,0,0,12">
                                     <StackPanel>
                                         <DockPanel Margin="0,0,0,8">
@@ -804,19 +816,6 @@
                                         <TextBox x:Name="DraftResultBox" AutomationProperties.Name="草稿预检结果" Visibility="Collapsed" IsReadOnly="True" TextWrapping="Wrap" Style="{StaticResource ClaudeDamnTextBoxStyle}" MaxHeight="190" VerticalScrollBarVisibility="Auto" Margin="0,8,0,0"/>
                                     </StackPanel>
                                 </Border>
-                                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
-                                    <StackPanel>
-                                        <TextBlock Text="双层防护与日志策略" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
-                                        <CheckBox x:Name="WfpStrictCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="启用 WFP 内核级 TUN-only 出站锁（严格模式）" Margin="0,0,0,8"
-                                                  ToolTip="开启后与防火墙急停双层协同：未生效时将被视为阻断异常；保存设置时自动尝试应用"/>
-                                        <CheckBox x:Name="WfpLoopbackCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="WFP 允许本机回环通信（127.0.0.1 / ::1，供本地 MCP/代理）" Margin="0,0,0,8"/>
-                                        <CheckBox x:Name="TcpOnlyCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="Claude TCP-only：阻断 Claude 全部出站 UDP（默认关闭）" Margin="0,0,0,8"
-                                                  ToolTip="独立于 WFP；启用时关闭既有 Claude 会话并验证规则。可能影响通话/实时功能；不阻断代理内核。开启后缺少生效证据会阻止启动。"/>
-                                        <CheckBox x:Name="AllowOptionalFailuresCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="非关键检查失败降级为警告（核心硬检查永不降级）" Margin="0,0,0,8"/>
-                                        <CheckBox x:Name="LoggingEnabledCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}" Content="启用脱敏运行日志（logs\claude-damn.log，512 KiB 自动轮转）"/>
-                                    </StackPanel>
-                                </Border>
-
                                 <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="12" Padding="16">
                                     <StackPanel>
                                         <TextBlock Text="IP 信誉源（可选）" FontSize="15.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
@@ -867,17 +866,26 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Save / Reset Bar -->
+                    </StackPanel>
+                </ScrollViewer>
+                    <Border Grid.Row="1" Margin="0,10,0,0" Padding="16,10" CornerRadius="12"
+                            Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                 <Button x:Name="BtnPreviousSettings" Content="载入上次设置" Style="{StaticResource SecondaryButtonStyle}" Click="PreviousSettings_Click" Margin="0,0,10,0"/>
                                 <Button x:Name="BtnResetSettings" Content="恢复默认" Style="{StaticResource SecondaryButtonStyle}" Click="ResetSettingsButton_Click" Margin="0,0,10,0"/>
                                 <Button x:Name="BtnSaveSettings" Content="保存设置并重新检查" ui:ButtonVisuals.Icon="{StaticResource SaveIcon}" Style="{StaticResource PrimaryButtonStyle}" Click="SaveSettingsButton_Click"/>
                             </StackPanel>
-                            <TextBlock x:Name="SettingsStatusText" Text="" Foreground="{StaticResource AccentHoverBrush}" VerticalAlignment="Center" FontSize="12.5" TextWrapping="Wrap"/>
+                            <StackPanel x:Name="SettingsDirtyIndicator" DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"
+                                        AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="有未保存的更改">
+                                <Ellipse Width="7" Height="7" Fill="{StaticResource StatusWarnBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="有未保存的更改" Foreground="{StaticResource StatusWarnBrush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <TextBlock x:Name="SettingsStatusText" Text="" Foreground="{StaticResource AccentHoverBrush}" VerticalAlignment="Center" FontSize="12.5" TextWrapping="Wrap" MaxHeight="36"
+                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                         </DockPanel>
-                    </StackPanel>
-                </ScrollViewer>
+                    </Border>
+                </Grid>
             </TabItem>
         </TabControl>
 
@@ -886,13 +894,15 @@
                       Width="1"
                       Height="1"/>
 
-        <StackPanel Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="18,0,18,15">
+        <StackPanel Grid.Row="1" Grid.RowSpan="2" VerticalAlignment="Bottom" Margin="18,0,18,12">
             <TextBlock x:Name="UpdateStatusText" Text="等待检查更新" Style="{StaticResource MetricStatusTextStyle}"
                        TextWrapping="Wrap" TextAlignment="Center" Margin="0,0,0,9"/>
             <Button x:Name="UpdateButton" Content="检查更新" ui:ButtonVisuals.Icon="{StaticResource RefreshIcon}" Style="{StaticResource SecondaryButtonStyle}"
                     Click="UpdateButton_Click" Padding="8,5" ToolTip="检查并安装 GitHub 上的 claude-damn 更新"/>
         </StackPanel>
-        <DockPanel Grid.Row="2" Grid.Column="1" Margin="24,15">
+        <Border Grid.Row="2" Grid.Column="1" Margin="0,10,0,0" Background="{StaticResource CardBrush}"
+                BorderBrush="{StaticResource DividerBrush}" BorderThickness="0,1,0,0">
+        <DockPanel Margin="24,12">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button x:Name="BtnLaunchClaude" Content="安全启动 Claude" ui:ButtonVisuals.Icon="{StaticResource LaunchIcon}" Style="{StaticResource SecondaryButtonStyle}" Click="LaunchClaudeButton_Click" Margin="0,0,9,0" MinHeight="36" ToolTip="仅在未阻断且硬性环境检查全部通过时启动 Claude Desktop（支持 EXE 与 MSIX）"/>
                 <Button x:Name="RecoverButton" Content="检查并解除阻断" ui:ButtonVisuals.Icon="{StaticResource ShieldIcon}" Style="{StaticResource SecondaryButtonStyle}" Click="RecoverButton_Click" Margin="0,0,9,0" MinHeight="36"/>
@@ -901,5 +911,6 @@
             </StackPanel>
             <TextBlock x:Name="LastCheckText" Text="尚未检查" Style="{StaticResource MetricStatusTextStyle}" VerticalAlignment="Center" TextWrapping="Wrap" MaxHeight="40" Margin="0,0,12,0"/>
         </DockPanel>
+        </Border>
     </Grid>
 </Window>

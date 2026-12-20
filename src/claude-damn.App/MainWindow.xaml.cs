@@ -225,9 +225,6 @@ public partial class MainWindow : Window
             BtnHomeActionPrimary,
             BtnHomeActionSecondary,
             BtnEnableWfpHome,
-            BtnEnableWfpQuick,
-            BtnDisableWfpQuick,
-            BtnReconnectHelperQuick,
             BtnRefreshAccounts,
             BtnSwitchA,
             BtnSwitchB,
@@ -461,7 +458,11 @@ public partial class MainWindow : Window
             if (row.Check.Id == ClaudeDamnCheckIds.ClaudeRouting && _lastReport?.Network.ClaudeEgress is { } evidence &&
                 !row.Check.Evidence.ContainsKey("stale"))
                 SelectedEvidenceText.AppendText("\n" + RoutingPresentation.Details(evidence, _config.ExpectedExitIp));
-            if (changed) SelectedEvidenceText.ScrollToHome();
+            if (changed)
+            {
+                EvidenceTabs.SelectedItem = EvidenceDetailTab;
+                SelectedEvidenceText.ScrollToHome();
+            }
             BtnCopyEvidence.IsEnabled = true;
         }
         else
@@ -538,6 +539,7 @@ public partial class MainWindow : Window
 
     private void RevealSelectedCheck()
     {
+        EvidenceTabs.SelectedItem = EvidenceDetailTab;
         EvidenceScroll.ScrollToTop();
         SelectedEvidenceText.ScrollToHome();
         if (ChecksList.SelectedItem is MonitorRow selected) ChecksList.ScrollIntoView(selected);

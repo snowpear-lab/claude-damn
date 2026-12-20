@@ -387,6 +387,62 @@
             </Setter>
         </Style>
 
+        <Style x:Key="SegmentTabItemStyle" TargetType="{x:Type TabItem}">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="MinHeight" Value="27"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type TabItem}">
+                        <Grid Background="Transparent">
+                            <Border x:Name="Selection" CornerRadius="6" Opacity="0" Background="{StaticResource ControlBrush}">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="3" ShadowDepth="1" Direction="270" Opacity="0.14"/>
+                                </Border.Effect>
+                            </Border>
+                            <Border x:Name="Segment" BorderThickness="1" CornerRadius="6" Padding="10,0">
+                                <ContentPresenter x:Name="HeaderText" ContentSource="Header" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                  TextElement.FontSize="12" TextElement.Foreground="{StaticResource MutedBrush}"/>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Segment" Property="Background" Value="{StaticResource SidebarSelectedBrush}"/>
+                                <Setter TargetName="HeaderText" Property="TextElement.Foreground" Value="{StaticResource TextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Selection" Property="Opacity" Value="1"/>
+                                <Setter TargetName="Segment" Property="Background" Value="Transparent"/>
+                                <Setter TargetName="HeaderText" Property="TextElement.Foreground" Value="{StaticResource TextBrush}"/>
+                                <Setter TargetName="HeaderText" Property="TextElement.FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Segment" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SegmentTabControlStyle" TargetType="{x:Type TabControl}">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource SegmentTabItemStyle}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type TabControl}">
+                        <DockPanel>
+                            <Border DockPanel.Dock="Top" Background="{StaticResource SegmentTrackBrush}" CornerRadius="9" Padding="3" Margin="0,0,0,10">
+                                <UniformGrid IsItemsHost="True" Rows="1" KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                            </Border>
+                            <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
+                        </DockPanel>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="DangerButtonStyle" TargetType="{x:Type Button}" BasedOn="{StaticResource SecondaryButtonStyle}">
             <Setter Property="Background" Value="{StaticResource StatusErrorBackgroundBrush}"/>
             <Setter Property="BorderThickness" Value="0"/>

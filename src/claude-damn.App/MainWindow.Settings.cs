@@ -21,6 +21,11 @@ public partial class MainWindow
             field.Unchecked += (_, _) => InvalidateDraft();
         }
         ProxyClientModeCombo.SelectionChanged += (_, _) => InvalidateDraft();
+        SettingsForm.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent, new RoutedEventHandler(SettingsField_Changed));
+        SettingsForm.AddHandler(System.Windows.Controls.Primitives.ToggleButton.CheckedEvent, new RoutedEventHandler(SettingsField_Changed));
+        SettingsForm.AddHandler(System.Windows.Controls.Primitives.ToggleButton.UncheckedEvent, new RoutedEventHandler(SettingsField_Changed));
+        SettingsForm.AddHandler(System.Windows.Controls.Primitives.Selector.SelectionChangedEvent, new RoutedEventHandler(SettingsField_Changed));
+        SettingsForm.AddHandler(System.Windows.Controls.PasswordBox.PasswordChangedEvent, new RoutedEventHandler(SettingsField_Changed));
         RefreshDomainList();
         ProxyClientModeCombo.ItemsSource = ProxyClientModes.All
             .Select(key => new ProxyModeOption(key, ProxyClientModes.DisplayName(key)))
@@ -99,6 +104,26 @@ public partial class MainWindow
         _settingsDraftBase = updateBaseline ? null : cfg;
         if (updateBaseline) _uiBaselineConfig = cfg;
         InvalidateDraft();
+        QueueSettingsDirtyRefresh();
+    }
+
+    private bool _settingsDirtyRefreshQueued;
+
+    private void SettingsField_Changed(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource is System.Windows.Controls.Primitives.TextBoxBase { IsReadOnly: true }) return;
+        QueueSettingsDirtyRefresh();
+    }
+
+    private void QueueSettingsDirtyRefresh()
+    {
+        if (_settingsDirtyRefreshQueued) return;
+        _settingsDirtyRefreshQueued = true;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+        {
+            _settingsDirtyRefreshQueued = false;
+            SettingsDirtyIndicator.Visibility = HasUnsavedSettingsEdits(_uiBaselineConfig) ? Visibility.Visible : Visibility.Collapsed;
+        }));
     }
 
     private bool HasUnsavedSettingsEdits(ClaudeDamnConfig baseline)
@@ -379,6 +404,7 @@ public partial class MainWindow
         finally
         {
             EndOperation();
+            QueueSettingsDirtyRefresh();
         }
     }
 
