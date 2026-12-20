@@ -40,7 +40,8 @@ public partial class MainWindow : Window
     private ClaudeDamnConfig? _settingsDraftBase;
     private ClaudeDamnReport? _lastReport;
     private MiniStatusWindow? _compactWindow;
-    private bool _blocked;
+    private BlockNotice? _trip;
+    private bool _blocked => _trip is not null;
     private bool _ignoreWebRtc;
     private bool _compactWindowEnabled;
     private bool _allowExit;
@@ -79,15 +80,13 @@ public partial class MainWindow : Window
             _browserProbe);
 
         var state = _stateStore.Load();
-        _blocked = state.Blocked;
+        _trip = BlockNotice.Restore(state);
         _ignoreWebRtc = state.IgnoreWebRtc;
         _compactWindowEnabled = state.CompactWindowEnabled;
         IgnoreWebRtcCheckBox.IsChecked = _ignoreWebRtc;
         if (_blocked)
         {
-            TripReasonText.Text = string.IsNullOrWhiteSpace(state.TripReason)
-                ? "上次运行留下阻断状态"
-                : state.TripReason;
+            DisplayTrip();
         }
 
         InitializeSettingsUi();
@@ -115,6 +114,11 @@ public partial class MainWindow : Window
         _trayIcon.ContextMenuStrip.Items.Add(_compactWindowMenuItem);
         _trayIcon.ContextMenuStrip.Items.Add("退出并恢复时区与网络策略", null, (_, _) => ExitFromTray());
         _trayIcon.DoubleClick += (_, _) => ShowFromTray();
+        _trayIcon.BalloonTipClicked += (_, _) =>
+        {
+            ShowFromTray();
+            if (_blocked) ShowTripReason();
+        };
 
         Closing += (_, args) =>
         {
@@ -327,14 +331,7 @@ public partial class MainWindow : Window
             _compactWindow.Closed += (_, _) => _compactWindow = null;
         }
 
-        _compactWindow.UpdateStatus(
-            ProtectionStateText.Text,
-            ProtectionStateText.Foreground,
-            ExitIpText.Text,
-            AdapterText.Text,
-            LastCheckText.Text,
-            WfpBadgeText.Text,
-            AccountSubText.Text);
+        UpdateCompactWindow();
         _compactWindow.Show();
         PositionCompactWindow();
     }
@@ -394,8 +391,7 @@ public partial class MainWindow : Window
             var clearRes = await SendHelperAsync("clear-block", _lastReport);
             if (clearRes.Success)
             {
-                SaveClaudeDamnState(false, string.Empty, null, _lastReport?.ObservedAt);
-                _blocked = false;
+                ClearTrip(_lastReport?.ObservedAt);
             }
 
             await SendHelperAsync("wfp-disable", null);
@@ -513,8 +509,22 @@ public partial class MainWindow : Window
         CheckButton_Click(sender, e);
     }
 
+    private void ShowTripReason_Click(object sender, RoutedEventArgs e) => ShowTripReason();
+
+    private void ShowTripReason()
+    {
+        MainTabControl.SelectedItem = ChecksTab;
+        RevealSelectedCheck();
+    }
+
     private void HomeActionSecondary_Click(object sender, RoutedEventArgs e)
     {
+        if (_blocked)
+        {
+            ShowTripReason();
+            return;
+        }
+
         if (_lastReport is not null && GetEffectiveBlockingFailures(_lastReport).Count > 0)
         {
             CheckButton_Click(sender, e);
@@ -663,7 +673,9 @@ public partial class MainWindow : Window
             {
                 _lastReport = EvidenceFreshness.AfterSingleCheckFailure(_lastReport, checkId, sw.ElapsedMilliseconds, timedOut);
                 RenderRetest(_lastReport, checkId);
-                await ApplyProtectionDecisionAsync(_lastReport, allowClearBlock: false);
+                var failed = GetEffectiveBlockingFailures(_lastReport).FirstOrDefault(c => c.Id == checkId);
+                await ApplyProtectionDecisionAsync(_lastReport, trigger: failed is null
+                    ? null : $"{failed.Title}复检{(timedOut ? "超时" : "失败")}，上次结果已失效");
             }
             LastCheckText.Text = timedOut ? "单项复检超时，请重试" : $"单项复检失败：{ex.Message}";
         }
@@ -749,7 +761,6 @@ public partial class MainWindow : Window
             var decision = ProtectionPolicyEvaluator.Evaluate(report, _blocked, _ignoreWebRtc, allowClearBlock: true);
             if (decision.BlockingFailures.Count > 0)
             {
-                TripReasonText.Text = decision.TripReason;
                 WpfMessageBox.Show(
                     $"仍有阻断项未通过，保持阻断状态：\n{decision.TripReason}",
                     "暂不可解除阻断",
@@ -763,7 +774,7 @@ public partial class MainWindow : Window
                 !_configStore.IsCurrent(_configFingerprint) ||
                 !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow))
             {
-                TripReasonText.Text = "网络或配置变化，或出口证明过期，请重新检查后解除阻断";
+                LastCheckText.Text = "网络或配置变化，或出口证明过期，请重新检查后解除阻断";
                 return;
             }
             var helperResult = await SendHelperAsync("clear-block", report);
@@ -773,15 +784,18 @@ public partial class MainWindow : Window
                 !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow))
             {
                 var restored = await SendHelperAsync("apply-block", report);
-                _blocked = true;
                 if (!restored.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
-                TripReasonText.Text = restored.Success ? "解除阻断时网络或配置变化，已重新阻断" : "恢复过程中状态变化，未能确认防火墙阻断";
-                SaveClaudeDamnState(true, TripReasonText.Text, DateTimeOffset.UtcNow, report.ObservedAt);
+                LastCheckText.Text = restored.Success ? "解除阻断时网络或配置变化，已重新阻断" : "恢复过程中状态变化，未能确认防火墙阻断";
+                _trip = _trip is null
+                    ? new BlockNotice(LastCheckText.Text, DateTimeOffset.UtcNow, !restored.Success)
+                    : _trip with { Unconfirmed = !restored.Success };
+                DisplayTrip();
+                SaveClaudeDamnState(report.ObservedAt);
                 return;
             }
             if (!helperResult.Success)
             {
-                TripReasonText.Text = $"解除阻断失败：{helperResult.Detail}";
+                LastCheckText.Text = $"解除阻断失败：{helperResult.Detail}";
                 WpfMessageBox.Show(
                     $"无法解除防火墙阻断：{helperResult.Detail}",
                     "恢复失败",
@@ -790,11 +804,9 @@ public partial class MainWindow : Window
                 return;
             }
 
-            _blocked = false;
-            SaveClaudeDamnState(false, string.Empty, null, report.ObservedAt);
+            ClearTrip(report.ObservedAt);
             RecordNetworkEvent(NetworkEventKind.Recovered);
             _trayIcon.ShowBalloonTip(3000, "Claude 网络守护", "已手动解除阻断", ToolTipIcon.Info);
-            TripReasonText.Text = "暂无";
             SetProtectionState("已恢复", "StatusOkBackgroundBrush", "StatusOkBrush");
             _logger.LogAction("recover", "ok", 0, report.Checks, _config.LoggingEnabled);
             await RunCheckAsync(false);
@@ -957,12 +969,13 @@ public partial class MainWindow : Window
             {
                 _lastReport = EvidenceFreshness.AfterTimeout(_lastReport, sw.ElapsedMilliseconds);
                 Render(_lastReport);
-                await ApplyProtectionDecisionAsync(_lastReport, allowClearBlock: false);
+                await ApplyProtectionDecisionAsync(_lastReport, trigger: full
+                    ? "完整检查超时（45 秒），无法确认网络环境" : "轻量检查超时（20 秒），无法确认网络环境");
             }
 
             if (_blocked)
             {
-                SetProtectionState("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
+                SetBlockedBadge();
             }
             else if (_lastReport is null)
             {
@@ -990,33 +1003,19 @@ public partial class MainWindow : Window
             }
             if (!_blocked && _lastReport is { ProtectedProcesses.Count: > 0 } lastReport)
             {
-                var helperResult = await SendHelperAsync("apply-block", lastReport);
-                await TerminateClaudeWithLocalFallbackAsync(lastReport);
-                _blocked = true;
-                RecordNetworkEvent(NetworkEventKind.Blocked);
-                if (!helperResult.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
-                if (helperResult.Success)
-                {
-                    TripReasonText.Text = detail;
-                    SaveClaudeDamnState(true, detail, DateTimeOffset.UtcNow, lastReport.ObservedAt);
-                    SetProtectionState("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
-                    return null;
-                }
-
-                detail = $"{detail}；防火墙阻断失败（已强制终止 Claude）：{helperResult.Detail}";
-                SaveClaudeDamnState(true, detail, DateTimeOffset.UtcNow, lastReport.ObservedAt);
-                SetProtectionState("阻断失败", "StatusErrorBackgroundBrush", "StatusErrorBrush");
+                await BlockAndNotifyAsync(lastReport, Array.Empty<CheckResult>(), detail);
+                return null;
             }
             else if (_blocked)
             {
-                SetProtectionState("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
+                SetBlockedBadge();
             }
             else
             {
                 SetProtectionState("检查错误", "StatusErrorBackgroundBrush", "StatusErrorBrush");
             }
 
-            TripReasonText.Text = detail;
+            LastCheckText.Text = detail;
             return null;
         }
     }
@@ -1043,9 +1042,56 @@ public partial class MainWindow : Window
         }
     }
 
+    private async Task BlockAndNotifyAsync(ClaudeDamnReport report, IReadOnlyList<CheckResult> failures, string? trigger)
+    {
+        var enforcing = _blocked;
+        var firewall = await SendHelperAsync("apply-block", report);
+        var at = DateTimeOffset.UtcNow;
+        await TerminateClaudeWithLocalFallbackAsync(report);
+        _trip = BlockNotice.Create(failures, trigger, firewall.Success ? null : firewall.Detail, at);
+        DisplayTrip();
+
+        SaveClaudeDamnState(report.ObservedAt);
+        if (!enforcing) RecordNetworkEvent(NetworkEventKind.Blocked);
+        if (!firewall.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
+        _logger.LogAction(enforcing ? "enforce-block" : "trip-block", firewall.Success ? "blocked" : "block-failed-terminated",
+            0, report.Checks, _config.LoggingEnabled);
+        _trayIcon.ShowBalloonTip(8000, firewall.Success ? "已触发 Claude 保护阻断" : "已触发 Claude 保护，防火墙阻断未确认",
+            BlockNotice.Notification(failures, trigger), ToolTipIcon.Warning);
+    }
+
+    private void SetBlockedBadge()
+    {
+        if (_trip is { Unconfirmed: true })
+            SetProtectionState("阻断未确认", "StatusErrorBackgroundBrush", "StatusErrorBrush");
+        else
+            SetProtectionState("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
+    }
+
+    private void DisplayTrip()
+    {
+        if (_trip is not { } trip) return;
+        TripHeading.Text = $"{trip.Heading} · 中断原因";
+        TripReasonText.Text = trip.Reason;
+        TripSummary.Text = $"{trip.Heading}　中断原因：{trip.Summary}";
+        TripBanner.Visibility = TripDetails.Visibility = Visibility.Visible;
+        SetBlockedBadge();
+        UpdateHomeActionState(0);
+    }
+
+    private void ClearTrip(DateTimeOffset? lastCheckedAt)
+    {
+        _trip = null;
+        TripBanner.Visibility = TripDetails.Visibility = Visibility.Collapsed;
+        TripSummary.Text = TripReasonText.Text = string.Empty;
+        UpdateHomeActionState(_lastReport is null ? 0 : GetEffectiveBlockingFailures(_lastReport).Count);
+        UpdateCompactWindow();
+        SaveClaudeDamnState(lastCheckedAt);
+    }
+
     private string? _lastLoggedAudit;
 
-    private async Task ApplyProtectionDecisionAsync(ClaudeDamnReport report, bool allowClearBlock = false)
+    private async Task ApplyProtectionDecisionAsync(ClaudeDamnReport report, bool allowClearBlock = false, string? trigger = null)
     {
         if (report.Network.LiveRoutes is { } audit && audit.Summary != _lastLoggedAudit &&
             report.Checks.Any(c => c.Id == ClaudeDamnCheckIds.LiveRoutes && !c.IsCached))
@@ -1057,83 +1103,32 @@ public partial class MainWindow : Window
         switch (decision.Action)
         {
             case ProtectionAction.ApplyBlockAndTerminate:
-            {
-                var helperResult = await SendHelperAsync("apply-block", report);
-                await TerminateClaudeWithLocalFallbackAsync(report);
-                _blocked = true;
-                RecordNetworkEvent(NetworkEventKind.Blocked);
-                if (!helperResult.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
-                if (helperResult.Success)
-                {
-                    TripReasonText.Text = decision.TripReason;
-                    SaveClaudeDamnState(true, decision.TripReason, DateTimeOffset.UtcNow, report.ObservedAt);
-                    SetProtectionState("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
-                    _logger.LogAction("trip-block", "blocked", 0, report.Checks, _config.LoggingEnabled);
-                }
-                else
-                {
-                    var failReason = $"{decision.TripReason}；防火墙阻断失败（已强制终止 Claude）：{helperResult.Detail}";
-                    TripReasonText.Text = failReason;
-                    SaveClaudeDamnState(true, failReason, DateTimeOffset.UtcNow, report.ObservedAt);
-                    SetProtectionState("阻断失败", "StatusErrorBackgroundBrush", "StatusErrorBrush");
-                    _logger.LogAction("trip-block", "block-failed-terminated", 0, report.Checks, _config.LoggingEnabled);
-                }
-                _trayIcon.ShowBalloonTip(5000, "Claude 网络守护",
-                    helperResult.Success ? "已阻断，请在检测详情中检查原因" : "未能确认防火墙阻断，请查看检测详情", ToolTipIcon.Warning);
-
-                break;
-            }
             case ProtectionAction.EnforceExistingBlockTerminateOnly:
-            {
-                await SendHelperAsync("apply-block", report);
-                await TerminateClaudeWithLocalFallbackAsync(report);
-                TripReasonText.Text = decision.TripReason;
-                SaveClaudeDamnState(true, decision.TripReason, DateTimeOffset.UtcNow, report.ObservedAt);
-                SetProtectionState("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
-                _logger.LogAction("enforce-block", "blocked", 0, report.Checks, _config.LoggingEnabled);
+                await BlockAndNotifyAsync(report, decision.BlockingFailures, trigger);
                 break;
-            }
             case ProtectionAction.ClearBlock:
             {
                 var helperResult = await SendHelperAsync("clear-block", report);
                 if (helperResult.Success)
                 {
-                    _blocked = false;
-                    SaveClaudeDamnState(false, string.Empty, null, report.ObservedAt);
-                    TripReasonText.Text = "暂无";
+                    ClearTrip(report.ObservedAt);
                     SetReportProtectionState(report);
                 }
                 else
                 {
-                    TripReasonText.Text = $"解除阻断失败：{helperResult.Detail}";
+                    LastCheckText.Text = $"解除阻断失败：{helperResult.Detail}";
                 }
 
                 break;
             }
             case ProtectionAction.StayBlocked:
-            {
-                if (!string.IsNullOrWhiteSpace(decision.TripReason))
-                {
-                    TripReasonText.Text = decision.TripReason;
-                }
-                else if (string.IsNullOrWhiteSpace(TripReasonText.Text) || TripReasonText.Text == "暂无")
-                {
-                    TripReasonText.Text = "当前仍处于阻断锁定中，点击「检查并解除阻断」确认恢复";
-                }
-
-                SetProtectionState("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
-                SaveClaudeDamnState(true, TripReasonText.Text, _stateStore.Load().BlockedAt ?? DateTimeOffset.UtcNow, report.ObservedAt);
+                SetBlockedBadge();
+                SaveClaudeDamnState(report.ObservedAt);
                 break;
-            }
             default:
-            {
-                TripReasonText.Text = decision.BlockingFailures.Count == 0
-                    ? "暂无"
-                    : decision.TripReason;
                 SetReportProtectionState(report);
-                SaveClaudeDamnState(false, string.Empty, null, report.ObservedAt);
+                SaveClaudeDamnState(report.ObservedAt);
                 break;
-            }
         }
     }
 
@@ -1152,18 +1147,7 @@ public partial class MainWindow : Window
         TrackNetworkStatus(report);
         _monitor = new MonitorSnapshot(report, _config);
         RefreshCheckRows();
-        var issues = GetEffectiveBlockingFailures(report)
-            .Select(check => $"{check.Title}（{check.Status}）：{check.Detail}")
-            .ToArray();
-        RenderDashboard(issues.Length);
-        if (_blocked && issues.Length > 0)
-        {
-            TripReasonText.Text = string.Join("；", issues);
-        }
-        else if (!_blocked)
-        {
-            TripReasonText.Text = issues.Length == 0 ? "暂无" : string.Join("；", issues);
-        }
+        RenderDashboard(GetEffectiveBlockingFailures(report).Count);
 
         AdapterText.Text = string.IsNullOrWhiteSpace(report.Network.AdapterName)
             ? "未识别"
@@ -1172,7 +1156,10 @@ public partial class MainWindow : Window
             ? report.Network.ProxyClientName
             : report.Network.ProxyClientDetail;
 
-        var uiDecision = UiPresentationState.Evaluate(report, _blocked, _ignoreWebRtc, TripReasonText.Text);
+        var uiDecision = UiPresentationState.Evaluate(report, _blocked, _ignoreWebRtc, _trip?.Reason);
+        TripReasonText.Text = uiDecision.TripReasonDisplay;
+        TripDetails.Visibility = _blocked || uiDecision.TripReasonDisplay != "暂无" ? Visibility.Visible : Visibility.Collapsed;
+        if (!_blocked) TripHeading.Text = "当前阻断项";
         ExitIpText.Text = report.Network.SystemProxyConfigured
             ? uiDecision.ExitPathSummary
             : string.IsNullOrWhiteSpace(report.Network.ExitIp)
@@ -1259,7 +1246,7 @@ public partial class MainWindow : Window
 
         if (_blocked)
         {
-            SetProtectionState("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
+            SetBlockedBadge();
         }
         else
         {
@@ -1283,23 +1270,23 @@ public partial class MainWindow : Window
         string primary;
         string secondary;
 
-        if (_monitor is null || _lastReport is null)
+        if (_trip is { } trip)
+        {
+            backgroundKey = "StatusWarnBackgroundBrush";
+            foregroundKey = "StatusWarnBrush";
+            title = trip.Unconfirmed ? "阻断未确认" : "保护已阻断";
+            message = trip.Summary;
+            steps = "排除异常后，点击“检查并解除阻断”，通过复查后再启动 Claude。";
+            primary = "检查并解除阻断";
+            secondary = "查看原因";
+        }
+        else if (_monitor is null || _lastReport is null)
         {
             title = "正在准备检查";
             message = "首页会集中显示已启用组件的状态。";
             steps = "点击“立即完整检查”开始，异常时这里会直接给出处理建议。";
             primary = "立即完整检查";
             secondary = "查看全部检查";
-        }
-        else if (_blocked)
-        {
-            backgroundKey = "StatusWarnBackgroundBrush";
-            foregroundKey = "StatusWarnBrush";
-            title = "保护已阻断";
-            message = "为避免异常网络继续使用，Claude 当前处于阻断状态。";
-            steps = "确认管理助手在线后，点击“检查并解除阻断”，通过复查后再启动 Claude。";
-            primary = "检查并解除阻断";
-            secondary = "查看异常";
         }
         else if (blockingCount > 0)
         {
@@ -1336,7 +1323,7 @@ public partial class MainWindow : Window
         HomeActionSteps.Text = steps;
         BtnHomeActionPrimary.Content = primary;
         BtnHomeActionSecondary.Content = secondary;
-        BtnHomeActionSecondary.IsEnabled = _monitor is not null;
+        BtnHomeActionSecondary.IsEnabled = _blocked || _monitor is not null;
     }
 
     private void RenderWfpBadge(string state, string detail, string ruleSummary)
@@ -1442,7 +1429,7 @@ public partial class MainWindow : Window
             ProtectionStateText.Foreground,
             ExitIpText.Text,
             AdapterText.Text,
-            LastCheckText.Text,
+            _trip?.Summary ?? LastCheckText.Text,
             WfpBadgeText.Text,
             AccountSubText.Text);
     }
@@ -1631,11 +1618,7 @@ public partial class MainWindow : Window
         };
         _lastReport = updatedReport;
         Render(updatedReport);
-        SaveClaudeDamnState(
-            _blocked,
-            TripReasonText.Text,
-            _blocked ? DateTimeOffset.UtcNow : null,
-            updatedReport.ObservedAt);
+        SaveClaudeDamnState(updatedReport.ObservedAt);
     }
 
     private async Task<bool> RestoreTimezoneAsync()
@@ -1669,20 +1652,10 @@ public partial class MainWindow : Window
         return true;
     }
 
-    private void SaveClaudeDamnState(
-        bool blocked,
-        string tripReason,
-        DateTimeOffset? blockedAt,
-        DateTimeOffset? lastCheckedAt)
+    private void SaveClaudeDamnState(DateTimeOffset? lastCheckedAt)
     {
-        var state = _stateStore.Load();
-        _stateStore.Save(state with
-        {
-            Blocked = blocked,
-            TripReason = tripReason,
-            BlockedAt = blockedAt,
-            LastCheckedAt = lastCheckedAt
-        });
+        var state = _stateStore.Load() with { LastCheckedAt = lastCheckedAt };
+        _stateStore.Save(_trip?.ApplyTo(state) ?? state with { Blocked = false, TripReason = string.Empty, BlockedAt = null });
     }
 
     private static Task<HelperCallResult> SendHelperAsync(

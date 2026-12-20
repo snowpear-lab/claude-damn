@@ -50,6 +50,7 @@ public sealed class ClaudeDamnStateStore
         var safe = state with
         {
             TripReason = state.Blocked ? Sanitize(state.TripReason) : string.Empty,
+            BlockUnconfirmed = state.Blocked && state.BlockUnconfirmed,
             BlockedAt = state.Blocked ? state.BlockedAt : null
         };
         File.WriteAllText(temporary, JsonSerializer.Serialize(safe, new JsonSerializerOptions

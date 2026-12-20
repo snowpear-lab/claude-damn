@@ -545,7 +545,9 @@ public partial class MainWindow
             {
                 ShowFromTray();
                 WpfMessageBox.Show(
-                    $"环境安全门禁已拦截 Claude 启动：\n{gate.Reason}",
+                    _trip is { } trip
+                        ? $"{trip.Heading}\n{trip.Summary}\n\n排除异常后，请点击「检查并解除阻断」。"
+                        : $"环境安全门禁已拦截 Claude 启动：\n{gate.Reason}",
                     "禁止启动 Claude",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);

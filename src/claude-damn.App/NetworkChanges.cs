@@ -106,7 +106,7 @@ public partial class MainWindow
                 _networkTimer.Stop();
                 _networkTimer.Start();
                 if (_config.ClaudeRoutingEnabled && !_blocked && _lastReport is not null)
-                    _ = ProtectDuringChangeAsync(version, _lastReport);
+                    _ = ProtectDuringChangeAsync(version, _lastReport, reason);
             }, DispatcherPriority.Send);
         };
         _networkChanges.Start();
@@ -114,7 +114,7 @@ public partial class MainWindow
             RecordNetworkEvent(NetworkEventKind.ListenerUnavailable);
     }
 
-    private async Task ProtectDuringChangeAsync(long version, ClaudeDamnReport stale)
+    private async Task ProtectDuringChangeAsync(long version, ClaudeDamnReport stale, NetworkEventKind reason)
     {
         if (!await EnterCheckAsync()) return;
         try
@@ -122,7 +122,8 @@ public partial class MainWindow
             if (_blocked || !NetworkCurrent(version) || !ReferenceEquals(stale, _lastReport)) return;
             var processes = await Task.Run(new WindowsProcessInspector().FindClaudeProcessTree);
             if (processes.Count > 0 && NetworkCurrent(version) && !_exiting && _config.ClaudeRoutingEnabled)
-                await ApplyProtectionDecisionAsync(stale with { ProtectedProcesses = processes });
+                await ApplyProtectionDecisionAsync(stale with { ProtectedProcesses = processes },
+                    trigger: $"{new NetworkEvent(DateTimeOffset.UtcNow, reason).Description}，无法继续确认 Claude 使用指定出口");
         }
         catch (Exception)
         {

@@ -392,7 +392,8 @@ public sealed record ClaudeDamnState(
     string? AppliedWindowsTimezone = null,
     DateTimeOffset? TimezoneOverrideAt = null,
     bool IgnoreWebRtc = false,
-    bool CompactWindowEnabled = false);
+    bool CompactWindowEnabled = false,
+    bool BlockUnconfirmed = false);
 
 public sealed record ClaudeDamnConfig(
     string? VpnAdapterPattern = null,

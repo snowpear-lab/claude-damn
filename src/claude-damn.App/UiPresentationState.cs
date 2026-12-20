@@ -7,6 +7,50 @@ internal sealed record ProtectionBadgeState(
     string BackgroundResourceKey,
     string ForegroundResourceKey);
 
+// Keep the cause of the interruption independent of subsequent check results.
+internal sealed record BlockNotice(string Reason, DateTimeOffset? At, bool Unconfirmed = false)
+{
+    public string Heading => At is { } time ? $"Claude 保护 · {time.ToLocalTime():MM-dd HH:mm:ss}" : "Claude 保护";
+    public string Summary { get; } = Reason.Split('\n', 2)[0].Trim();
+
+    // Desktop notifications can appear on the lock screen. Keep raw probe and exception details in the app.
+    public static string Notification(IReadOnlyList<CheckResult> failures, string? trigger)
+    {
+        var summary = failures.Count == 0 ? "后台检查失败" : trigger ??
+            string.Join("、", failures.Take(3).Select(c => $"{c.Title}（{c.StatusLabel}）"));
+        if (trigger is null && failures.Count > 3) summary += $"等 {failures.Count} 项";
+        return $"{summary}。点击查看完整原因。";
+    }
+
+    public static BlockNotice? Restore(ClaudeDamnState state) => !state.Blocked ? null :
+        new(string.IsNullOrWhiteSpace(state.TripReason) || state.TripReason == "暂无"
+            ? "上次运行已阻断，未记录具体原因" : state.TripReason, state.BlockedAt, state.BlockUnconfirmed);
+
+    public static BlockNotice Create(IReadOnlyList<CheckResult> failures, string? trigger,
+        string? firewallError, DateTimeOffset at)
+    {
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(trigger)) lines.Add(trigger);
+        foreach (var check in failures)
+        {
+            // Stale details describe a previous observation, not the current interruption.
+            if (check.Evidence.GetValueOrDefault("stale") == "true")
+            {
+                if (trigger is null)
+                    lines.Add($"{check.Title}：{(check.Evidence.GetValueOrDefault("collection_state") == "timeout" ? "检查超时" : "采集失败")}，上次结果已失效");
+                continue;
+            }
+            lines.Add($"{check.Title}（{check.StatusLabel}）：{check.Detail}");
+        }
+        if (lines.Count == 0) lines.Add("无法确认当前网络环境，请重新检查");
+        if (firewallError is not null) lines.Add($"未能确认防火墙阻断：{firewallError}");
+        return new(string.Join("\n", lines), at, firewallError is not null);
+    }
+
+    public ClaudeDamnState ApplyTo(ClaudeDamnState state) =>
+        state with { Blocked = true, TripReason = Reason, BlockedAt = At, BlockUnconfirmed = Unconfirmed };
+}
+
 internal sealed record MainWindowUiDecision(
     ProtectionBadgeState Badge,
     bool CanLaunchClaude,
@@ -83,13 +127,11 @@ internal static class UiPresentationState
             : ProtectionPolicyEvaluator.GetEffectiveBlockingFailures(report, ignoreWebRtc);
 
         var canRecoverNow = blocked && report is not null && !report.Network.ProxyPathSkipped && effectiveFailures.Count == 0;
-        var tripReason = effectiveFailures.Count > 0
-            ? ProtectionPolicyEvaluator.FormatTripReason(effectiveFailures)
-            : blocked
-                ? string.IsNullOrWhiteSpace(existingTripReason) || existingTripReason == "暂无"
-                    ? "当前仍处于阻断锁定中，点击「检查并解除阻断」确认恢复"
-                    : existingTripReason
-                : "暂无";
+        var tripReason = blocked && !string.IsNullOrWhiteSpace(existingTripReason) && existingTripReason != "暂无"
+            ? existingTripReason
+            : effectiveFailures.Count > 0
+                ? ProtectionPolicyEvaluator.FormatTripReason(effectiveFailures)
+                : blocked ? "当前仍处于阻断锁定中，点击「检查并解除阻断」确认恢复" : "暂无";
 
         var exitSummary = FormatExitPathSummary(report?.Network);
         return new MainWindowUiDecision(

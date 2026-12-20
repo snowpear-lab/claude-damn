@@ -229,7 +229,7 @@ internal static class MonitorLayoutTests
                 foreach (var (title, steps, left, right) in new[]
                 {
                     ("正在准备检查", "点击“立即完整检查”开始，异常时这里会直接给出处理建议。", "查看全部检查", "立即完整检查"),
-                    ("保护已阻断", "确认管理助手在线后，点击“检查并解除阻断”，通过复查后再启动 Claude。", "查看异常", "检查并解除阻断"),
+                    ("保护已阻断", "排除异常后，点击“检查并解除阻断”，通过复查后再启动 Claude。", "查看原因", "检查并解除阻断"),
                     ("发现 6 项需要处理", "先查看异常详情，按建议修复后点击“立即复查”。", "立即复查", "查看异常")
                 })
                 {
@@ -312,9 +312,21 @@ internal static class MonitorLayoutTests
                     items.Any(item => item.Id == id)) != 4)
                     failures.Add($"{size} 下网络指标应直接定位到相关检测项");
                 tabs.SelectedItem = details;
+                var banner = (Border)grid.FindName("TripBanner");
+                var summaryText = (TextBlock)grid.FindName("TripSummary");
+                var reasonPanel = (StackPanel)grid.FindName("TripDetails");
+                var reasonText = (TextBlock)grid.FindName("TripReasonText");
+                var reasonButton = Children<Button>(banner).Single();
+                summaryText.Text = "Claude 保护 · 12-20 14:30:00　中断原因：路由变化，无法继续确认 Claude 使用指定出口";
+                reasonText.Text = string.Join("\n", Enumerable.Repeat(summaryText.Text, 48));
+                banner.Visibility = reasonPanel.Visibility = Visibility.Visible;
                 var evidenceTabs = (TabControl)grid.FindName("EvidenceTabs");
                 evidenceTabs.SelectedItem = grid.FindName("EvidenceLiveTab");
                 grid.UpdateLayout();
+                if (summaryText.ActualWidth < 200 || reasonButton.ActualWidth < 80 ||
+                    summaryText.TranslatePoint(new Point(summaryText.ActualWidth, 0), reasonButton).X > 0 ||
+                    banner.TranslatePoint(new Point(0, banner.ActualHeight), checkButton).Y > 0)
+                    failures.Add($"{size} 下中断摘要或查看完整原因按钮被遮挡");
                 if (udpStatus.ActualHeight == 0 || webRtcStatus.ActualHeight == 0 ||
                     webRtcStatus.TranslatePoint(new Point(), udpStatus).Y < udpStatus.ActualHeight)
                     failures.Add($"{size} 下 Claude UDP 阻断和 WebRTC 检测状态应分行显示");
@@ -323,6 +335,13 @@ internal static class MonitorLayoutTests
                     ((TextBlock)grid.FindName("WfpDetailText")).ActualWidth < 100)
                     failures.Add($"{size} 下实时证据中的网络历史或 WFP 状态不可用");
                 evidenceTabs.SelectedItem = grid.FindName("EvidenceDetailTab");
+                grid.UpdateLayout();
+                var scroll = (ScrollViewer)grid.FindName("EvidenceScroll");
+                if (reasonText.ActualWidth < 100 || reasonText.TextWrapping != TextWrapping.Wrap ||
+                    reasonText.TranslatePoint(new Point(), scroll).Y >= scroll.ActualHeight ||
+                    reasonText.TranslatePoint(new Point(0, reasonText.ActualHeight), evidenceBox).Y > 0 || scroll.ScrollableHeight <= 0)
+                    failures.Add($"{size} 下中断原因应位于当前项详情顶部，长原因可滚动查看");
+                banner.Visibility = reasonPanel.Visibility = Visibility.Collapsed;
                 list.ScrollIntoView(httpsRow);
                 grid.UpdateLayout();
                 if (!Children<TextBlock>(list).Any(block => block.Text == httpsRow.Reading &&

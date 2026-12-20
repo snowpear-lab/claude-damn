@@ -442,15 +442,46 @@ try
     store.Save(timezoneState with { IgnoreWebRtc = true });
     Assert(store.Load().IgnoreWebRtc, "WebRTC 忽略设置应持久化", failures);
 
+    var at = DateTimeOffset.UtcNow;
+    var adapterFailure = new CheckResult("vpn-adapter", "TUN 网卡", CheckStatus.Fail, true,
+        "网卡已断开", new Dictionary<string, string>());
+    var exitFailure = new CheckResult("egress-ip", "出口 IP", CheckStatus.Unknown, true,
+        "无法确认 203.0.113.10 的出口", new Dictionary<string, string>());
+    var trip = BlockNotice.Create([adapterFailure, exitFailure], null, "助手离线", at);
+    Assert(trip.Summary.Contains("网卡已断开") && trip.Reason.Contains("出口 IP") &&
+        trip.Reason.Contains("未能确认防火墙阻断：助手离线") && trip.Unconfirmed,
+        "中断摘要应显示首个异常，详情保留全部原因和防火墙执行结果", failures);
+    var toast = BlockNotice.Notification([adapterFailure, exitFailure], null);
+    Assert(toast.Contains("TUN 网卡") && toast.Contains("出口 IP") && !toast.Contains("203.0.113.10"),
+        "中断通知应点名异常检查项，避免在桌面通知中显示原始地址", failures);
+    store.Save(trip.ApplyTo(store.Load()));
+    var restoredTrip = BlockNotice.Restore(store.Load());
+    Assert(restoredTrip is { Unconfirmed: true } && restoredTrip.At == at &&
+        restoredTrip.Reason.Contains("网卡已断开") && restoredTrip.Reason.Contains("<IP>") && store.Load().IgnoreWebRtc,
+        "重启后保留中断时间、脱敏原因、未确认状态和其他设置", failures);
+    var stale = adapterFailure with { Evidence = new Dictionary<string, string> { ["stale"] = "true" } };
+    var nextTrip = BlockNotice.Create([stale], "路由变化，无法继续确认 Claude 使用指定出口", null, at.AddMinutes(1));
+    store.Save(nextTrip.ApplyTo(store.Load()));
+    Assert(BlockNotice.Restore(store.Load()) == nextTrip && nextTrip.Reason.Contains("路由变化") &&
+        !nextTrip.Reason.Contains("网卡已断开"), "再次中断时应显示新的触发事件，不应把失效读数当成本次异常", failures);
+    var timeoutTrip = BlockNotice.Create([stale], "完整检查超时", null, at);
+    Assert(timeoutTrip.Reason == "完整检查超时" && BlockNotice.Notification([stale], timeoutTrip.Reason).Contains("超时"),
+        "巡检超时应直接显示超时，不应列出旧证据", failures);
+    var errorTrip = BlockNotice.Create([], "后台检查失败：读取异常", null, at);
+    Assert(errorTrip.Summary.Contains("读取异常") && BlockNotice.Notification([], errorTrip.Reason).Contains("后台检查失败"),
+        "后台异常中断也应保留具体错误并发出通知", failures);
+
     store.Save(store.Load() with
     {
         Blocked = false,
+        BlockUnconfirmed = true,
         TripReason = "旧的断网原因",
         BlockedAt = DateTimeOffset.UtcNow
     });
     var cleared = store.Load();
     Assert(string.IsNullOrEmpty(cleared.TripReason), "解除阻断后不应保留旧断网原因", failures);
     Assert(cleared.BlockedAt is null, "解除阻断后不应保留阻断时间", failures);
+    Assert(!cleared.BlockUnconfirmed && BlockNotice.Restore(cleared) is null, "解除阻断后应清除中断提示", failures);
 }
 finally
 {
@@ -1566,6 +1597,12 @@ Assert(uiBlockedHealthy.Badge.Label == "已阻断" &&
     "WPF 展示模型在已阻断但当前检查健康时应禁止直接启动并允许解除阻断", failures);
 
 var uiBlockedFail = UiPresentationState.Evaluate(smFailReport, blocked: true, ignoreWebRtc: false);
+foreach (var laterReport in new[] { smFailReport, evidenceReport })
+{
+    var retained = UiPresentationState.Evaluate(laterReport, true, false, "路由变化导致出口证明失效");
+    Assert(retained.TripReasonDisplay == "路由变化导致出口证明失效" && !retained.CanLaunchClaude,
+        "后续巡检无论通过或出现其他异常，都不得覆盖中断时的原因或解锁", failures);
+}
 Assert(!uiBlockedFail.CanLaunchClaude && !uiBlockedFail.CanRecoverNow && !string.IsNullOrWhiteSpace(uiBlockedFail.TripReasonDisplay),
     "WPF 展示模型在已阻断且仍有失败时必须禁止启动与解除并展示原因", failures);
 
