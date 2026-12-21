@@ -6,10 +6,10 @@
     <UserControl.Resources>
         <Style x:Key="NodeIcon" TargetType="Border">
             <Setter Property="CornerRadius" Value="12"/>
-            <Setter Property="Width" Value="44"/>
-            <Setter Property="Height" Value="44"/>
+            <Setter Property="Width" Value="38"/>
+            <Setter Property="Height" Value="38"/>
             <Setter Property="Background" Value="{StaticResource ShellNeutralSoftBrush}"/>
-            <Setter Property="Margin" Value="0,13,0,4"/>
+            <Setter Property="Margin" Value="0,10,0,4"/>
         </Style>
         <Style x:Key="NodeName" TargetType="TextBlock">
             <Setter Property="HorizontalAlignment" Value="Center"/>
@@ -24,22 +24,22 @@
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
         </Style>
         <DataTemplate x:Key="Link">
-            <Grid Height="70">
+            <Grid Height="58">
                 <local:FlowLink Pulse="{Binding Pulse}" Dimmed="{Binding Dimmed}" IsHitTestVisible="False"/>
-                <TextBlock Text="{Binding Up}" Style="{StaticResource NodeDetail}" VerticalAlignment="Top"
+                <TextBlock Text="{Binding Label}" Style="{StaticResource NodeDetail}" VerticalAlignment="Top"
                            FontFamily="{StaticResource ShellMonoFont}" FontSize="13"/>
-                <TextBlock Text="{Binding Down}" Style="{StaticResource NodeDetail}" VerticalAlignment="Bottom"
+                <TextBlock Text="{Binding SubLabel}" Style="{StaticResource NodeDetail}" VerticalAlignment="Bottom"
                            FontFamily="{StaticResource ShellMonoFont}" FontSize="13"/>
             </Grid>
         </DataTemplate>
     </UserControl.Resources>
-    <Border x:Name="Card" Style="{StaticResource ShellCard}" CornerRadius="16">
+    <Border x:Name="Card" Style="{StaticResource ShellCard}">
         <StackPanel>
-            <DockPanel Margin="22,15,18,13">
-                <Button DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}" Click="ToggleDetails"
-                        Padding="9,6" Margin="6,0,0,0" AutomationProperties.Name="展开或收起连接记录">
+            <DockPanel Margin="22,12,14,6">
+                <Button DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}" x:Name="ExpandButton" Click="ToggleDetails"
+                        Padding="9,6" Margin="6,0,0,0" AutomationProperties.Name="展开或收起统计和连接记录">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock x:Name="ExpandLabel" Text="展开" Margin="0,0,6,0"/>
+                        <TextBlock x:Name="ExpandLabel" Text="展开详情" Margin="0,0,6,0"/>
                         <ui:SymbolIcon x:Name="Chevron" Symbol="ChevronDown24" FontSize="13"/>
                     </StackPanel>
                 </Button>
@@ -52,7 +52,7 @@
                         Content="网关自检" Padding="10,6" Click="SelfCheck" ToolTip="重新检查 WFP、上游出口和 Claude 进程连接"
                         Visibility="{Binding Independent, Converter={StaticResource BoolToVisibility}}"/>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="流量路径" FontSize="16" FontWeight="SemiBold"/>
+                    <TextBlock Text="流量路径" FontSize="17" FontWeight="SemiBold"/>
                     <Border Style="{StaticResource ShellChip}" Margin="11,0,0,0" Background="{Binding Tone, Converter={StaticResource ToneSoftBrush}}">
                         <StackPanel Orientation="Horizontal">
                             <Ellipse Width="6" Height="6" Fill="{Binding Tone, Converter={StaticResource ToneBrush}}" Margin="0,0,6,0"/>
@@ -65,7 +65,8 @@
                 <DockPanel LastChildFill="False">
                     <TextBlock Text="本机 SOCKS5" VerticalAlignment="Center" FontWeight="SemiBold"/>
                     <TextBlock Text="127.0.0.1 :" VerticalAlignment="Center" Margin="18,0,6,0" Style="{StaticResource ShellMonoText}"/>
-                    <TextBox x:Name="Port" Width="84" MaxLength="5" VerticalContentAlignment="Center"
+                    <TextBox x:Name="Port" Width="84" MinHeight="36" Padding="11,7"
+                             Background="{StaticResource ShellInsetBrush}" BorderBrush="{StaticResource ShellTextTertiaryBrush}" MaxLength="5" VerticalContentAlignment="Center"
                              AutomationProperties.Name="本机 SOCKS5 端口"/>
                     <Button x:Name="Detect" Content="自动识别" Style="{StaticResource ShellSecondaryButton}" Margin="12,0,0,0"
                             Click="DetectPort" Padding="12,6"/>
@@ -75,13 +76,13 @@
                 <TextBlock x:Name="SetupNote" Margin="0,8,0,0" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
-            <Grid Margin="28,3,28,17">
+            <Grid Margin="22,0,22,14">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="132"/>
+                    <ColumnDefinition Width="120"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="144"/>
+                    <ColumnDefinition Width="138"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="132"/>
+                    <ColumnDefinition Width="120"/>
                 </Grid.ColumnDefinitions>
                 <ContentPresenter Grid.Column="1" Content="{Binding Ingress}" ContentTemplate="{StaticResource Link}" VerticalAlignment="Top"/>
                 <ContentPresenter Grid.Column="3" Content="{Binding Egress}" ContentTemplate="{StaticResource Link}" VerticalAlignment="Top"/>
@@ -94,7 +95,7 @@
                 </StackPanel>
                 <StackPanel Grid.Column="2">
                     <Border Style="{StaticResource NodeIcon}">
-                        <Image x:Name="GatewayIcon" Width="40" Height="40" Stretch="Uniform"
+                        <Image x:Name="GatewayIcon" Width="36" Height="36" Stretch="Uniform"
                                RenderOptions.BitmapScalingMode="HighQuality"/>
                     </Border>
                     <TextBlock Text="{Binding Gateway}" Style="{StaticResource NodeName}"/>
@@ -108,56 +109,59 @@
                     <TextBlock Text="{Binding Exit}" Style="{StaticResource NodeDetail}"/>
                 </StackPanel>
             </Grid>
-            <Grid Margin="20,0,20,12" Visibility="{Binding Independent, Converter={StaticResource BoolToVisibility}}">
+            <Grid Margin="22,0,22,16" Visibility="{Binding Independent, Converter={StaticResource BoolToVisibility}}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock Style="{StaticResource ShellCaption}" Text="上传速率  ↑"/>
+                    <TextBlock Style="{StaticResource ShellCaption}" Text="↑  上传速率" Foreground="{StaticResource ShellCopperBrush}"/>
                     <TextBlock Text="{Binding UploadRate}" MinWidth="124" FontSize="19" FontWeight="SemiBold" Style="{StaticResource ShellMonoText}"/>
                 </StackPanel>
-                <local:RateGraph Grid.Column="1" Margin="16,4,30,4" Samples="{Binding UploadHistory}" Foreground="{StaticResource ShellCopperBrush}"/>
+                <local:RateGraph Grid.Column="1" Margin="12,2,28,2" Samples="{Binding UploadHistory}" Foreground="{StaticResource ShellCopperBrush}"/>
                 <StackPanel Grid.Column="2">
-                    <TextBlock Style="{StaticResource ShellCaption}" Text="下载速率  ↓"/>
+                    <TextBlock Style="{StaticResource ShellCaption}" Text="↓  下载速率" Foreground="{StaticResource ShellDownloadBrush}"/>
                     <TextBlock Text="{Binding DownloadRate}" MinWidth="124" FontSize="19" FontWeight="SemiBold" Style="{StaticResource ShellMonoText}"/>
                 </StackPanel>
-                <local:RateGraph Grid.Column="3" Margin="16,4,0,4" Samples="{Binding DownloadHistory}" Foreground="{StaticResource ShellTextSecondaryBrush}"/>
+                <local:RateGraph Grid.Column="3" Margin="12,2,0,2" Samples="{Binding DownloadHistory}" Foreground="{StaticResource ShellDownloadBrush}"/>
             </Grid>
-            <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource ShellDividerBrush}" Padding="8,15,8,13">
-                <ItemsControl ItemsSource="{Binding Metrics}">
-                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <StackPanel HorizontalAlignment="Center">
-                                <TextBlock Text="{Binding Label}" Style="{StaticResource NodeDetail}" Margin="0,0,0,4"/>
-                                <TextBlock Text="{Binding Value}" FontWeight="SemiBold" FontSize="18" HorizontalAlignment="Center"
-                                           Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}" Style="{StaticResource ShellMonoText}"/>
-                            </StackPanel>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </Border>
-            <Grid Margin="22,0,22,12" Visibility="{Binding Independent, Converter={StaticResource BoolToVisibility}}">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="1*"/><ColumnDefinition Width="1.5*"/><ColumnDefinition Width="1.1*"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock Text="SOCKS5 上游" Style="{StaticResource ShellCaption}"/>
-                    <TextBlock Text="{Binding Upstream}" Style="{StaticResource ShellMonoText}" Margin="0,4,0,0"/>
-                </StackPanel>
-                <StackPanel Grid.Column="1">
-                    <TextBlock Text="出口 IP · 探测耗时" Style="{StaticResource ShellCaption}"/>
-                    <TextBlock Text="{Binding HealthText}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
-                <StackPanel Grid.Column="2">
-                    <TextBlock Text="进程与网关端点" Style="{StaticResource ShellCaption}"/>
-                    <TextBlock Text="{Binding PathCheck}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                </StackPanel>
-            </Grid>
-            <TextBlock Text="{Binding Note}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap" Margin="22,0,22,15"/>
-            <StackPanel x:Name="Details" Visibility="Collapsed" Margin="18,0,18,18">
-                <Border Background="{StaticResource ShellInsetBrush}" CornerRadius="8" Padding="14,10">
+            <TextBlock Text="{Binding Note}" Margin="22,0,22,14" TextWrapping="Wrap" Style="{StaticResource ShellCaption}"
+                       Visibility="{Binding ShowNotice, Converter={StaticResource BoolToVisibility}}"/>
+            <StackPanel x:Name="Details" Visibility="Collapsed" Margin="0,0,0,18">
+                <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource ShellDividerBrush}" Padding="8,15,8,13">
+                    <ItemsControl ItemsSource="{Binding Metrics}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel HorizontalAlignment="Center">
+                                    <TextBlock Text="{Binding Label}" Style="{StaticResource NodeDetail}" Margin="0,0,0,4"/>
+                                    <TextBlock Text="{Binding Value}" FontWeight="SemiBold" FontSize="18" HorizontalAlignment="Center"
+                                               Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}" Style="{StaticResource ShellMonoText}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Border>
+                <Grid Margin="22,0,22,12" Visibility="{Binding Independent, Converter={StaticResource BoolToVisibility}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1*"/><ColumnDefinition Width="1.5*"/><ColumnDefinition Width="1.1*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="SOCKS5 上游" Style="{StaticResource ShellCaption}"/>
+                        <TextBlock Text="{Binding Upstream}" Style="{StaticResource ShellMonoText}" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1">
+                        <TextBlock Text="出口 IP · 探测耗时" Style="{StaticResource ShellCaption}"/>
+                        <TextBlock Text="{Binding HealthText}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="进程与网关端点" Style="{StaticResource ShellCaption}"/>
+                        <TextBlock Text="{Binding PathCheck}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Grid>
+                <TextBlock Text="{Binding Note}" Margin="22,0,22,14" TextWrapping="Wrap" Style="{StaticResource ShellCaption}"
+                           Visibility="{Binding ShowNotice, Converter={StaticResource InverseBoolToVisibility}}"/>
+                <Border Background="{StaticResource ShellInsetBrush}" CornerRadius="8" Padding="14,10" Margin="18,0">
                     <StackPanel>
                         <TextBlock Text="{Binding HistoryTitle}" FontWeight="SemiBold"/>
                         <ItemsControl ItemsSource="{Binding History}">
@@ -181,7 +185,7 @@
                     </StackPanel>
                 </Border>
                 <Button x:Name="Disable" Content="停用独立网关" Style="{StaticResource ShellSecondaryButton}"
-                        HorizontalAlignment="Right" Click="DisableMode" Margin="0,10,0,0"
+                        HorizontalAlignment="Right" Click="DisableMode" Margin="0,10,18,0"
                         Visibility="{Binding Retry, Converter={StaticResource BoolToVisibility}}"/>
             </StackPanel>
         </StackPanel>

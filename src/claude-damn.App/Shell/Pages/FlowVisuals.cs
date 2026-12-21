@@ -2,7 +2,6 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using Point = System.Windows.Point;
-using Pen = System.Windows.Media.Pen;
 using Brush = System.Windows.Media.Brush;
 
 namespace ClaudeDamn.App.Shell.Pages;
@@ -63,7 +62,7 @@ public sealed class FlowLink : FrameworkElement
     }
 }
 
-public sealed class RateGraph : System.Windows.Controls.Control
+internal sealed class RateGraph : SampleChart
 {
     public static readonly DependencyProperty SamplesProperty = DependencyProperty.Register(nameof(Samples), typeof(double[]),
         typeof(RateGraph), new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
@@ -73,20 +72,7 @@ public sealed class RateGraph : System.Windows.Controls.Control
     {
         if (Samples is not { Length: >= 2 } samples || ActualHeight < 6 || ActualWidth < 6) return;
         var peak = Math.Max(1, samples.Max());
-        var path = new StreamGeometry();
-        Point At(int i) => new(2 + (ActualWidth - 4) * i / (samples.Length - 1),
-            ActualHeight - 3 - (ActualHeight - 6) * samples[i] / peak);
-        using (var ctx = path.Open())
-        {
-            ctx.BeginFigure(At(0), true, false);
-            for (int i = 1; i < samples.Length; i++) ctx.LineTo(At(i), true, true);
-            ctx.LineTo(new Point(ActualWidth - 2, ActualHeight), false, false);
-            ctx.LineTo(new Point(2, ActualHeight), false, false);
-        }
-        dc.PushOpacity(0.09);
-        dc.DrawGeometry(Foreground, null, path);
-        dc.Pop();
-        dc.DrawGeometry(null, new Pen(Foreground, 1.5) { LineJoin = PenLineJoin.Round }, path);
-        dc.DrawEllipse(Foreground, null, At(samples.Length - 1), 2.3, 2.3);
+        Plot(dc, samples.Length, i => samples[i] / peak,
+            i => $"第 {i + 1}/{samples.Length} 次采样  ·  {FlowView.Size(samples[i])}/s");
     }
 }

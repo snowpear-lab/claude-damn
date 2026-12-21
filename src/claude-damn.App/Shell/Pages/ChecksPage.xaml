@@ -113,11 +113,11 @@
                                              Fill="{Binding Tone, Converter={StaticResource ToneBrush}}"/>
                                     <StackPanel Grid.Column="1">
                                         <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding Reading}" Margin="0,3,0,0" FontSize="12"
+                                        <TextBlock Text="{Binding Reading}" Margin="0,4,0,0" FontSize="13" ToolTip="{Binding Reading}"
                                                    Foreground="{StaticResource ShellTextSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top" Margin="10,0,0,0">
-                                        <TextBlock Text="{Binding Status}" FontSize="12" FontWeight="SemiBold"
+                                        <TextBlock Text="{Binding Status}" FontSize="13" FontWeight="SemiBold"
                                                    Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}"/>
                                     </StackPanel>
                                 </Grid>
@@ -159,25 +159,25 @@
                     <Grid Grid.Row="1" Margin="0,18,0,0" Visibility="{Binding IsLiveTab, Converter={StaticResource InverseBoolToVisibility}}">
                         <TextBlock Text="选择左侧检查项，查看读数和判定依据。" Style="{StaticResource ShellMutedText}"
                                    Visibility="{Binding HasDetail, Converter={StaticResource InverseBoolToVisibility}}"/>
-                        <DockPanel Visibility="{Binding HasDetail, Converter={StaticResource BoolToVisibility}}">
-                            <StackPanel DockPanel.Dock="Top">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{Binding Detail.Title}" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <ScrollViewer x:Name="DetailScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                      Visibility="{Binding HasDetail, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel Margin="0,0,10,0">
+                                <WrapPanel>
+                                    <TextBlock Text="{Binding Detail.Title}" FontSize="20" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                     <Border Style="{StaticResource ShellChip}" Margin="12,0,0,0"
                                             Background="{Binding Detail.Tone, Converter={StaticResource ToneSoftBrush}}">
-                                        <TextBlock Text="{Binding Detail.Status}" FontSize="11" FontWeight="SemiBold"
+                                        <TextBlock Text="{Binding Detail.Status}" FontSize="12" FontWeight="SemiBold"
                                                    Foreground="{Binding Detail.Tone, Converter={StaticResource ToneBrush}}"/>
                                     </Border>
                                     <Border Style="{StaticResource ShellChip}" Margin="6,0,0,0" BorderThickness="1"
                                             BorderBrush="{StaticResource ShellCardBorderBrush}"
                                             Visibility="{Binding Detail.Blocking, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
-                                        <TextBlock Text="阻断项" FontSize="11" Foreground="{StaticResource ShellTextSecondaryBrush}"/>
+                                        <TextBlock Text="阻断项" FontSize="12" Foreground="{StaticResource ShellTextSecondaryBrush}"/>
                                     </Border>
-                                </StackPanel>
-                                <TextBlock Text="{Binding Detail.Reading}" Margin="0,10,0,0" TextWrapping="Wrap" MaxHeight="80"
-                                           TextTrimming="CharacterEllipsis"/>
+                                </WrapPanel>
+                                <TextBlock Text="{Binding Detail.Reading}" Margin="0,12,0,0" TextWrapping="Wrap" LineHeight="22"/>
                                 <TextBlock Text="{Binding Detail.Source}" Margin="0,6,0,0" Style="{StaticResource ShellCaption}"/>
-                                <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                <WrapPanel Margin="0,14,0,0">
                                     <Button Style="{StaticResource ShellSecondaryButton}" Command="{Binding RetestCommand}">
                                         <StackPanel Orientation="Horizontal">
                                             <ui:SymbolIcon Symbol="ArrowClockwise24" FontSize="14"/>
@@ -192,12 +192,34 @@
                                     </Button>
                                     <TextBlock Text="{Binding CopyHint}" Margin="10,0,0,0" VerticalAlignment="Center"
                                                Style="{StaticResource ShellCaption}"/>
-                                </StackPanel>
-                                <TextBlock Text="判定依据" Style="{StaticResource LiveLabel}"/>
+                                </WrapPanel>
+                                <Border Margin="0,18,0,0" Padding="16,13" CornerRadius="8"
+                                        Background="{Binding Detail.Tone, Converter={StaticResource ToneSoftBrush}}"
+                                        Visibility="{Binding Detail.HasAdvice, Converter={StaticResource BoolToVisibility}}">
+                                    <StackPanel>
+                                        <TextBlock Text="处理建议" FontWeight="SemiBold"
+                                                   Foreground="{Binding Detail.Tone, Converter={StaticResource ToneBrush}}"/>
+                                        <TextBlock Text="{Binding Detail.Advice}" TextWrapping="Wrap" LineHeight="22" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <ItemsControl ItemsSource="{Binding Detail.Facts}" Margin="0,16,0,0"
+                                              Visibility="{Binding Detail.HasFacts, Converter={StaticResource BoolToVisibility}}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel Margin="0,6">
+                                                <TextBlock Width="102" Style="{StaticResource ShellCaption}" Text="{Binding Label}"/>
+                                                <TextBlock Text="{Binding Value}" TextWrapping="Wrap" LineHeight="20"/>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <Expander x:Name="RawEvidence" Header="原始检测记录" Margin="0,16,0,0"
+                                          HorizontalContentAlignment="Stretch">
+                                    <TextBox Text="{Binding Detail.Evidence, Mode=OneWay}" Style="{StaticResource ShellCodeBox}"
+                                             VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="原始检测记录"/>
+                                </Expander>
                             </StackPanel>
-                            <TextBox Text="{Binding Detail.Evidence, Mode=OneWay}" Style="{StaticResource ShellCodeBox}"
-                                     AutomationProperties.Name="判定依据"/>
-                        </DockPanel>
+                        </ScrollViewer>
                     </Grid>
 
                     <!-- 实时证据 -->

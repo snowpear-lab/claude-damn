@@ -42,7 +42,7 @@ internal static class ShellRender
                         void ShowFlow(ShellWindow window)
                         {
                             var panel = Descendants<GatewayPanel>(window).Single();
-                            if (panel.GatewayIcon.Source is not BitmapSource)
+                            if (panel.GatewayIcon.Source is not BitmapSource { PixelWidth: >= 128 } || window.BrandIcon.Source != panel.GatewayIcon.Source)
                                 throw new InvalidOperationException("流量路径中间应显示橙发人物盾牌图标");
                             var now = DateTimeOffset.UtcNow;
                             var flow = new GatewayFlow(Guid.NewGuid(), now, 19, 3, 18, 1, 102401, 850006, 82,
@@ -130,8 +130,12 @@ internal static class ShellRender
                             window.Height = window.MinHeight;
                             ShowFlow(window);
                             var panel = Descendants<GatewayPanel>(window).Single();
-                            panel.Details.Visibility = Visibility.Visible;
-                            panel.ExpandLabel.Text = "收起";
+                            if (panel.Details.Visibility != Visibility.Collapsed)
+                                throw new InvalidOperationException("网关统计应默认折叠");
+                            panel.ExpandButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                            if (panel.Details.Visibility != Visibility.Visible)
+                                throw new InvalidOperationException("网关详情按钮不能展开统计");
+                            panel.Details.BringIntoView();
                         });
                         await RenderAsync(Path.Combine(outputFolder, "status-ok.png"), (_, _, _) => Task.FromResult(healthy), activity: false,
                             window =>
@@ -163,6 +167,12 @@ internal static class ShellRender
                         await RenderAsync(Path.Combine(outputFolder, "status-score-min.png"), (_, _, _) => Task.FromResult(flagged),
                             activity: false, window => { window.Width = window.MinWidth; window.Height = window.MinHeight; },
                             verify: VerifyRingAsync);
+                        await RenderAsync(Path.Combine(outputFolder, "checks-ip.png"), (_, _, _) => Task.FromResult(flagged), activity: false,
+                            window =>
+                            {
+                                window.Navigate("Checks");
+                                window.Checks.Select(ClaudeDamnCheckIds.IpRepScore);
+                            });
                         await RenderAsync(Path.Combine(outputFolder, "checks-ok.png"), (_, _, _) => Task.FromResult(healthy), activity: false,
                             window => window.Navigate("Checks"), verify: VerifyCheckScrollAsync);
 
@@ -348,12 +358,20 @@ internal static class ShellRender
     private static async Task VerifyCheckScrollAsync(ShellWindow window)
     {
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-        var list = Descendants<ChecksPage>(window).Single().CheckList;
+        var page = Descendants<ChecksPage>(window).Single();
+        var list = page.CheckList;
+        if (page.RawEvidence.IsExpanded) throw new InvalidOperationException("原始检测记录应默认折叠");
+        window.Checks.Select(ClaudeDamnCheckIds.IpRepScore);
+        page.RawEvidence.IsExpanded = true;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (window.Checks.Detail?.Facts.Any(f => f.Label == "IPQuery") != true)
+            throw new InvalidOperationException("判定依据应提供 IP 信誉来源读数");
         var scroll = Descendants<System.Windows.Controls.ScrollViewer>(list).Single();
         var state = window.Coordinator.State;
         var original = state.Monitor!;
         var first = window.Checks.Items.Cast<CheckItem>().First();
         list.SelectedItem = first;
+        if (page.RawEvidence.IsExpanded) throw new InvalidOperationException("切换检查项后应收起原始记录");
         scroll.ScrollToTop();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         scroll.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) { RoutedEvent = Mouse.MouseWheelEvent });
@@ -399,6 +417,14 @@ internal static class ShellRender
         var state = window.Coordinator.State;
         var original = state.Monitor!;
         var report = state.Presented!;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var page = Descendants<StatusPage>(window).Single();
+        double Top(FrameworkElement element) => element.TranslatePoint(new System.Windows.Point(), page).Y;
+        if (Top(page.StatusHeader) < 0 ||
+            Top(page.StatusHeader) + page.StatusHeader.ActualHeight > Top(page.ProtectionBar) ||
+            Top(page.ProtectionBar) + page.ProtectionBar.ActualHeight > Top(page.QualityCard) ||
+            Top(page.QualityCard) + page.QualityCard.ActualHeight > page.ActualHeight)
+            throw new InvalidOperationException("最小窗口首屏应从上到下完整显示启动状态、防护开关和 IP 质量");
         var ring = Descendants<QualityRing>(window).Single();
         void Update(ClaudeDamn.App.MonitorSnapshot monitor)
         {
@@ -421,7 +447,6 @@ internal static class ShellRender
         if (ring.Score != null || VisualTreeHelper.GetDrawing(ring).Children.Count != 1)
             throw new InvalidOperationException("证据过期后应仅保留底环");
         Update(original);
-        ring.BringIntoView(new Rect(0, -60, ring.ActualWidth, ring.ActualHeight + 128));
         Console.WriteLine($"[render] score ring verified, animation enabled = {SystemParameters.ClientAreaAnimation}");
     }
 
@@ -462,7 +487,9 @@ internal static class ShellRender
         using (var context = visual.RenderOpen())
         {
             context.DrawRectangle(window.Background, null, new Rect(0, 0, width, height));
-            context.DrawRectangle(new VisualBrush(content), null, new Rect(0, 0, width, height));
+            // Scrollable content beyond the window must not shrink the visible viewport.
+            var viewport = new Rect(0, 0, width, height);
+            context.DrawRectangle(new VisualBrush(content) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = viewport }, null, viewport);
         }
 
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);

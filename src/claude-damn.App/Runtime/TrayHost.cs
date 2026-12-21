@@ -108,6 +108,25 @@ internal sealed class TrayHost : INotifier, IDisposable
     }
 
     internal static string IconPath { get; } = Path.Combine(AppContext.BaseDirectory, "Assets", "claude-damn.ico");
+    internal static string BrandImagePath { get; } = Path.Combine(AppContext.BaseDirectory, "Assets", "claude-damn-icon.png");
+
+    // Use the source PNG for the in-app brand mark. The ICO is optimized for shell/tray sizes.
+    internal static System.Windows.Media.Imaging.BitmapSource? BrandImage { get; } = LoadBrandImage();
+
+    private static System.Windows.Media.Imaging.BitmapSource? LoadBrandImage()
+    {
+        var path = File.Exists(BrandImagePath) ? BrandImagePath : IconPath;
+        if (!File.Exists(path)) return null;
+        var image = new System.Windows.Media.Imaging.BitmapImage();
+        image.BeginInit();
+        image.UriSource = new Uri(path, UriKind.Absolute);
+        image.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+        image.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat;
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
+
 
     private static System.Drawing.Icon LoadTrayIcon() =>
         File.Exists(IconPath) ? new System.Drawing.Icon(IconPath) : System.Drawing.SystemIcons.Shield;

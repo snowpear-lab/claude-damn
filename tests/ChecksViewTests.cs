@@ -38,6 +38,13 @@ internal static class ChecksViewTests
         var detail = ChecksComposer.Detail(monitor, report, config, ClaudeDamnCheckIds.EgressIp);
         if (detail is not { Blocking: true, Tone: Tone.Error } || !detail.Evidence.Contains("198.51.100.7") || !detail.ClipboardText.Contains(detail.Reading))
             failures.Add("检查详情应显示失败阻断项的判定依据，并可整体复制");
+        if (detail is not { HasAdvice: true } || !detail.Facts.Contains(new CheckFact("当前出口", "198.51.100.7")) ||
+            !detail.Facts.Contains(new CheckFact("指定出口", "203.0.113.10")))
+            failures.Add("出口异常时应并列显示实测值、目标值和处理建议");
+        var stale = EvidenceFreshness.AfterTimeout(report, 45000);
+        if (ChecksComposer.Detail(new MonitorSnapshot(stale, config), stale, config, ClaudeDamnCheckIds.EgressIp)
+            is not { HasAdvice: true, HasFacts: false })
+            failures.Add("过期出口不能作为当前读数展示");
         if (ChecksComposer.Detail(monitor, report, config, "no-such-check") is not null || ChecksComposer.Detail(null, null, config, ClaudeDamnCheckIds.EgressIp) is not null)
             failures.Add("不存在的检查项或尚无报告时不应显示详情");
 

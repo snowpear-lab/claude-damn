@@ -26,6 +26,7 @@
     <SolidColorBrush x:Key="ShellErrorSoftBrush" Color="{Binding [ErrorSoft], Source={StaticResource ShellPalette}}"/>
     <SolidColorBrush x:Key="ShellNeutralBrush" Color="{Binding [Neutral], Source={StaticResource ShellPalette}}"/>
     <SolidColorBrush x:Key="ShellNeutralSoftBrush" Color="{Binding [NeutralSoft], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellDownloadBrush" Color="{Binding [Download], Source={StaticResource ShellPalette}}"/>
     <SolidColorBrush x:Key="ShellCopperBrush" Color="{Binding [Copper], Source={StaticResource ShellPalette}}"/>
 
     <SolidColorBrush x:Key="TextFillColorPrimaryBrush" Color="{Binding [Text], Source={StaticResource ShellPalette}}"/>
@@ -33,7 +34,7 @@
     <SolidColorBrush x:Key="TextFillColorTertiaryBrush" Color="{Binding [TextTertiary], Source={StaticResource ShellPalette}}"/>
 
     <FontFamily x:Key="ShellUiFont">Microsoft YaHei UI, Segoe UI Variable Text, Segoe UI</FontFamily>
-    <FontFamily x:Key="ShellMonoFont">Consolas, Cascadia Mono, Microsoft YaHei UI</FontFamily>
+    <FontFamily x:Key="ShellMonoFont">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
 
     <shell:ToneBrushConverter x:Key="ToneBrush"
                               Ok="{StaticResource ShellOkBrush}"
@@ -57,7 +58,7 @@
         <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
     </Style>
     <Style x:Key="ShellSectionHeader" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="FontSize" Value="14"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="Margin" Value="0,24,0,10"/>
         <Setter Property="Foreground" Value="{StaticResource ShellTextSecondaryBrush}"/>
@@ -67,7 +68,7 @@
         <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
     <Style x:Key="ShellCaption" TargetType="TextBlock">
-        <Setter Property="FontSize" Value="12.5"/>
+        <Setter Property="FontSize" Value="13"/>
         <Setter Property="Foreground" Value="{StaticResource ShellTextTertiaryBrush}"/>
     </Style>
     <Style x:Key="ShellMonoText" TargetType="TextBlock">
@@ -84,15 +85,15 @@
     </Style>
     <Style x:Key="ShellChip" TargetType="Border">
         <Setter Property="CornerRadius" Value="6"/>
-        <Setter Property="Padding" Value="7,2"/>
+        <Setter Property="Padding" Value="9,3"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
 
     <!-- Buttons -->
     <Style x:Key="ShellButtonBase" TargetType="Button">
         <Setter Property="FontFamily" Value="{StaticResource ShellUiFont}"/>
-        <Setter Property="FontSize" Value="13"/>
-        <Setter Property="Padding" Value="14,7"/>
+        <Setter Property="FontSize" Value="14"/>
+        <Setter Property="Padding" Value="14,8"/>
         <Setter Property="Cursor" Value="Hand"/>
 
         <Setter Property="HorizontalContentAlignment" Value="Center"/>
@@ -111,6 +112,9 @@
                         <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource ShellPrimaryBrush}"/>
                         </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Chrome" Property="Opacity" Value="0.76"/>
+                        </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Chrome" Property="Opacity" Value="0.45"/>
                         </Trigger>
@@ -125,7 +129,7 @@
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Foreground" Value="{StaticResource ShellOnPrimaryBrush}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Padding" Value="20,10"/>
+        <Setter Property="Padding" Value="20,9"/>
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
                 <Setter Property="Background" Value="{StaticResource ShellPrimaryHoverBrush}"/>
@@ -168,15 +172,20 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Chrome" CornerRadius="9" Padding="14,11" Background="Transparent"
-                            BorderBrush="Transparent" BorderThickness="1">
-                        <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}"/>
-                    </Border>
+                    <Grid>
+                        <Border x:Name="Chrome" CornerRadius="8" Padding="15,11" Background="Transparent"
+                                BorderBrush="Transparent" BorderThickness="1">
+                            <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}"/>
+                        </Border>
+                        <Border x:Name="Indicator" Width="3" Height="20" CornerRadius="2"
+                                Background="{StaticResource ShellPrimaryBrush}" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                    </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellNavHoverBrush}"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Indicator" Property="Visibility" Value="Visible"/>
                             <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellSelectedBrush}"/>
                             <Setter Property="Foreground" Value="{StaticResource ShellPrimaryBrush}"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -192,7 +201,7 @@
 
     <!-- Segmented control: RadioButtons inside a ShellSegmentTrack border -->
     <Style x:Key="ShellSegmentTrack" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource ShellTrackBrush}"/>
+        <Setter Property="Background" Value="{StaticResource ShellInsetBrush}"/>
         <Setter Property="CornerRadius" Value="9"/>
         <Setter Property="Padding" Value="3"/>
         <Setter Property="HorizontalAlignment" Value="Left"/>
@@ -205,16 +214,19 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Chrome" CornerRadius="7" Padding="12,5" Background="Transparent">
+                    <Border x:Name="Chrome" CornerRadius="6" Padding="12,7" Background="Transparent">
                         <ContentPresenter HorizontalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
                         </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellHoverBrush}"/>
+                        </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellCardBrush}"/>
-                            <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellSelectedBrush}"/>
+                            <Setter Property="Foreground" Value="{StaticResource ShellPrimaryBrush}"/>
                             <Setter Property="FontWeight" Value="SemiBold"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -226,7 +238,7 @@
     <!-- Selectable rows in a card (checks list) -->
     <Style x:Key="ShellRowItem" TargetType="ListBoxItem">
         <Setter Property="Padding" Value="14,10"/>
-        <Setter Property="Margin" Value="4,1"/>
+        <Setter Property="Margin" Value="4,2"/>
         <Setter Property="Cursor" Value="Hand"/>
 
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -247,6 +259,13 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+
+    <Style x:Key="ShellPassword" TargetType="PasswordBox" BasedOn="{StaticResource {x:Type PasswordBox}}">
+        <Setter Property="MinHeight" Value="36"/>
+        <Setter Property="Padding" Value="11,7"/>
+        <Setter Property="Background" Value="{StaticResource ShellInsetBrush}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource ShellTextTertiaryBrush}"/>
     </Style>
 
     <!-- Read-only, selectable evidence text -->

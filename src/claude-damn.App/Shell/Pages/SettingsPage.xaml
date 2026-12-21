@@ -5,12 +5,12 @@
     <UserControl.Resources>
         <!-- A titled settings card -->
         <Style x:Key="SectionTitle" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="14.5"/>
+            <Setter Property="FontSize" Value="15"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
         </Style>
         <Style x:Key="RowTitle" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="FontSize" Value="14"/>
             <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
         </Style>
@@ -20,7 +20,7 @@
             <Setter Property="LineHeight" Value="18"/>
         </Style>
         <Style x:Key="FieldLabel" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontSize" Value="14"/>
             <Setter Property="Foreground" Value="{StaticResource ShellTextSecondaryBrush}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
@@ -36,7 +36,11 @@
         </Style>
         <Style TargetType="ui:TextBox" BasedOn="{StaticResource {x:Type ui:TextBox}}">
             <Setter Property="ClearButtonEnabled" Value="False"/>
-            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="Padding" Value="11,7"/>
+            <Setter Property="Background" Value="{StaticResource ShellInsetBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource ShellTextTertiaryBrush}"/>
+            <Setter Property="FontSize" Value="14"/>
         </Style>
 
         <!-- Collapsible card for advanced options -->
@@ -376,7 +380,7 @@
                                     PlaceholderText="https://api.ipquery.io/{ip}" Margin="0,0,0,10" AutomationProperties.Name="IP 信誉数据源 URL"/>
                         <TextBlock Grid.Row="1" Text="API Key" Style="{StaticResource FieldLabel}" VerticalAlignment="Top" Margin="0,8,0,0"/>
                         <StackPanel Grid.Row="1" Grid.Column="1" Margin="0,0,0,10">
-                            <PasswordBox x:Name="IpRepKeyBox" PasswordChanged="IpRepKeyBox_PasswordChanged" AutomationProperties.Name="IP 信誉 API Key"/>
+                            <PasswordBox Style="{StaticResource ShellPassword}" x:Name="IpRepKeyBox" PasswordChanged="IpRepKeyBox_PasswordChanged" AutomationProperties.Name="IP 信誉 API Key"/>
                             <TextBlock Text="{Binding Form.IpRepKeyStatus}" Style="{StaticResource RowHint}"/>
                         </StackPanel>
                         <TextBlock Grid.Row="2" Text="阈值 / 缓存时长" Style="{StaticResource FieldLabel}"/>

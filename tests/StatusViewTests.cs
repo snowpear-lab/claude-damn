@@ -23,6 +23,9 @@ internal static class StatusViewTests
         var launch = StatusView.Compose(ok, new MonitorSnapshot(ok, config), null, false, "");
         if (launch.IpQuality.Score is not null || launch.IpQuality.HasTrend || waiting.IpQuality.Score is not null)
             failures.Add("未配置数据源或尚未检查时不得推算 IP 质量分");
+        if (SampleChart.NearestIndex(-0.05, 8) != 0 || SampleChart.NearestIndex(1.1, 8) != 7 ||
+            SampleChart.NearestIndex(0.39, 8) != 3)
+            failures.Add("图表悬停应吸附到最接近的真实采样点");
         await CheckScoresAsync(config, failures);
         if (ProtectionPolicyEvaluator.EvaluateLaunchGate(ok, false, false).Allowed !=
             (launch.Action == StatusAction.Launch && launch.Tone == Tone.Ok))

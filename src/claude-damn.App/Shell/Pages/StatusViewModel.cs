@@ -54,7 +54,7 @@ internal sealed class StatusIpQuality
         QualityRow Row(string id, string name, string reading, double? score) =>
             new(name, reading, score, score is null ? Tone.Neutral : Tones.FromKey(monitor!.ProtectionStatus(id).ToneKey));
         Rows = [
-            Row(ClaudeDamnCheckIds.IpRepScore, "风险分", Risk, Snapshot.ReputationQuality),
+            Row(ClaudeDamnCheckIds.IpRepScore, "风险分（低为佳）", Risk, Snapshot.ReputationQuality),
             Row(ClaudeDamnCheckIds.IpRepProxy, "代理 / VPN / Tor", Snapshot.Proxy, Snapshot.ProxyQuality),
             Row(ClaudeDamnCheckIds.IpRepHosting, "机房地址", Snapshot.Hosting, Snapshot.HostingQuality),
             Row(ClaudeDamnCheckIds.IpRepBlacklist, "黑名单", Snapshot.Blacklist, Snapshot.BlacklistQuality)
@@ -73,7 +73,7 @@ internal sealed class StatusIpQuality
         }
         History = history?.LastOrDefault() == point ? history : [point];
         var cached = checks.Any(check => check.IsCached);
-        Description = prefix + $"{(cached ? "缓存" : "采集")} {point.ObservedAt.ToLocalTime():MM-dd HH:mm}   ·   {Coverage}/4 项等权平均   ·   质量分越高越好，风险分越低越好";
+        Description = prefix + $"{(cached ? "缓存" : "采集")} {point.ObservedAt.ToLocalTime():MM-dd HH:mm}   ·   {Coverage}/4 项计分";
     }
 }
 
@@ -100,7 +100,8 @@ internal sealed record StatusView(
         _ => Wpf.Ui.Controls.SymbolRegular.Shield24
     };
 
-    /// <summary>The separate full-check button is redundant when the main action already is a full check.</summary>
+    public string AddressLabel => ExitIp == "—" ? "等待获取出口" : ExitIp;
+    public string NetworkLabel => string.Join("  ·  ", new[] { ExitCountry, ExitNetwork }.Where(value => value != "—"));
     public bool ShowFullCheck => Action != StatusAction.Check;
     public StatusIpQuality IpQuality { get; init; } = StatusIpQuality.Waiting;
 
@@ -176,7 +177,7 @@ internal sealed record StatusView(
         {
             var hasFail = ProtectionPolicyEvaluator.HasEffectiveUiStatus(report, CheckStatus.Fail, ignoreWebRtc);
             title = hasFail ? "存在风险，暂不能启动" : "尚未确认，暂不能启动";
-            detail = gate.Reason;
+            detail = gate.Reason.Replace("（Fail）", "未通过").Replace("（Unknown）", "未验证");
             tone = hasFail ? Tone.Error : Tone.Warn;
             action = StatusAction.Check;
         }

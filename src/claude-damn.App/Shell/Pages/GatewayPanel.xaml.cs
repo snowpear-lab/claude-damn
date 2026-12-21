@@ -1,5 +1,4 @@
 using System.Windows;
-using System.Windows.Media.Imaging;
 using ClaudeDamn.App.Runtime;
 using ClaudeDamn.Core;
 
@@ -7,13 +6,19 @@ namespace ClaudeDamn.App.Shell.Pages;
 
 // Consecutive samples can have identical directions but each starts a fresh pulse.
 internal sealed record FlowPulse(bool Send, bool Receive, DateTimeOffset At);
-internal sealed record FlowSegment(string Up, string Down, FlowPulse? Pulse, bool Dimmed);
+internal sealed record FlowSegment(string Up, string Down, FlowPulse? Pulse, bool Dimmed)
+{
+    public bool RatesShownBelow { get; init; }
+    public string Label => RatesShownBelow ? "本机 TCP" : Up;
+    public string SubLabel => RatesShownBelow ? "" : Down;
+}
 internal sealed record FlowMetric(string Label, string Value, Tone Tone = Tone.Default);
 internal sealed record FlowRow(string Time, string Id, string Target, string Stage, string Delay, Tone Tone);
 internal sealed record FlowView(string State, Tone Tone, string Note, string Client, string Gateway, string Address,
     string Destination, string Exit, FlowSegment Ingress, FlowSegment Egress, FlowMetric[] Metrics,
     string HistoryTitle, FlowRow[] History, string Hint, string Action, bool CanSwitch, bool Retry)
 {
+    public bool ShowNotice => Tone is Tone.Error or Tone.Warn || Independent && Tone == Tone.Neutral;
     public bool Independent { get; init; }
     public string Upstream { get; init; } = "";
     public string HealthText { get; init; } = "";
@@ -25,7 +30,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
     public double[] UploadHistory { get; init; } = [];
     public double[] DownloadHistory { get; init; } = [];
 
-    private static string Size(double bytes) => bytes switch
+    internal static string Size(double bytes) => bytes switch
     {
         >= 1073741824 => $"{bytes / 1073741824:0.#} GB",
         >= 1048576 => $"{bytes / 1048576:0.#} MB",
@@ -67,7 +72,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
         var pulse = activity ? new FlowPulse(sent > 0 || flow!.Connected > previous!.Connected, received > 0, flow!.At) : null;
         var dimmed = blocked || down || (independent && (flow == null || flow.Active == 0 && !activity));
         var first = new FlowSegment(same ? "↑ " + Size(sent / seconds) + "/s" : independent ? "TCP" : "端点",
-            same ? "↓ " + Size(received / seconds) + "/s" : "", pulse, dimmed);
+            same ? "↓ " + Size(received / seconds) + "/s" : "", pulse, dimmed) { RatesShownBelow = same };
         var second = new FlowSegment(independent ? "SOCKS5" : "出口探测",
             flow?.ConnectMs is { } ms ? $"{ms} ms" : "", pulse, dimmed);
         var history = flow?.Events.Select(e => new FlowRow(e.At.ToLocalTime().ToString("HH:mm:ss"), $"#{e.Id}", e.Target,
@@ -128,18 +133,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
     public GatewayPanel()
     {
         InitializeComponent();
-        var brandPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "claude-damn-icon.png");
-        if (System.IO.File.Exists(brandPath))
-        {
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.UriSource = new Uri(brandPath, UriKind.Absolute);
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.CreateOptions = BitmapCreateOptions.PreservePixelFormat;
-            image.EndInit();
-            image.Freeze();
-            GatewayIcon.Source = image;
-        }
+        GatewayIcon.Source = TrayHost.BrandImage;
         Port.TextChanged += (_, _) => SetupNote.Text = "";
         IsVisibleChanged += (_, _) => Refresh();
         DataContextChanged += (_, _) => Refresh();
@@ -200,7 +194,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
     {
         var expand = Details.Visibility != Visibility.Visible;
         Details.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
-        ExpandLabel.Text = expand ? "收起" : "展开";
+        ExpandLabel.Text = expand ? "收起详情" : "展开详情";
         Chevron.Symbol = expand ? Wpf.Ui.Controls.SymbolRegular.ChevronUp24 : Wpf.Ui.Controls.SymbolRegular.ChevronDown24;
     }
 

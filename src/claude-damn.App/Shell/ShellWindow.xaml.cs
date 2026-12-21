@@ -1,7 +1,6 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Windows;
-using System.Windows.Media.Imaging;
 using ClaudeDamn.App.Runtime;
 using ClaudeDamn.App.Shell.Pages;
 using ClaudeDamn.Core;
@@ -35,15 +34,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     internal ShellWindow(CoordinatorServices? services)
     {
         InitializeComponent();
-        if (System.IO.File.Exists(TrayHost.IconPath))
-        {
-            var icon = new BitmapImage();
-            icon.BeginInit();
-            icon.UriSource = new Uri(TrayHost.IconPath, UriKind.Absolute);
-            icon.CacheOption = BitmapCacheOption.OnLoad;
-            icon.EndInit();
-            BrandIcon.Source = icon;
-        }
+        BrandIcon.Source = TrayHost.BrandImage;
         _saveAppearance = services is null;
         RefreshAppearanceButton();
         NavStatus.IsChecked = true;
@@ -118,7 +109,8 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
 
     private void RefreshAppearanceButton()
     {
-        AppearanceIcon.Symbol = Palette.Dark ? SymbolRegular.WeatherSunny24 : SymbolRegular.WeatherMoon24;
+        SunIcon.Visibility = Palette.Dark ? Visibility.Visible : Visibility.Collapsed;
+        MoonIcon.Visibility = Palette.Dark ? Visibility.Collapsed : Visibility.Visible;
         var label = Palette.Dark ? "切换到浅色主题" : "切换到深色主题";
         AppearanceButton.ToolTip = label;
         System.Windows.Automation.AutomationProperties.SetName(AppearanceButton, label);

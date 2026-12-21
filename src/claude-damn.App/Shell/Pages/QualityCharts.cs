@@ -65,7 +65,7 @@ internal sealed class QualityRing : System.Windows.Controls.Control
     }
 }
 
-internal sealed class QualityTrend : System.Windows.Controls.Control
+internal sealed class QualityTrend : SampleChart
 {
     public static readonly DependencyProperty SamplesProperty = DependencyProperty.Register(
         nameof(Samples), typeof(IReadOnlyList<IpQualityScorePoint>), typeof(QualityTrend),
@@ -79,23 +79,82 @@ internal sealed class QualityTrend : System.Windows.Controls.Control
 
     protected override void OnRender(DrawingContext drawing)
     {
-        if (Samples is not { Count: >= 2 } points || ActualWidth <= 10 || ActualHeight <= 10) return;
-        var width = ActualWidth - 10;
-        var height = ActualHeight - 10;
-        var grid = new Pen(BorderBrush, 1);
-        for (var i = 0; i < 3; i++)
+        if (Samples is not { Count: >= 2 } points) return;
+        Plot(drawing, points.Count, i => points[i].Score / 100,
+            i => $"{points[i].ObservedAt.ToLocalTime():MM-dd HH:mm:ss}  ·  {points[i].Score:0.#} 分", showScale: true);
+    }
+}
+
+/// <summary>Shared chart geometry. Pointer values always come from a real sample.</summary>
+internal abstract class SampleChart : System.Windows.Controls.Control
+{
+    private readonly System.Windows.Controls.ToolTip _hint = new();
+
+    protected SampleChart()
+    {
+        Focusable = false;
+        ToolTip = _hint;
+        System.Windows.Controls.ToolTipService.SetInitialShowDelay(this, 120);
+        MouseMove += (_, _) => InvalidateVisual();
+        MouseLeave += (_, _) => InvalidateVisual();
+    }
+
+    internal static int NearestIndex(double fraction, int count) =>
+        (int)Math.Round(Math.Clamp(fraction, 0, 1) * (count - 1));
+
+    protected void Plot(DrawingContext dc, int count, Func<int, double> ratio, Func<int, string> hint, bool showScale = false)
+    {
+        const double inset = 5;
+        var width = ActualWidth - 2 * inset;
+        var height = ActualHeight - 2 * inset;
+        if (width <= 0 || height <= 0) return;
+        dc.DrawRectangle(System.Windows.Media.Brushes.Transparent, null, new Rect(RenderSize));
+        if (showScale)
         {
-            var y = 5 + height * i / 2;
-            drawing.DrawLine(grid, new Point(5, y), new Point(5 + width, y));
+            var grid = new Pen(BorderBrush, 1);
+            for (var i = 0; i < 3; i++)
+            {
+                var y = inset + height * i / 2;
+                dc.DrawLine(grid, new Point(inset, y), new Point(inset + width, y));
+            }
         }
-        var line = new Pen(Foreground, 2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-        Point Position(int index) => new(5 + width * index / (points.Count - 1), 5 + height * (1 - points[index].Score / 100));
-        for (var i = 1; i < points.Count; i++)
-            drawing.DrawLine(line, Position(i - 1), Position(i));
-        for (var i = 0; i < points.Count; i++)
+
+        Point At(int i) => new(inset + width * i / (count - 1), inset + height * (1 - ratio(i)));
+        var path = new StreamGeometry();
+        using (var ctx = path.Open())
         {
-            var radius = i == points.Count - 1 ? 4 : 2.5;
-            drawing.DrawEllipse(Foreground, null, Position(i), radius, radius);
+            var previous = At(0);
+            ctx.BeginFigure(previous, true, false);
+            for (int i = 1; i < count; i++)
+            {
+                var next = At(i);
+                // Horizontal tangents keep every segment within its two sample values.
+                var dx = (next.X - previous.X) / 3;
+                ctx.BezierTo(new(previous.X + dx, previous.Y), new(next.X - dx, next.Y), next, true, true);
+                previous = next;
+            }
+            ctx.LineTo(new(previous.X, ActualHeight - inset), false, false);
+            ctx.LineTo(new(inset, ActualHeight - inset), false, false);
         }
+        path.Freeze();
+        var mask = new LinearGradientBrush(System.Windows.Media.Color.FromArgb(62, 0, 0, 0), Colors.Transparent, 90);
+        dc.PushOpacityMask(mask);
+        dc.DrawGeometry(Foreground, null, path);
+        dc.Pop();
+        dc.DrawGeometry(null, new Pen(Foreground, showScale ? 2 : 1.6), path);
+        if (showScale)
+            for (var i = 0; i < count - 1; i++) dc.DrawEllipse(Foreground, null, At(i), 2.4, 2.4);
+        var index = count - 1;
+        if (IsMouseOver)
+        {
+            index = NearestIndex((System.Windows.Input.Mouse.GetPosition(this).X - inset) / width, count);
+            _hint.Content = hint(index);
+            var x = At(index).X;
+            dc.PushOpacity(0.45);
+            dc.DrawLine(new Pen(Foreground, 1), new(x, 0), new(x, ActualHeight));
+            dc.Pop();
+        }
+        var radius = IsMouseOver ? 4.5 : showScale ? 3.8 : 2.6;
+        dc.DrawEllipse(Foreground, null, At(index), radius, radius);
     }
 }

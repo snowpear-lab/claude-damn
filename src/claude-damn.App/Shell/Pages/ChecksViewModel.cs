@@ -34,6 +34,8 @@ internal sealed partial class CheckItem(string id, string title, string status, 
     }
 }
 
+internal sealed record CheckFact(string Label, string Value);
+
 internal sealed record CheckDetail(
     string Id,
     string Title,
@@ -42,8 +44,12 @@ internal sealed record CheckDetail(
     bool Blocking,
     string Reading,
     string Source,
-    string Evidence)
+    string Evidence,
+    IReadOnlyList<CheckFact> Facts,
+    string Advice)
 {
+    public bool HasAdvice => Advice.Length != 0;
+    public bool HasFacts => Facts.Count != 0;
     public string ClipboardText => $"{Title} · {Status}\n{Reading}\n{Source}\n\n{Evidence}";
 }
 
@@ -130,7 +136,85 @@ internal static class ChecksComposer
             row.Check.Blocking,
             row.Reading,
             row.Source,
-            evidence);
+            evidence,
+            Facts(row.Check, config),
+            Advice(row.Check));
+    }
+
+    private static IReadOnlyList<CheckFact> Facts(CheckResult check, ClaudeDamnConfig config)
+    {
+        if (check.Status == CheckStatus.Skip || check.Evidence.ContainsKey("stale") ||
+            check.Evidence.ContainsKey("blocked_by")) return [];
+
+        var facts = new List<CheckFact>();
+        void Add(string label, string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) facts.Add(new(label, value));
+        }
+        void Field(string key, string label)
+        {
+            var value = check.Evidence.GetValueOrDefault(key);
+            Add(label, value switch { "true" or "True" => "是", "false" or "False" => "否", "unknown" => "未知", _ => value });
+        }
+
+        if (check.Id == ClaudeDamnCheckIds.EgressIp)
+        {
+            Field("ip", "当前出口");
+            Add("指定出口", config.ExpectedExitIp);
+            Field("country", "当前地区");
+            Add("目标地区", config.ExpectedExitCountry);
+            Field("source", "查询来源");
+        }
+        else if (ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id))
+        {
+            Field("cross_check", "交叉验证");
+            foreach (var provider in new[] { "IPQuery", "ProxyCheck", "IPLocate" }) Field(provider, provider);
+            if (check.Id == ClaudeDamnCheckIds.IpRepScore && config.IpReputation is { Threshold: > 0 })
+                Field("threshold", "风险阈值");
+        }
+        else
+        {
+            Field("client", "代理客户端");
+            Field("adapter", "网络适配器");
+            Field("gateway", "默认网关");
+            Field("gateway_ready", "网关就绪");
+            Field("servers", "DNS 服务器");
+            Field("exit_ipv6", "IPv6 出口");
+            Field("current_win", "系统时区");
+            Field("exit_win", "出口时区");
+            Field("current", "当前区域");
+            Field("expected", "预期区域");
+            Field("previous_ip", "上次出口");
+            Field("org", "网络运营商");
+            Field("language", "客户端语言");
+            Field("active_rules", "生效规则数");
+            Field("udp_bound_endpoints", "UDP 绑定数");
+            Field("statuses", "域名响应");
+        }
+        return facts;
+    }
+
+    private static string Advice(CheckResult check)
+    {
+        if (check.Status is CheckStatus.Skip or CheckStatus.Ok) return "";
+        if (check.Evidence.ContainsKey("stale")) return "上次结果已过期，请重新执行完整检查。";
+        if (check.Evidence.ContainsKey("blocked_by")) return "先处理未通过的前置检查，再执行完整检查。";
+        if (check.Evidence.TryGetValue("next_step", out var hint) && !string.IsNullOrWhiteSpace(hint)) return hint;
+        if (ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id))
+            return check.Evidence.GetValueOrDefault("cross_check")?.Contains("有分歧") == true
+                ? "各来源的判断有分歧。请对照下方读数，确认当前出口和主源的检测结果。"
+                : check.Status == CheckStatus.Fail ? "请核实当前出口的风险标记，切换到可信出口后重新检查。"
+                : "请核对设置中的 IP 信誉数据源。缺少读数的项目不参与评分。";
+        return check.Id switch
+        {
+            ClaudeDamnCheckIds.EgressIp => "请核对代理节点与设置中的目标地区、指定出口 IP。确认连接后重新检查。",
+            ClaudeDamnCheckIds.ProxyClient or ClaudeDamnCheckIds.VpnAdapter => "请确认代理客户端正在运行，并核对当前代理模式和网卡设置。",
+            ClaudeDamnCheckIds.DefaultRoute or ClaudeDamnCheckIds.ClaudeRouting => "请核对流量路径和出口配置。使用独立网关时，可在网络概览中运行网关自检。",
+            ClaudeDamnCheckIds.Dns or ClaudeDamnCheckIds.ClaudeDomains => "请检查 DNS 解析与代理分流规则，确认目标域名可达后复检。",
+            ClaudeDamnCheckIds.Timezone or ClaudeDamnCheckIds.Locale => "请对照出口地区与系统区域设置，在诊断工具中检查地区适配。",
+            ClaudeDamnCheckIds.HelperService or ClaudeDamnCheckIds.WfpPolicy => "请确认管理员助手已连接，再运行完整检查以核验防护策略。",
+            _ => "请根据检测结果核对当前环境，调整后点击复检。"
+        };
     }
 
     public static LiveEvidence Live(AppState state, DateTimeOffset now)

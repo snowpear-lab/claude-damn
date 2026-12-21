@@ -12,14 +12,14 @@
                  Background="{StaticResource ShellWindowBrush}"
                  Foreground="{StaticResource ShellTextBrush}"
                  FontFamily="{StaticResource ShellUiFont}"
-                 FontSize="13">
+                 FontSize="14" UseLayoutRounding="True">
     <Grid Background="{StaticResource ShellWindowBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="56"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="184"/>
+            <ColumnDefinition Width="194"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
@@ -35,8 +35,15 @@
                                Foreground="{StaticResource ShellTextSecondaryBrush}" MaxWidth="280" TextTrimming="CharacterEllipsis"
                                Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}"/>
                     <Button x:Name="AppearanceButton" Style="{StaticResource ShellGhostButton}" Click="ToggleAppearance" Padding="9,7" Margin="0,0,5,0">
-                        <ui:SymbolIcon x:Name="AppearanceIcon" FontSize="17" Symbol="WeatherSunny24"
-                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                        <Viewbox Width="18" Height="18">
+                            <Canvas Width="24" Height="24">
+                                <Path x:Name="SunIcon" Stroke="{StaticResource ShellTextSecondaryBrush}" StrokeThickness="1.7"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M17,12 A5,5 0 1 1 7,12 A5,5 0 1 1 17,12 M12,1 V4 M12,20 V23 M1,12 H4 M20,12 H23 M4,4 L6,6 M18,18 L20,20 M4,20 L6,18 M18,6 L20,4"/>
+                                <Path x:Name="MoonIcon" Stroke="{StaticResource ShellTextSecondaryBrush}" StrokeThickness="1.7"
+                                      StrokeLineJoin="Round" Data="M21,14 A9.5,9.5 0 1 1 10,3 A8,8 0 0 0 21,14 Z"/>
+                            </Canvas>
+                        </Viewbox>
                     </Button>
                     <Button Style="{StaticResource ShellGhostButton}" ToolTip="活动日志" Command="{Binding ToggleActivityCommand}">
                         <StackPanel Orientation="Horizontal">
@@ -49,17 +56,17 @@
         </ui:TitleBar>
 
         <!-- Brand (drawn over the title bar, does not block dragging) -->
-        <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center"
+        <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="20,0,0,0" VerticalAlignment="Center"
                     IsHitTestVisible="False">
-            <Image x:Name="BrandIcon" Width="38" Height="38" RenderOptions.BitmapScalingMode="HighQuality"/>
+            <Image x:Name="BrandIcon" Width="36" Height="36" RenderOptions.BitmapScalingMode="HighQuality"/>
             <TextBlock Text="claude-damn" Margin="10,0,0,0" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </StackPanel>
 
         <!-- Sidebar -->
-        <DockPanel Grid.Row="1" Grid.Column="0" Margin="12,18,12,14">
+        <DockPanel Grid.Row="1" Grid.Column="0" Margin="12,12,12,14">
             <StackPanel DockPanel.Dock="Bottom">
                 <!-- Current protection state -->
-                <Border Padding="10,14" Margin="0,0,0,6" BorderThickness="0,1,0,1" BorderBrush="{StaticResource ShellDividerBrush}">
+                <Border Padding="14,13" Margin="0,0,0,10" CornerRadius="9" Background="{StaticResource ShellSurfaceBrush}">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal">
                             <Ellipse Width="8" Height="8" VerticalAlignment="Center"
@@ -67,14 +74,14 @@
                             <TextBlock Text="{Binding PillText}" Margin="8,0,0,0" FontWeight="SemiBold"
                                        Foreground="{Binding PillTone, Converter={StaticResource ToneBrush}}"/>
                         </StackPanel>
-                        <TextBlock Text="{Binding ExitSummary}" Margin="0,6,0,0" FontSize="12"
+                        <TextBlock Text="{Binding ExitSummary}" Margin="0,6,0,0" FontSize="13"
                                    FontFamily="{StaticResource ShellMonoFont}" Foreground="{StaticResource ShellTextSecondaryBrush}"
                                    TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
                 </Border>
                 <RadioButton x:Name="NavSettings" Style="{StaticResource ShellNavItem}" Tag="Settings" Checked="Nav_Checked">
                     <StackPanel Orientation="Horizontal">
-                        <ui:SymbolIcon Symbol="Settings24" FontSize="18"/>
+                        <ui:SymbolIcon Symbol="Settings24" FontSize="20"/>
                         <TextBlock Text="设置" Margin="12,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                 </RadioButton>
@@ -104,25 +111,25 @@
             <StackPanel>
                 <RadioButton x:Name="NavStatus" Style="{StaticResource ShellNavItem}" Tag="Status" Checked="Nav_Checked">
                     <StackPanel Orientation="Horizontal">
-                        <ui:SymbolIcon Symbol="ShieldCheckmark24" FontSize="18"/>
+                        <ui:SymbolIcon Symbol="ShieldCheckmark24" FontSize="20"/>
                         <TextBlock Text="网络概览" Margin="12,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="NavChecks" Style="{StaticResource ShellNavItem}" Tag="Checks" Checked="Nav_Checked">
                     <StackPanel Orientation="Horizontal">
-                        <ui:SymbolIcon Symbol="TaskListLtr24" FontSize="18"/>
+                        <ui:SymbolIcon Symbol="TaskListLtr24" FontSize="20"/>
                         <TextBlock Text="环境检查" Margin="12,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="NavAccounts" Style="{StaticResource ShellNavItem}" Tag="Accounts" Checked="Nav_Checked">
                     <StackPanel Orientation="Horizontal">
-                        <ui:SymbolIcon Symbol="PersonAccounts24" FontSize="18"/>
+                        <ui:SymbolIcon Symbol="PersonAccounts24" FontSize="20"/>
                         <TextBlock Text="账号管理" Margin="12,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="NavTools" Style="{StaticResource ShellNavItem}" Tag="Tools" Checked="Nav_Checked">
                     <StackPanel Orientation="Horizontal">
-                        <ui:SymbolIcon Symbol="Wrench24" FontSize="18"/>
+                        <ui:SymbolIcon Symbol="Wrench24" FontSize="20"/>
                         <TextBlock Text="诊断工具" Margin="12,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
                 </RadioButton>

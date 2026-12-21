@@ -12,7 +12,7 @@
         <DataTemplate x:Key="RiskChip">
             <Border Style="{StaticResource ShellChip}" Background="{Binding RiskTone, Converter={StaticResource ToneSoftBrush}}"
                     VerticalAlignment="Center" Margin="8,0,0,0">
-                <TextBlock Text="{Binding RiskText}" FontSize="11" Foreground="{Binding RiskTone, Converter={StaticResource ToneBrush}}"/>
+                <TextBlock Text="{Binding RiskText}" FontSize="12" Foreground="{Binding RiskTone, Converter={StaticResource ToneBrush}}"/>
             </Border>
         </DataTemplate>
 
@@ -76,7 +76,7 @@
                                                         <ContentPresenter DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource ToolIcon}"/>
                                                         <StackPanel>
                                                             <StackPanel Orientation="Horizontal">
-                                                                <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}"
+                                                                <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}"
                                                                            VerticalAlignment="Center"/>
                                                                 <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RiskChip}"/>
                                                             </StackPanel>
@@ -107,7 +107,7 @@
                             <ContentPresenter DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource ToolIcon}"/>
                             <StackPanel>
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}" VerticalAlignment="Center"/>
                                     <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RiskChip}"/>
                                 </StackPanel>
                                 <TextBlock Text="{Binding Description}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,10"/>
@@ -123,7 +123,7 @@
                             <ContentPresenter DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource ToolIcon}"/>
                             <StackPanel>
                                 <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}" VerticalAlignment="Center"/>
                                     <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RiskChip}"/>
                                 </StackPanel>
                                 <TextBlock Text="{Binding Description}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,10"/>
@@ -163,7 +163,7 @@
                         <StackPanel Orientation="Horizontal">
                             <ui:ProgressRing IsIndeterminate="True" Width="13" Height="13" Progress="0" Margin="0,0,8,0"
                                              Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibility}}"/>
-                            <TextBlock Text="{Binding OutputTitle}" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}"
+                            <TextBlock Text="{Binding OutputTitle}" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}"
                                        TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                         <TextBlock Text="{Binding OutputTime}" Style="{StaticResource ShellCaption}" Margin="0,2,0,0"/>
