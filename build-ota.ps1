@@ -40,10 +40,6 @@ foreach ($id in @('claude-damn', $previous)) {
         }
     }
     $script = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'apply-update.ps1'))
-    if ($legacy) {
-        # Keep user-facing messages unchanged. Adapt task, host, data and archive names.
-        $script = $script -replace 'claude-damn(?=[.\\''-])', $id
-    }
     $errorsFound = $null
     [void][System.Management.Automation.Language.Parser]::ParseInput($script, [ref]$null, [ref]$errorsFound)
     if ($errorsFound) { throw $errorsFound }

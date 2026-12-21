@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ReadyPath,
     [Parameter(Mandatory = $true)]
-    [int]$ParentProcessId
+    [int]$ParentProcessId,
+    [string]$InstallId = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +25,22 @@ $backupMoved = $false
 $taskNames = @()
 $taskActions = @{}
 $taskEnabled = @{}
+$packageName = [IO.Path]::GetFileName([IO.Path]::GetFullPath($PackagePath))
+if ([string]::IsNullOrWhiteSpace($InstallId)) {
+    $identityMatch = [regex]::Match(
+        $packageName,
+        '^(?<id>claude-damn|ClaudeDesktop[A-Za-z]+)-\d+\.\d+\.\d+-windows-x64\.zip$')
+    if ($identityMatch.Success) {
+        $InstallId = $identityMatch.Groups['id'].Value
+    }
+}
+if ($InstallId -notmatch '^(claude-damn|ClaudeDesktop[A-Za-z]+)$') {
+    throw '更新安装身份无效。'
+}
+$appFile = "$InstallId.App.exe"
+$helperFile = "$InstallId.Helper.exe"
+$cliFile = "$InstallId.Cli.exe"
+$taskNamesToCheck = @($InstallId, "$InstallId.Helper")
 
 function Test-PathWithin([string]$Root, [string]$Candidate) {
     $fullRoot = [IO.Path]::GetFullPath($Root).TrimEnd('\')
@@ -33,9 +50,9 @@ function Test-PathWithin([string]$Root, [string]$Candidate) {
 
 function Get-InstalledClaudeDamnProcesses {
     $names = @(
-        'claude-damn.App.exe',
-        'claude-damn.Helper.exe',
-        'claude-damn.Cli.exe'
+        $appFile,
+        $helperFile,
+        $cliFile
     )
     return @(Get-CimInstance Win32_Process | Where-Object {
         $_.Name -in $names -and
@@ -45,7 +62,7 @@ function Get-InstalledClaudeDamnProcesses {
 }
 
 function Start-PreviousTasks {
-    foreach ($taskName in @('claude-damn.Helper', 'claude-damn')) {
+    foreach ($taskName in $taskNamesToCheck) {
         if ($taskNames -contains $taskName -and $taskEnabled[$taskName]) {
             Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
         }
@@ -73,7 +90,7 @@ try {
     }
 
     $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $ParentProcessId"
-    $expectedAppPath = Join-Path $installRoot 'claude-damn.App.exe'
+    $expectedAppPath = Join-Path $installRoot $appFile
     if (-not $parent -or [string]::IsNullOrWhiteSpace($parent.ExecutablePath) -or
         -not [StringComparer]::OrdinalIgnoreCase.Equals(
             [IO.Path]::GetFullPath($parent.ExecutablePath), $expectedAppPath)) {
@@ -86,13 +103,12 @@ try {
         throw '无法确认 claude-damn 用户的更新目录。'
     }
 
-    $updatesRoot = [IO.Path]::GetFullPath((Join-Path $ownerProfile.LocalPath 'AppData\Local\claude-damn\updates')).TrimEnd('\')
+    $updatesRoot = [IO.Path]::GetFullPath((Join-Path $ownerProfile.LocalPath "AppData\Local\$InstallId\updates")).TrimEnd('\')
     $packagePath = [IO.Path]::GetFullPath($PackagePath)
     $packageDirectory = [IO.Path]::GetDirectoryName($packagePath).TrimEnd('\')
-    $packageName = [IO.Path]::GetFileName($packagePath)
     if (-not (Test-PathWithin $updatesRoot $packageDirectory) -or
         [IO.Path]::GetFileName($packageDirectory) -notmatch '^[0-9a-fA-F]{32}$' -or
-        $packageName -notmatch '^claude-damn-\d+\.\d+\.\d+-windows-x64\.zip$') {
+        $packageName -notmatch ("^{0}-\d+\.\d+\.\d+-windows-x64\.zip$" -f [regex]::Escape($InstallId))) {
         throw '更新包不在 claude-damn 的专属暂存目录中。'
     }
 
@@ -123,7 +139,7 @@ try {
         throw 'claude-damn 尚未安全退出，更新已取消。'
     }
 
-    foreach ($taskName in @('claude-damn', 'claude-damn.Helper')) {
+    foreach ($taskName in $taskNamesToCheck) {
         $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
         if ($task) {
             $taskNames += $taskName
@@ -134,10 +150,10 @@ try {
     }
 
     $activeProcesses = Get-InstalledClaudeDamnProcesses
-    if ($activeProcesses | Where-Object { $_.Name -in @('claude-damn.App.exe', 'claude-damn.Cli.exe') }) {
+    if ($activeProcesses | Where-Object { $_.Name -in @($appFile, $cliFile) }) {
         throw '其他 claude-damn 界面或 CLI 进程仍在运行，更新已取消。'
     }
-    foreach ($helper in @($activeProcesses | Where-Object { $_.Name -eq 'claude-damn.Helper.exe' })) {
+    foreach ($helper in @($activeProcesses | Where-Object { $_.Name -eq $helperFile })) {
         Stop-Process -Id $helper.ProcessId -Force -ErrorAction SilentlyContinue
         Wait-Process -Id $helper.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
     }
@@ -185,9 +201,9 @@ try {
 
     [IO.Compression.ZipFile]::ExtractToDirectory($packagePath, $newRoot)
     foreach ($requiredFile in @(
-        'claude-damn.App.exe',
-        'claude-damn.Helper.exe',
-        'claude-damn.Cli.exe',
+        $appFile,
+        $helperFile,
+        $cliFile,
         'apply-update.ps1',
         'VERSION')) {
         if (-not (Test-Path -LiteralPath (Join-Path $newRoot $requiredFile) -PathType Leaf)) {
@@ -197,7 +213,7 @@ try {
 
     $version = (Get-Content -LiteralPath (Join-Path $newRoot 'VERSION') -Raw).Trim()
     if ($version -notmatch '^\d+\.\d+\.\d+$' -or
-        $packageName -ne "claude-damn-$version-windows-x64.zip") {
+        $packageName -ne "$InstallId-$version-windows-x64.zip") {
         throw '更新包版本号与资产名称不一致。'
     }
 
@@ -205,16 +221,16 @@ try {
     $backupMoved = $true
     Move-Item -LiteralPath $newRoot -Destination $installRoot
 
-    if ($taskNames -contains 'claude-damn.Helper') {
-        Set-ScheduledTask -TaskName 'claude-damn.Helper' -Action (
-            New-ScheduledTaskAction -Execute (Join-Path $installRoot 'claude-damn.Helper.exe')) | Out-Null
+    if ($taskNames -contains "$InstallId.Helper") {
+        Set-ScheduledTask -TaskName "$InstallId.Helper" -Action (
+            New-ScheduledTaskAction -Execute (Join-Path $installRoot $helperFile)) | Out-Null
     }
-    if ($taskNames -contains 'claude-damn') {
-        Set-ScheduledTask -TaskName 'claude-damn' -Action (
-            New-ScheduledTaskAction -Execute (Join-Path $installRoot 'claude-damn.App.exe')) | Out-Null
+    if ($taskNames -contains $InstallId) {
+        Set-ScheduledTask -TaskName $InstallId -Action (
+            New-ScheduledTaskAction -Execute (Join-Path $installRoot $appFile)) | Out-Null
     }
 
-    foreach ($taskName in @('claude-damn.Helper', 'claude-damn')) {
+    foreach ($taskName in $taskNamesToCheck) {
         if ($taskNames -contains $taskName -and $taskEnabled[$taskName]) {
             Start-ScheduledTask -TaskName $taskName
         }
@@ -223,12 +239,12 @@ try {
     $startupDeadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
     while ([DateTimeOffset]::UtcNow -lt $startupDeadline) {
         $activeProcesses = Get-InstalledClaudeDamnProcesses
-        $helperReady = -not ($taskNames -contains 'claude-damn.Helper') -or
-            -not $taskEnabled['claude-damn.Helper'] -or
-            [bool]($activeProcesses | Where-Object { $_.Name -eq 'claude-damn.Helper.exe' })
-        $appReady = -not ($taskNames -contains 'claude-damn') -or
-            -not $taskEnabled['claude-damn'] -or
-            [bool]($activeProcesses | Where-Object { $_.Name -eq 'claude-damn.App.exe' })
+        $helperReady = -not ($taskNames -contains "$InstallId.Helper") -or
+            -not $taskEnabled["$InstallId.Helper"] -or
+            [bool]($activeProcesses | Where-Object { $_.Name -eq $helperFile })
+        $appReady = -not ($taskNames -contains $InstallId) -or
+            -not $taskEnabled[$InstallId] -or
+            [bool]($activeProcesses | Where-Object { $_.Name -eq $appFile })
         if ($helperReady -and $appReady) {
             break
         }
@@ -245,7 +261,7 @@ catch {
     $failure = $_.Exception.Message
     if ($backupMoved -and (Test-Path -LiteralPath $backupRoot -PathType Container)) {
         try {
-            foreach ($taskName in @('claude-damn', 'claude-damn.Helper')) {
+            foreach ($taskName in $taskNamesToCheck) {
                 if ($taskNames -contains $taskName) {
                     Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
                 }
