@@ -1,0 +1,151 @@
+<UserControl x:Class="ClaudeDamn.App.Shell.Pages.GatewayPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:ClaudeDamn.App.Shell.Pages"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <UserControl.Resources>
+        <Style x:Key="NodeIcon" TargetType="Border">
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Width" Value="44"/>
+            <Setter Property="Height" Value="44"/>
+            <Setter Property="Background" Value="{StaticResource ShellNeutralSoftBrush}"/>
+            <Setter Property="Margin" Value="0,13,0,4"/>
+        </Style>
+        <Style x:Key="NodeName" TargetType="TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Margin" Value="0,1,0,3"/>
+        </Style>
+        <Style x:Key="NodeDetail" TargetType="TextBlock" BasedOn="{StaticResource ShellMutedText}">
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="TextWrapping" Value="NoWrap"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
+        <DataTemplate x:Key="Link">
+            <Grid Height="70">
+                <local:FlowLink Pulse="{Binding Pulse}" Dimmed="{Binding Dimmed}" IsHitTestVisible="False"/>
+                <TextBlock Text="{Binding Up}" Style="{StaticResource NodeDetail}" VerticalAlignment="Top"
+                           FontFamily="{StaticResource ShellMonoFont}" FontSize="13"/>
+                <TextBlock Text="{Binding Down}" Style="{StaticResource NodeDetail}" VerticalAlignment="Bottom"
+                           FontFamily="{StaticResource ShellMonoFont}" FontSize="13"/>
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Border x:Name="Card" Style="{StaticResource ShellCard}" CornerRadius="16">
+        <StackPanel>
+            <DockPanel Margin="22,15,18,13">
+                <Button DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}" Click="ToggleDetails"
+                        Padding="9,6" Margin="6,0,0,0" AutomationProperties.Name="展开或收起连接记录">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="ExpandLabel" Text="展开" Margin="0,0,6,0"/>
+                        <ui:SymbolIcon x:Name="Chevron" Symbol="ChevronDown24" FontSize="13"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="Switch" DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}"
+                        Content="{Binding Action}" Padding="12,6" Click="ChangeMode" Visibility="{Binding CanSwitch, Converter={StaticResource BoolToVisibility}}"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="流量路径" FontSize="16" FontWeight="SemiBold"/>
+                    <Border Style="{StaticResource ShellChip}" Margin="11,0,0,0" Background="{Binding Tone, Converter={StaticResource ToneSoftBrush}}">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="6" Height="6" Fill="{Binding Tone, Converter={StaticResource ToneBrush}}" Margin="0,0,6,0"/>
+                            <TextBlock Text="{Binding State}" Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}" FontSize="12"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </DockPanel>
+            <Grid Margin="28,3,28,17">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="132"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="144"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="132"/>
+                </Grid.ColumnDefinitions>
+                <ContentPresenter Grid.Column="1" Content="{Binding Ingress}" ContentTemplate="{StaticResource Link}" VerticalAlignment="Top"/>
+                <ContentPresenter Grid.Column="3" Content="{Binding Egress}" ContentTemplate="{StaticResource Link}" VerticalAlignment="Top"/>
+                <StackPanel>
+                    <Border Style="{StaticResource NodeIcon}">
+                        <ui:SymbolIcon Symbol="Desktop24" FontSize="23" Foreground="{StaticResource ShellTextBrush}"/>
+                    </Border>
+                    <TextBlock Text="Claude" Style="{StaticResource NodeName}"/>
+                    <TextBlock Text="{Binding Client}" Style="{StaticResource NodeDetail}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                    <Border Style="{StaticResource NodeIcon}" Background="{StaticResource ShellTextBrush}">
+                        <ui:SymbolIcon Symbol="Shield24" FontSize="23" Foreground="{StaticResource ShellCardBrush}"/>
+                    </Border>
+                    <TextBlock Text="{Binding Gateway}" Style="{StaticResource NodeName}"/>
+                    <TextBlock Text="{Binding Address}" Style="{StaticResource NodeDetail}" FontFamily="{StaticResource ShellMonoFont}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="4">
+                    <Border Style="{StaticResource NodeIcon}">
+                        <ui:SymbolIcon Symbol="Globe24" FontSize="23" Foreground="{StaticResource ShellTextBrush}"/>
+                    </Border>
+                    <TextBlock Text="{Binding Destination}" Style="{StaticResource NodeName}"/>
+                    <TextBlock Text="{Binding Exit}" Style="{StaticResource NodeDetail}"/>
+                </StackPanel>
+            </Grid>
+            <Grid Margin="20,0,20,12" Visibility="{Binding Independent, Converter={StaticResource BoolToVisibility}}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource ShellCaption}" Text="上传速率  ↑"/>
+                    <TextBlock Text="{Binding UploadRate}" MinWidth="124" FontSize="19" FontWeight="SemiBold" Style="{StaticResource ShellMonoText}"/>
+                </StackPanel>
+                <local:RateGraph Grid.Column="1" Margin="16,4,30,4" Samples="{Binding UploadHistory}" Foreground="{StaticResource ShellCopperBrush}"/>
+                <StackPanel Grid.Column="2">
+                    <TextBlock Style="{StaticResource ShellCaption}" Text="下载速率  ↓"/>
+                    <TextBlock Text="{Binding DownloadRate}" MinWidth="124" FontSize="19" FontWeight="SemiBold" Style="{StaticResource ShellMonoText}"/>
+                </StackPanel>
+                <local:RateGraph Grid.Column="3" Margin="16,4,0,4" Samples="{Binding DownloadHistory}" Foreground="{StaticResource ShellTextSecondaryBrush}"/>
+            </Grid>
+            <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource ShellDividerBrush}" Padding="8,15,8,13">
+                <ItemsControl ItemsSource="{Binding Metrics}">
+                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel HorizontalAlignment="Center">
+                                <TextBlock Text="{Binding Label}" Style="{StaticResource NodeDetail}" Margin="0,0,0,4"/>
+                                <TextBlock Text="{Binding Value}" FontWeight="SemiBold" FontSize="18" HorizontalAlignment="Center"
+                                           Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}" Style="{StaticResource ShellMonoText}"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Border>
+            <TextBlock Text="{Binding Note}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap" Margin="22,0,22,15"/>
+            <StackPanel x:Name="Details" Visibility="Collapsed" Margin="18,0,18,18">
+                <Border Background="{StaticResource ShellInsetBrush}" CornerRadius="8" Padding="14,10">
+                    <StackPanel>
+                        <TextBlock Text="{Binding HistoryTitle}" FontWeight="SemiBold"/>
+                        <ItemsControl ItemsSource="{Binding History}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,7,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="92"/><ColumnDefinition Width="*"/><ColumnDefinition Width="1.5*"/>
+                                            <ColumnDefinition Width="*"/><ColumnDefinition Width="84"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Time}" Style="{StaticResource ShellMonoText}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Id}"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Target}"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding Stage}" Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}"/>
+                                        <TextBlock Grid.Column="4" Text="{Binding Delay}" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Text="{Binding Hint}" Style="{StaticResource ShellMutedText}" FontSize="12" Margin="0,7,0,0"/>
+                    </StackPanel>
+                </Border>
+                <Button x:Name="Disable" Content="停用独立网关" Style="{StaticResource ShellSecondaryButton}"
+                        HorizontalAlignment="Right" Click="DisableMode" Margin="0,10,0,0"
+                        Visibility="{Binding Retry, Converter={StaticResource BoolToVisibility}}"/>
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

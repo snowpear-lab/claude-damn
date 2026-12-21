@@ -370,6 +370,9 @@ public sealed class WfpNetworkPolicy : IDisposable
     private static readonly Guid AppIdField = new("d78e1e87-8644-4ea5-9437-d809ecefc971");
     private static readonly Guid NextHopField = new("93ae8f5b-7f6f-4719-98c8-14e97429ef04");
     private static readonly Guid FlagsField = new("632ce23b-5167-435c-86d7-e903684aa80c");
+    private static readonly Guid RemoteAddressField = new("b235ae9a-1d64-49b8-a44c-5ff3d9095045");
+    private static readonly Guid RemotePortField = new("c35a604d-d22b-4e1a-91b4-68f674ee674b");
+    private static readonly Guid ProtocolField = new("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7");
     private static readonly Guid LayerAleAuthConnectV4 = new("c38d57d1-05a7-4c33-904f-7fbceee60e82");
     private static readonly Guid LayerAleAuthConnectV6 = new("4a72393b-319f-44bc-84c3-ba54dcb3b6b4");
 
@@ -381,6 +384,7 @@ public sealed class WfpNetworkPolicy : IDisposable
     private const uint ActionBlock = 0x1001;
     private const uint ActionPermit = 0x1002;
     private const int TypeUInt8 = 1;
+    private const int TypeUInt16 = 2;
     private const int TypeUInt32 = 3;
     private const int TypeUInt64 = 4;
     private const int TypeByteBlob = 12;
@@ -553,6 +557,48 @@ public sealed class WfpNetworkPolicy : IDisposable
 
     public static WfpNetworkPolicy OpenTemporary() => new(Guid.NewGuid(), true);
 
+    // Persistent IPv4/IPv6 blocks remain if the Helper exits. Only the narrow permit
+    // belongs to a dynamic session, in the same sublayer as those blocks.
+    private const int GatewayKeyBase = 0x4000;
+    public static WfpNetworkPolicy OpenGatewayPermit(ClaudeInstallation install)
+    {
+        var session = new WfpNetworkPolicy(ClaudeDamnSublayerKey, true);
+        try
+        {
+            var descriptor = new RawSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x80;;;AU)");
+            var security = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(security, 0);
+            WithIdentities(install.PackageFamilyName, install.ExecutablePaths, identities =>
+            {
+                if (identities.Length == 0 || session.ReadMetadata() != (identities.Length, 2))
+                    throw new InvalidOperationException("缺少独立网关的 WFP 双栈阻断");
+                session.InTransaction(() =>
+                {
+                    for (var i = 0; i < identities.Length; i++)
+                        session.AddFilter(GatewayKeyBase + i, 1, identities[i], 0, security);
+                });
+            });
+            if (!session.GatewayVerified(install)) throw new InvalidOperationException("独立网关 WFP 复核失败");
+            return session;
+        }
+        catch { session.Dispose(); throw; }
+    }
+
+    public bool GatewayVerified(ClaudeInstallation install)
+    {
+        if (_persistence != 0 || _sublayerKey != ClaudeDamnSublayerKey) return false;
+        var valid = false;
+        WithIdentities(install.PackageFamilyName, install.ExecutablePaths, identities =>
+        {
+            valid = identities.Length > 0 && ReadMetadata() == (identities.Length, 2);
+            for (var i = 0; i < identities.Length && valid; i++)
+                valid = CheckFilter(i * 2, 2, identities[i], 0, FlagPersistent) &&
+                    CheckFilter(i * 2 + 1, 2, identities[i], 0, FlagPersistent) &&
+                    CheckFilter(GatewayKeyBase + i, 1, identities[i], 0);
+        });
+        return valid;
+    }
+
     private WfpNetworkPolicy(Guid sublayerKey, bool temporary)
     {
         _sublayerKey = sublayerKey;
@@ -569,15 +615,24 @@ public sealed class WfpNetworkPolicy : IDisposable
 
     public void Apply(string? packageFamilyName, IReadOnlyList<string> paths, ulong interfaceLuid, bool allowLoopback = false)
     {
-        if (paths is null || paths.Count == 0 || interfaceLuid == 0)
+        if (interfaceLuid == 0) throw new ArgumentException("需要有效的 TUN 接口 LUID");
+        ApplyCore(packageFamilyName, paths, interfaceLuid, allowLoopback ? 6 : 4);
+    }
+
+    // During tunnel startup and shutdown there must be no permit slots, even for an old VPN.
+    public void BlockAll(string? packageFamilyName, IReadOnlyList<string> paths) =>
+        ApplyCore(packageFamilyName, paths, 0, 2);
+
+    private void ApplyCore(string? packageFamilyName, IReadOnlyList<string> paths, ulong interfaceLuid, int perIdentity)
+    {
+        if (paths is null || paths.Count == 0)
         {
-            throw new ArgumentException("必须提供至少一个 Claude 可执行文件路径及有效的 TUN 接口 LUID");
+            throw new ArgumentException("必须提供至少一个 Claude 可执行文件路径");
         }
 
         var descriptor = new RawSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x80;;;AU)");
         var security = new byte[descriptor.BinaryLength];
         descriptor.GetBinaryForm(security, 0);
-        var perIdentity = allowLoopback ? 6 : 4;
 
         WithIdentities(packageFamilyName, paths, identities =>
         {
@@ -613,6 +668,12 @@ public sealed class WfpNetworkPolicy : IDisposable
                     AddFilter(index, perIdentity, identities[index / perIdentity], interfaceLuid, security);
                 }
             });
+            if (perIdentity == 2)
+            {
+                for (var index = 0; index < identities.Length * 2; index++)
+                    if (!CheckFilter(index, 2, identities[index / 2], 0))
+                        throw new InvalidOperationException("未确认 WFP 双栈全阻断，拒绝启动转发内核");
+            }
         });
     }
 
@@ -654,7 +715,8 @@ public sealed class WfpNetworkPolicy : IDisposable
         return valid ? "active" : "stale";
     }
 
-    private static (Guid Layer, FilterRole Role) DescribeSlot(int slot) => slot switch
+    private static (Guid Layer, FilterRole Role) DescribeSlot(int index, int perIdentity) =>
+        (perIdentity == 1 ? 6 : perIdentity == 2 ? index % 2 * 2 : index % perIdentity) switch
     {
         0 => (LayerAleAuthConnectV4, FilterRole.BlockAll),
         1 => (LayerAleAuthConnectV4, FilterRole.PermitTun),
@@ -662,10 +724,11 @@ public sealed class WfpNetworkPolicy : IDisposable
         3 => (LayerAleAuthConnectV6, FilterRole.PermitTun),
         4 => (LayerAleAuthConnectV4, FilterRole.PermitLoopback),
         5 => (LayerAleAuthConnectV6, FilterRole.PermitLoopback),
-        _ => throw new ArgumentOutOfRangeException(nameof(slot))
+        6 => (LayerAleAuthConnectV4, FilterRole.PermitGateway),
+        _ => throw new ArgumentOutOfRangeException(nameof(index))
     };
 
-    private bool CheckFilter(int index, int perIdentity, FilterCondition identity, ulong luid)
+    private bool CheckFilter(int index, int perIdentity, FilterCondition identity, ulong luid, uint? persistence = null)
     {
         var key = FilterKey(index);
         var result = FwpmFilterGetByKey0(_engine, ref key, out var pointer);
@@ -678,11 +741,11 @@ public sealed class WfpNetworkPolicy : IDisposable
         try
         {
             var filter = Read<FilterStruct>(pointer);
-            var (layer, role) = DescribeSlot(index % perIdentity);
+            var (layer, role) = DescribeSlot(index, perIdentity);
             var isPermit = role != FilterRole.BlockAll;
             var expectedWeight = role switch
             {
-                FilterRole.PermitTun => 15,
+                FilterRole.PermitTun or FilterRole.PermitGateway => 15,
                 FilterRole.PermitLoopback => 14,
                 _ => 0
             };
@@ -690,7 +753,7 @@ public sealed class WfpNetworkPolicy : IDisposable
             return filter.Sublayer == _sublayerKey &&
                    filter.Layer == layer &&
                    (filter.Flags & (FlagPersistent | FlagClearActionRight | FlagDisabled)) ==
-                       (_persistence | (isPermit ? 0u : FlagClearActionRight)) &&
+                       ((persistence ?? _persistence) | (isPermit ? 0u : FlagClearActionRight)) &&
                    filter.Action.Type == (isPermit ? ActionPermit : ActionBlock) &&
                    filter.Weight.Type == TypeUInt8 &&
                    (filter.Weight.Data.ToInt64() & 255) == expectedWeight &&
@@ -704,22 +767,25 @@ public sealed class WfpNetworkPolicy : IDisposable
 
     private void AddFilter(int index, int perIdentity, FilterCondition identity, ulong luid, byte[] security)
     {
-        var (layer, role) = DescribeSlot(index % perIdentity);
+        var (layer, role) = DescribeSlot(index, perIdentity);
         var isPermit = role != FilterRole.BlockAll;
         var conditionCount = role switch
         {
+            FilterRole.PermitGateway => 4u,
             FilterRole.PermitTun => 3u,
             FilterRole.PermitLoopback => 2u,
             _ => 1u
         };
         var weight = role switch
         {
+            FilterRole.PermitGateway => 15,
             FilterRole.PermitTun => 15,
             FilterRole.PermitLoopback => 14,
             _ => 0
         };
         var displayName = role switch
         {
+            FilterRole.PermitGateway => "claude-damn: Claude local TCP gateway",
             FilterRole.PermitTun => "claude-damn: Permit TUN only",
             FilterRole.PermitLoopback => "claude-damn: Permit Loopback",
             _ => "claude-damn: Block non-TUN routes"
@@ -732,7 +798,13 @@ public sealed class WfpNetworkPolicy : IDisposable
         {
             Marshal.WriteInt64(nextHop, unchecked((long)luid));
             WriteCondition(conditions, 0, identity);
-            if (role == FilterRole.PermitTun)
+            if (role == FilterRole.PermitGateway)
+            {
+                WriteCondition(conditions, 1, new(RemoteAddressField, MatchEqual, new(TypeUInt32, new IntPtr(0x7f000001))));
+                WriteCondition(conditions, 2, new(RemotePortField, MatchEqual, new(TypeUInt16, new IntPtr(ClaudeDamnConfig.IndependentPort))));
+                WriteCondition(conditions, 3, new(ProtocolField, MatchEqual, new(TypeUInt8, new IntPtr(6))));
+            }
+            else if (role == FilterRole.PermitTun)
             {
                 WriteCondition(conditions, 1, new FilterCondition(NextHopField, MatchEqual, new ConditionValue(TypeUInt64, nextHop)));
                 WriteCondition(conditions, 2, new FilterCondition(FlagsField, MatchFlagsNoneSet, new ConditionValue(TypeUInt32, new IntPtr(ConditionFlagLoopback))));
@@ -767,6 +839,7 @@ public sealed class WfpNetworkPolicy : IDisposable
     {
         var expectedCount = role switch
         {
+            FilterRole.PermitGateway => 4u,
             FilterRole.PermitTun => 3u,
             FilterRole.PermitLoopback => 2u,
             _ => 1u
@@ -778,6 +851,7 @@ public sealed class WfpNetworkPolicy : IDisposable
 
         var size = Marshal.SizeOf<FilterCondition>();
         var identityMatched = false;
+        var gatewayFields = 0;
         var nextHopMatched = false;
         var nonLoopbackMatched = false;
         var loopbackMatched = false;
@@ -785,6 +859,13 @@ public sealed class WfpNetworkPolicy : IDisposable
         for (var i = 0; i < filter.ConditionCount; i++)
         {
             var condition = Read<FilterCondition>(IntPtr.Add(filter.Conditions, size * i));
+            if (role == FilterRole.PermitGateway && condition.Match == MatchEqual)
+            {
+                var data = condition.Value.Data.ToInt64();
+                if (condition.Field == RemoteAddressField && condition.Value.Type == TypeUInt32 && (uint)data == 0x7f000001) gatewayFields |= 1;
+                if (condition.Field == RemotePortField && condition.Value.Type == TypeUInt16 && (ushort)data == ClaudeDamnConfig.IndependentPort) gatewayFields |= 2;
+                if (condition.Field == ProtocolField && condition.Value.Type == TypeUInt8 && (byte)data == 6) gatewayFields |= 4;
+            }
             if (condition.Field == expected.Field &&
                 condition.Match == MatchEqual &&
                 condition.Value.Type == expected.Value.Type)
@@ -820,6 +901,7 @@ public sealed class WfpNetworkPolicy : IDisposable
         return role switch
         {
             FilterRole.BlockAll => identityMatched,
+            FilterRole.PermitGateway => identityMatched && gatewayFields == 7,
             FilterRole.PermitTun => identityMatched && nextHopMatched && nonLoopbackMatched,
             FilterRole.PermitLoopback => identityMatched && loopbackMatched,
             _ => false
@@ -885,7 +967,7 @@ public sealed class WfpNetworkPolicy : IDisposable
 
             var count = Marshal.ReadInt32(data.Data, 0);
             var perIdentity = data.Size == sizeof(int) * 2 ? Marshal.ReadInt32(data.Data, sizeof(int)) : 4;
-            if (count <= 0 || count > 1024 || (perIdentity != 4 && perIdentity != 6))
+            if (count <= 0 || count > 1024 || perIdentity is not (2 or 4 or 6))
             {
                 throw new InvalidOperationException("WFP 子层元数据数值异常");
             }
@@ -1007,6 +1089,7 @@ public sealed class WfpNetworkPolicy : IDisposable
 
     private enum FilterRole
     {
+        PermitGateway,
         BlockAll,
         PermitTun,
         PermitLoopback

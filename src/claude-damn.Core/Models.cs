@@ -228,12 +228,24 @@ public sealed record IpReputationConfig(
     string Url = "",
     string Key = "",
     double Threshold = 25,
-    int CacheDays = 7)
+    int CacheDays = 7,
+    int? CacheHours = null,
+    bool CrossValidate = true)
 {
     public const string DefaultFreeUrl = "https://api.ipquery.io/{ip}";
 
+    [JsonIgnore]
+    public bool UseBuiltInSources => CrossValidate && Url == DefaultFreeUrl;
+
+    // Old installations saved the seven-day default explicitly. Keep other TTLs and custom endpoints intact.
+    [JsonIgnore]
+    public int EffectiveCacheHours => CacheHours ?? (Url == DefaultFreeUrl && CacheDays == 7 ? 1 : CacheDays * 24);
+
+    public IpReputationConfig WithCacheHours(int hours) =>
+        this with { CacheHours = hours, CacheDays = Math.Max(1, hours / 24) };
+
     public static IpReputationConfig CreateDefault() =>
-        new(DefaultFreeUrl, string.Empty, 25, 7);
+        new(DefaultFreeUrl, CacheDays: 1, CacheHours: 1);
 }
 
 public sealed record IpReputationRecord(
@@ -244,7 +256,8 @@ public sealed record IpReputationRecord(
     bool? IsVpn = null,
     bool? IsTor = null,
     bool? IsHosting = null,
-    double? BlacklistCount = null);
+    double? BlacklistCount = null,
+    IReadOnlyList<IpSourceReading>? Sources = null);
 
 public sealed record CollectionObservation(
     bool Succeeded,
@@ -335,7 +348,8 @@ public sealed record NetworkSnapshot(
     bool LocalPolicyPending = false,
     IReadOnlyList<TransportEndpoint>? TcpEndpoints = null,
     LiveRouteAudit? LiveRoutes = null,
-    DomainExitEvidence? DomainExits = null);
+    DomainExitEvidence? DomainExits = null,
+    GatewayHealth? IndependentGateway = null);
 
 public sealed record LaunchGateDecision(
     bool Allowed,
@@ -352,7 +366,8 @@ public sealed record HelperStatusSnapshot(
     string FirewallDetail,
     bool? FirewallPolicyEffective = null,
     string? TcpOnlyState = null,
-    string TcpOnlyDetail = "");
+    string TcpOnlyDetail = "",
+    bool GatewayReady = false);
 
 public sealed record ClaudeDamnReport(
     DateTimeOffset ObservedAt,
@@ -418,8 +433,13 @@ public sealed record ClaudeDamnConfig(
     bool TcpOnlyEnabled = false,
     bool ClaudeRoutingEnabled = false,
     string? RoutingGatewayPublicKey = null,
-    bool BlockDesktopTelemetry = false)
+    bool BlockDesktopTelemetry = false,
+    bool ManagedGatewayEnabled = false,
+    bool IndependentGatewayEnabled = false)
 {
+    public const int IndependentPort = 37429;
+    public const string GatewayAdapter = "claude-damn-tun";
+
     [JsonIgnore]
     public IReadOnlyList<string> EffectiveClaudeDomains =>
         ClaudeDomainCatalog.ProbeHostsFor(this);

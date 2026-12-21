@@ -188,6 +188,14 @@ public sealed class ClaudeDamnConfigStore
 
     public static ClaudeDamnConfig SanitizeAndValidate(ClaudeDamnConfig input, bool throwOnError)
     {
+        if (input.IndependentGatewayEnabled && (input.ManagedGatewayEnabled || input.ClaudeRoutingEnabled || input.BlockDesktopTelemetry) && throwOnError)
+            throw new ArgumentException("独立网关不能与系统 TUN、指定出口证明或 Clash 遥测阻断同时启用。");
+        if (input.ManagedGatewayEnabled || input.IndependentGatewayEnabled)
+        {
+            if (throwOnError && (!input.WfpStrictEnabled || input.WfpAllowLoopback))
+                throw new ArgumentException("网关要求启用 WFP 出站锁并关闭通用回环放行，请先停用网关再更改。");
+            input = input with { WfpStrictEnabled = true, WfpAllowLoopback = false };
+        }
         var proxyMode = ProxyClientModes.Normalize(input.ProxyClientMode);
         if (throwOnError && !string.IsNullOrWhiteSpace(input.ProxyClientMode) &&
             !ProxyClientModes.IsValid(input.ProxyClientMode))
@@ -360,7 +368,13 @@ public sealed class ClaudeDamnConfigStore
                     cacheDays = 7;
                 }
 
-                ipRep = new IpReputationConfig(url, key, threshold, cacheDays);
+                var hours = input.IpReputation.CacheHours;
+                if (hours is < 1 or > 2160)
+                {
+                    if (throwOnError) throw new ArgumentException("IP 信誉缓存时长必须在 1–2160 小时之间");
+                    hours = null;
+                }
+                ipRep = new IpReputationConfig(url, key, threshold, cacheDays, hours, input.IpReputation.CrossValidate);
             }
         }
 
@@ -806,7 +820,8 @@ public static class DiagnosticsExporter
                         url_host = ExtractSafeHost(config.IpReputation.Url),
                         key_configured = !string.IsNullOrEmpty(config.IpReputation.Key),
                         threshold = config.IpReputation.Threshold,
-                        cache_days = config.IpReputation.CacheDays
+                        cache_hours = config.IpReputation.EffectiveCacheHours,
+                        cross_validate = config.IpReputation.UseBuiltInSources
                     }
             };
             File.WriteAllText(

@@ -163,6 +163,7 @@ public static class ProtectionPolicyEvaluator
             var skippedFailures = GetEffectiveBlockingFailures(report, ignoreWebRtc);
             return new LaunchGateDecision(
                 false,
+                report.Network.IndependentGateway?.Detail ??
                 skippedFailures.FirstOrDefault(check => check.Id == ClaudeDamnCheckIds.ClaudeRouting)?.Detail ??
                     "代理客户端或 VPN/TUN 网卡未就绪，已拒绝启动 Claude 以防直连暴露",
                 skippedFailures);
@@ -393,6 +394,29 @@ public sealed class ClaudeDamnCheckEngine
             string.IsNullOrWhiteSpace(network.ProxyClientDetail)
                 ? network.ProxyClientAlive ? $"{proxyTitle} 运行中" : $"{proxyTitle} 未运行"
                 : network.ProxyClientDetail));
+
+        if (config.IndependentGatewayEnabled)
+        {
+            var ready = network.IndependentGateway is { Ready: true } health && health.Session != Guid.Empty &&
+                ClaudeEgress.IsPublicTarget(health.Ip) && health.Ip == network.ExitIp && health.Country == network.ExitCountry &&
+                config.WfpStrictEnabled && !config.WfpAllowLoopback && !config.ManagedGatewayEnabled &&
+                !config.BlockDesktopTelemetry && !config.ClaudeRoutingEnabled && network.WfpPolicyState == "active";
+            checks.Add(Result(ClaudeDamnCheckIds.DefaultRoute, "Claude 独立网关", ready ? CheckStatus.Ok : CheckStatus.Fail,
+                true, ready ? "仅限专用 SOCKS5 端口，UDP 和直连已阻断" : network.IndependentGateway?.Detail ?? "独立网关未就绪"));
+            checks.Add(EvaluateHelperService(network));
+            checks.Add(EvaluateFirewallReadiness(network));
+            checks.Add(EvaluateWfpPolicy(config, network));
+            checks.Add(EvaluateTcpOnly(config, network));
+            checks.Add(EvaluateEgressIp(config, network));
+            checks.Add(EvaluateLocale(config, network));
+            var valid = Collected(network, ClaudeDamnCheckIds.ActiveConnections) && network.TcpEndpoints is { } endpoints &&
+                endpoints.All(e => e.RemoteAddress == "127.0.0.1" && e.RemotePort == ClaudeDamnConfig.IndependentPort);
+            checks.Add(Result(ClaudeDamnCheckIds.ActiveConnections, "独立网关连接", valid ? CheckStatus.Ok : CheckStatus.Fail,
+                true, valid ? $"专用端口连接 {network.TcpEndpoints!.Count} 条" : "端点采集失败或存在专用端口以外的连接"));
+            checks.Add(Result(ClaudeDamnCheckIds.Dns, "域名解析", CheckStatus.Warn, false,
+                "SOCKS5 域名交由上游解析，无法单独核验系统 DNS 服务代发的查询"));
+            return AttachEvidence(checks, config, network, processes);
+        }
 
         // 3. VPN/TUN Adapter (critical)
         checks.Add(Result(
@@ -1084,6 +1108,11 @@ public sealed class ClaudeDamnCheckEngine
             ? $"WFP 状态：{state}"
             : network.WfpPolicyDetail;
 
+        if (config.ManagedGatewayEnabled &&
+            (!config.WfpStrictEnabled || config.WfpAllowLoopback || !network.HelperAlive ||
+             !string.Equals(network.AdapterName, ClaudeDamnConfig.GatewayAdapter, StringComparison.OrdinalIgnoreCase)))
+            return Result(ClaudeDamnCheckIds.WfpPolicy, "WFP 内核出站锁", CheckStatus.Fail, true, "托管网关要求专用 TUN 和严格 WFP，禁止回环");
+
         if (!config.WfpStrictEnabled)
         {
             var status = state switch
@@ -1376,6 +1405,8 @@ public sealed class ClaudeDamnCheckEngine
             results.Add(Result(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", CheckStatus.Warn, false, "数据源未提供黑名单信息"));
         }
 
+        if (unavailable.Length == 0 && rep?.Sources is { Count: > 0 } sources)
+            IpReputationComparison.Annotate(results, sources, config);
         return results;
     }
 
@@ -1569,6 +1600,13 @@ public sealed class ClaudeDamnCheckEngine
                         ev["guid"] = network.AdapterGuid;
                         break;
                     case ClaudeDamnCheckIds.DefaultRoute:
+                        if (config.IndependentGatewayEnabled)
+                        {
+                            ev["mode"] = "claude-only";
+                            ev["tcp_endpoint"] = $"127.0.0.1:{ClaudeDamnConfig.IndependentPort}";
+                            ev["gateway_ready"] = network.IndependentGateway?.Ready == true ? "true" : "false";
+                            break;
+                        }
                         ev["gateway"] = network.Gateway;
                         ev["has_default_route"] = network.AdapterHasDefaultRoute ? "true" : "false";
                         ev["best_routes"] = string.Join(";", (network.DestinationRoutes ?? Array.Empty<DestinationRoute>())

@@ -379,7 +379,7 @@ internal static class ClaudeRoutingTests
                 "cdg-missing-" + Guid.NewGuid().ToString("N"), []);
             Require(!missing.Enforced && missing.Error.Length > 0, "G 网关离线");
             var standard = strict with { ClaudeRoutingEnabled = false };
-            var merged = MainWindow.MergeUiEditsOverLatestConfig(strict, strict with { LoggingEnabled = false }, standard);
+            var merged = ClaudeDamn.App.Runtime.SettingsService.MergeUiEditsOverLatestConfig(strict, strict with { LoggingEnabled = false }, standard);
             Require(!merged.ClaudeRoutingEnabled && !merged.LoggingEnabled, "D 保存标准模式保留外部编辑");
             var config = strict with
             {
@@ -417,8 +417,8 @@ internal static class ClaudeRoutingTests
         Require(!changes.Current(running, running) && !changes.Current(changes.Version, running) &&
             changes.Current(changes.Version, changes.Version) && !changes.RouteNotificationsActive,
             "I 尚未处理或迟到的事件不可放行");
-        Require(MainWindow.MonitorInterval(new ClaudeDamnConfig(LightIntervalSeconds: 60, ClaudeRoutingEnabled: true)) <
-            ProtectionPolicyEvaluator.RoutingValidity && MainWindow.MonitorInterval(new ClaudeDamnConfig(LightIntervalSeconds: 60))
+        Require(ClaudeDamn.App.Runtime.SettingsService.MonitorInterval(new ClaudeDamnConfig(LightIntervalSeconds: 60, ClaudeRoutingEnabled: true)) <
+            ProtectionPolicyEvaluator.RoutingValidity && ClaudeDamn.App.Runtime.SettingsService.MonitorInterval(new ClaudeDamnConfig(LightIntervalSeconds: 60))
             == TimeSpan.FromSeconds(60), "I 严格巡检需早于证明到期");
         var config = new ClaudeDamnConfig();
         var network = await new FakeProbe().CaptureNetworkAsync(config, new FakeInspector().FindClaudeProcessTree(), true, default);

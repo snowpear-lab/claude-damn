@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using ClaudeDamn.Core;
 using WpfBrush = System.Windows.Media.Brush;
 using WpfButton = System.Windows.Controls.Button;
@@ -40,6 +39,12 @@ public partial class MainWindow
         statusText.Foreground = (WpfBrush)FindResource(info.IsCurrent ? "StatusOkBrush" : "TextBrush");
     }
 
+    private void ShowAccountResult(AccountOperationResult result)
+    {
+        AccountActionStatusText.Text = result.Success ? $"✓ {result.Message}" : $"✕ {result.Message}";
+        AccountActionStatusText.Foreground = (WpfBrush)FindResource(result.Success ? "StatusOkBrush" : "StatusErrorBrush");
+    }
+
     private async void SwitchAccountButton_Click(object sender, System.Windows.RoutedEventArgs e)
     {
         if (sender is not WpfButton { Tag: string targetSlot })
@@ -54,50 +59,22 @@ public partial class MainWindow
             return;
         }
 
-        if (!TryBeginOperation(sender, $"正在执行切换前安全复检（目标槽位 {targetSlot}）…"))
+        if (OperationInProgress)
         {
             return;
         }
 
         AccountActionStatusText.Text = $"正在执行切换前环境安全复检（目标槽位 {targetSlot}）…";
-        var sw = Stopwatch.StartNew();
-        try
+        AccountOperationResult? result = null;
+        await RunOperationAsync(sender, async () => result = await _coordinator.SwitchAccountAsync(targetSlot));
+        if (result is null)
         {
-            var version = _networkChanges.Version;
-            var report = await RunCheckAsync(true);
-            var checkedConfig = _config;
-            var failures = report is null ? Array.Empty<CheckResult>() : GetEffectiveBlockingFailures(report);
-            var healthy = !_blocked && report is not null && !report.Network.ProxyPathSkipped && failures.Count == 0;
-            var reason = _blocked
-                ? "当前仍处于阻断状态"
-                : report is null
-                    ? "未能获取环境报告"
-                    : report.Network.ProxyPathSkipped
-                        ? "代理或 TUN 路径不可用"
-                        : FormatTripReason(failures);
+            return;
+        }
 
-            var result = await Task.Run(() => _accountManager.SwitchToSlot(targetSlot, healthy, reason, launchAfterSwitch: true,
-                canLaunch: () => NetworkCurrent(version) && !_blocked &&
-                    ReferenceEquals(checkedConfig, _config) && _configStore.IsCurrent(_configFingerprint) &&
-                    ProtectionPolicyEvaluator.RoutingEvidenceCurrent(checkedConfig, report, DateTimeOffset.UtcNow)));
-            sw.Stop();
-            AccountActionStatusText.Text = result.Success
-                ? $"✓ {result.Message}"
-                : $"✕ {result.Message}";
-            AccountActionStatusText.Foreground = (WpfBrush)FindResource(result.Success ? "StatusOkBrush" : "StatusErrorBrush");
-            RefreshAccountUi();
-            UpdateCompactWindow();
-            _logger.LogAction("switch-account", result.Success ? "ok" : "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
-        }
-        catch (Exception ex)
-        {
-            AccountActionStatusText.Text = $"✕ 切换异常：{ex.Message}";
-            AccountActionStatusText.Foreground = (WpfBrush)FindResource("StatusErrorBrush");
-        }
-        finally
-        {
-            EndOperation();
-        }
+        ShowAccountResult(result);
+        RefreshAccountUi();
+        UpdateCompactWindow();
     }
 
     private void SaveKeepPathsButton_Click(object sender, System.Windows.RoutedEventArgs e)
@@ -137,7 +114,7 @@ public partial class MainWindow
             return;
         }
 
-        if (!TryBeginOperation(sender, $"正在加密导出槽位 {slot}…"))
+        if (OperationInProgress)
         {
             return;
         }
@@ -145,15 +122,13 @@ public partial class MainWindow
         AccountActionStatusText.Text = $"正在加密导出槽位 {slot}…";
         try
         {
-            var result = await Task.Run(() => _accountManager.ExportEncryptedSnapshot(slot, dialog.FileName, password));
-            AccountActionStatusText.Text = result.Success ? $"✓ {result.Message}" : $"✕ {result.Message}";
-            AccountActionStatusText.Foreground = (WpfBrush)FindResource(result.Success ? "StatusOkBrush" : "StatusErrorBrush");
-            _logger.LogAction("export-snapshot", result.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+            AccountOperationResult? result = null;
+            await RunOperationAsync(sender, async () => result = await _coordinator.ExportSnapshotAsync(slot, dialog.FileName, password));
+            if (result is not null) ShowAccountResult(result);
         }
         finally
         {
             SnapshotPasswordBox.Clear();
-            EndOperation();
         }
     }
 
@@ -178,7 +153,7 @@ public partial class MainWindow
             return;
         }
 
-        if (!TryBeginOperation(sender, $"正在校验并解密导入到槽位 {slot}…"))
+        if (OperationInProgress)
         {
             return;
         }
@@ -186,16 +161,17 @@ public partial class MainWindow
         AccountActionStatusText.Text = $"正在校验并解密导入到槽位 {slot}…";
         try
         {
-            var result = await Task.Run(() => _accountManager.ImportEncryptedSnapshot(dialog.FileName, slot, password));
-            AccountActionStatusText.Text = result.Success ? $"✓ {result.Message}" : $"✕ {result.Message}";
-            AccountActionStatusText.Foreground = (WpfBrush)FindResource(result.Success ? "StatusOkBrush" : "StatusErrorBrush");
-            RefreshAccountUi();
-            _logger.LogAction("import-snapshot", result.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+            AccountOperationResult? result = null;
+            await RunOperationAsync(sender, async () => result = await _coordinator.ImportSnapshotAsync(slot, dialog.FileName, password));
+            if (result is not null)
+            {
+                ShowAccountResult(result);
+                RefreshAccountUi();
+            }
         }
         finally
         {
             SnapshotPasswordBox.Clear();
-            EndOperation();
         }
     }
 }

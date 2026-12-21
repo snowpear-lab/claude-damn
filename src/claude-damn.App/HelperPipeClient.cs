@@ -18,7 +18,9 @@ internal sealed record HelperCallResult(
     string? HelperDetail = null,
     bool? FirewallPolicyEffective = null,
     string? TcpOnlyState = null,
-    string? TcpOnlyDetail = null);
+    string? TcpOnlyDetail = null,
+    bool GatewayReady = false,
+    GatewayFlow? Flow = null);
 
 /// <summary>
 /// Isolated named-pipe client for claude-damn.Helper with explicit connect/read/write
@@ -226,7 +228,10 @@ internal static class HelperPipeClient
                     : "管理员助手拒绝命令";
 
             return new HelperCallResult(success, detail, wfpState, wfpDetail, fwApiOk, fwCount, fwDetail, helperDetail,
-                effective, tcpState, tcpDetail);
+                effective, tcpState, tcpDetail,
+                root.TryGetProperty("gatewayReady", out var ready) && ready.ValueKind == JsonValueKind.True,
+                command == "gateway-flow" && success && root.TryGetProperty("flow", out var flow)
+                    ? flow.Deserialize<GatewayFlow>() : null);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

@@ -1,0 +1,281 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:shell="clr-namespace:ClaudeDamn.App.Shell">
+    <shell:ShellPalette x:Key="ShellPalette"/>
+    <SolidColorBrush x:Key="ShellWindowBrush" Color="{Binding [Window], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellSurfaceBrush" Color="{Binding [Surface], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellCardBrush" Color="{Binding [Card], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellCardBorderBrush" Color="{Binding [CardBorder], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellDividerBrush" Color="{Binding [Divider], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellHoverBrush" Color="{Binding [Hover], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellSelectedBrush" Color="{Binding [Selected], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellTrackBrush" Color="{Binding [Track], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellNavHoverBrush" Color="{Binding [NavHover], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellInsetBrush" Color="{Binding [Inset], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellTextBrush" Color="{Binding [Text], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellTextSecondaryBrush" Color="{Binding [TextSecondary], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellTextTertiaryBrush" Color="{Binding [TextTertiary], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellPrimaryBrush" Color="{Binding [Primary], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellPrimaryHoverBrush" Color="{Binding [PrimaryHover], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellOnPrimaryBrush" Color="{Binding [OnPrimary], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellOkBrush" Color="{Binding [Ok], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellOkSoftBrush" Color="{Binding [OkSoft], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellWarnBrush" Color="{Binding [Warn], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellWarnSoftBrush" Color="{Binding [WarnSoft], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellErrorBrush" Color="{Binding [Error], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellErrorSoftBrush" Color="{Binding [ErrorSoft], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellNeutralBrush" Color="{Binding [Neutral], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellNeutralSoftBrush" Color="{Binding [NeutralSoft], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="ShellCopperBrush" Color="{Binding [Copper], Source={StaticResource ShellPalette}}"/>
+
+    <SolidColorBrush x:Key="TextFillColorPrimaryBrush" Color="{Binding [Text], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="TextFillColorSecondaryBrush" Color="{Binding [TextSecondary], Source={StaticResource ShellPalette}}"/>
+    <SolidColorBrush x:Key="TextFillColorTertiaryBrush" Color="{Binding [TextTertiary], Source={StaticResource ShellPalette}}"/>
+
+    <Geometry x:Key="RelayMark">M 13,2 L 20,2 L 10,26 L 3,26 Z M 25,2 L 32,2 L 22,26 L 15,26 Z</Geometry>
+    <Style x:Key="RelayLogo" TargetType="Path">
+        <Setter Property="Data" Value="{StaticResource RelayMark}"/>
+        <Setter Property="Stretch" Value="Uniform"/>
+        <Setter Property="Fill" Value="{StaticResource ShellPrimaryBrush}"/>
+        <Setter Property="Width" Value="26"/>
+        <Setter Property="Height" Value="22"/>
+    </Style>
+
+    <FontFamily x:Key="ShellUiFont">Microsoft YaHei UI, Segoe UI Variable Text, Segoe UI</FontFamily>
+    <FontFamily x:Key="ShellMonoFont">Consolas, Cascadia Mono, Microsoft YaHei UI</FontFamily>
+
+    <shell:ToneBrushConverter x:Key="ToneBrush"
+                              Ok="{StaticResource ShellOkBrush}"
+                              Warn="{StaticResource ShellWarnBrush}"
+                              Error="{StaticResource ShellErrorBrush}"
+                              Neutral="{StaticResource ShellNeutralBrush}"
+                              Default="{StaticResource ShellTextBrush}"/>
+    <shell:ToneBrushConverter x:Key="ToneSoftBrush"
+                              Ok="{StaticResource ShellOkSoftBrush}"
+                              Warn="{StaticResource ShellWarnSoftBrush}"
+                              Error="{StaticResource ShellErrorSoftBrush}"
+                              Neutral="{StaticResource ShellNeutralSoftBrush}"
+                              Default="{StaticResource ShellNeutralSoftBrush}"/>
+    <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
+    <shell:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility"/>
+
+    <!-- Text -->
+    <Style x:Key="ShellPageTitle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="26"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
+    </Style>
+    <Style x:Key="ShellSectionHeader" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Margin" Value="0,24,0,10"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellTextSecondaryBrush}"/>
+    </Style>
+    <Style x:Key="ShellMutedText" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{StaticResource ShellTextSecondaryBrush}"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="ShellCaption" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12.5"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellTextTertiaryBrush}"/>
+    </Style>
+    <Style x:Key="ShellMonoText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource ShellMonoFont}"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
+    </Style>
+
+    <!-- Surfaces -->
+    <Style x:Key="ShellCard" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource ShellCardBrush}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource ShellCardBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="12"/>
+    </Style>
+    <Style x:Key="ShellChip" TargetType="Border">
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Padding" Value="7,2"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <!-- Buttons -->
+    <Style x:Key="ShellButtonBase" TargetType="Button">
+        <Setter Property="FontFamily" Value="{StaticResource ShellUiFont}"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Padding" Value="14,7"/>
+        <Setter Property="Cursor" Value="Hand"/>
+
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Chrome" CornerRadius="8" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          TextElement.Foreground="{TemplateBinding Foreground}"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource ShellPrimaryBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Chrome" Property="Opacity" Value="0.45"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="ShellPrimaryButton" TargetType="Button" BasedOn="{StaticResource ShellButtonBase}">
+        <Setter Property="Background" Value="{StaticResource ShellPrimaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource ShellPrimaryBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellOnPrimaryBrush}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Padding" Value="20,10"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{StaticResource ShellPrimaryHoverBrush}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="ShellSecondaryButton" TargetType="Button" BasedOn="{StaticResource ShellButtonBase}">
+        <Setter Property="Background" Value="{StaticResource ShellCardBrush}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource ShellCardBorderBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{StaticResource ShellHoverBrush}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+    <Style x:Key="ShellGhostButton" TargetType="Button" BasedOn="{StaticResource ShellButtonBase}">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellTextSecondaryBrush}"/>
+        <Setter Property="Padding" Value="8,5"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{StaticResource ShellNavHoverBrush}"/>
+                <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- Sidebar navigation -->
+    <Style x:Key="ShellNavItem" TargetType="RadioButton">
+        <Setter Property="GroupName" Value="ShellNav"/>
+        <Setter Property="FontSize" Value="14"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellTextSecondaryBrush}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+
+        <Setter Property="Margin" Value="0,3"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Chrome" CornerRadius="9" Padding="14,11" Background="Transparent"
+                            BorderBrush="Transparent" BorderThickness="1">
+                        <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellNavHoverBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellSelectedBrush}"/>
+                            <Setter Property="Foreground" Value="{StaticResource ShellPrimaryBrush}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource ShellPrimaryBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Segmented control: RadioButtons inside a ShellSegmentTrack border -->
+    <Style x:Key="ShellSegmentTrack" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource ShellTrackBrush}"/>
+        <Setter Property="CornerRadius" Value="9"/>
+        <Setter Property="Padding" Value="3"/>
+        <Setter Property="HorizontalAlignment" Value="Left"/>
+    </Style>
+    <Style x:Key="ShellSegment" TargetType="RadioButton">
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellTextSecondaryBrush}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RadioButton">
+                    <Border x:Name="Chrome" CornerRadius="7" Padding="12,5" Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellCardBrush}"/>
+                            <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Selectable rows in a card (checks list) -->
+    <Style x:Key="ShellRowItem" TargetType="ListBoxItem">
+        <Setter Property="Padding" Value="14,10"/>
+        <Setter Property="Margin" Value="4,1"/>
+        <Setter Property="Cursor" Value="Hand"/>
+
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                    <Border x:Name="Chrome" CornerRadius="8" Padding="{TemplateBinding Padding}" Background="Transparent">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellHoverBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{StaticResource ShellSelectedBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Read-only, selectable evidence text -->
+    <Style x:Key="ShellCodeBox" TargetType="TextBox">
+        <Setter Property="IsReadOnly" Value="True"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="FontFamily" Value="{StaticResource ShellMonoFont}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
+        <Setter Property="SelectionBrush" Value="{StaticResource ShellPrimaryBrush}"/>
+        <Setter Property="Background" Value="{StaticResource ShellInsetBrush}"/>
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border CornerRadius="8" Padding="14,12" Background="{TemplateBinding Background}">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>

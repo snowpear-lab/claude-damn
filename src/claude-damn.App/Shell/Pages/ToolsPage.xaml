@@ -1,0 +1,182 @@
+<UserControl x:Class="ClaudeDamn.App.Shell.Pages.ToolsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <UserControl.Resources>
+        <Style TargetType="ui:TextBox" BasedOn="{StaticResource {x:Type ui:TextBox}}">
+            <Setter Property="ClearButtonEnabled" Value="False"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+
+        <!-- Risk chip -->
+        <DataTemplate x:Key="RiskChip">
+            <Border Style="{StaticResource ShellChip}" Background="{Binding RiskTone, Converter={StaticResource ToneSoftBrush}}"
+                    VerticalAlignment="Center" Margin="8,0,0,0">
+                <TextBlock Text="{Binding RiskText}" FontSize="11" Foreground="{Binding RiskTone, Converter={StaticResource ToneBrush}}"/>
+            </Border>
+        </DataTemplate>
+
+        <!-- Run button: label, or a ring while this tool runs -->
+        <DataTemplate x:Key="RunButton">
+            <Button Style="{StaticResource ShellSecondaryButton}" MinWidth="72" VerticalAlignment="Center"
+                    Command="{Binding DataContext.RunToolCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                    CommandParameter="{Binding}" IsEnabled="{Binding CanRun}" ToolTip="{Binding Description}">
+                <Grid>
+                    <TextBlock Text="{Binding ActionText}" HorizontalAlignment="Center"
+                               Visibility="{Binding IsRunning, Converter={StaticResource InverseBoolToVisibility}}"/>
+                    <ui:ProgressRing IsIndeterminate="True" Width="14" Height="14" Progress="0"
+                                     Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibility}}"/>
+                </Grid>
+            </Button>
+        </DataTemplate>
+
+        <!-- Icon tile -->
+        <DataTemplate x:Key="ToolIcon">
+            <Border Width="34" Height="34" CornerRadius="9" Background="{StaticResource ShellSelectedBrush}" VerticalAlignment="Top" Margin="0,1,14,0">
+                <ui:SymbolIcon Symbol="{Binding Icon}" FontSize="18" Foreground="{StaticResource ShellPrimaryBrush}"/>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Grid Margin="32,10,32,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="20"/>
+            <ColumnDefinition Width="0.7*" MinWidth="270"/>
+        </Grid.ColumnDefinitions>
+
+        <StackPanel Grid.ColumnSpan="3" Margin="0,0,0,18">
+            <TextBlock Text="诊断工具" Style="{StaticResource ShellPageTitle}"/>
+            <TextBlock Text="一次只运行一个工具。会修改系统或可能中断网络的工具，执行前会先说明后果。" Style="{StaticResource ShellCaption}" Margin="0,4,0,0"/>
+        </StackPanel>
+
+        <!-- Tools -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Focusable="False" Margin="0,0,-12,0" Padding="0,0,12,0">
+            <StackPanel>
+                <ItemsControl ItemsSource="{Binding Groups}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="0,0,0,20">
+                                <DockPanel Margin="2,0,0,10">
+                                    <TextBlock Text="{Binding Title}" Margin="0" FontSize="15" Style="{StaticResource ShellSectionHeader}"/>
+                                    <TextBlock Text="{Binding Description}" Style="{StaticResource ShellCaption}" Margin="10,1,0,0" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </DockPanel>
+                                <Border Style="{StaticResource ShellCard}" Padding="20,6">
+                                    <ItemsControl ItemsSource="{Binding Tools}" AlternationCount="2">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border x:Name="Row" BorderBrush="{StaticResource ShellDividerBrush}" BorderThickness="0,1,0,0" Padding="0,14">
+                                                    <DockPanel>
+                                                        <ContentPresenter DockPanel.Dock="Right" Content="{Binding}" ContentTemplate="{StaticResource RunButton}" Margin="16,0,0,0"/>
+                                                        <ContentPresenter DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource ToolIcon}"/>
+                                                        <StackPanel>
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}"
+                                                                           VerticalAlignment="Center"/>
+                                                                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RiskChip}"/>
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding Description}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"
+                                                                       LineHeight="18" Margin="0,4,0,0"/>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Border>
+                                                <DataTemplate.Triggers>
+                                                    <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
+                                                        <Setter TargetName="Row" Property="BorderThickness" Value="0"/>
+                                                    </DataTrigger>
+                                                </DataTemplate.Triggers>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </Border>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- Tools that take input -->
+                <TextBlock Text="隔离测试" Style="{StaticResource ShellSectionHeader}" Margin="2,0,0,10"/>
+                <Border Style="{StaticResource ShellCard}" Padding="20,18">
+                    <StackPanel>
+                        <DockPanel DataContext="{Binding BrowserTool}">
+                            <ContentPresenter DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource ToolIcon}"/>
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}" VerticalAlignment="Center"/>
+                                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RiskChip}"/>
+                                </StackPanel>
+                                <TextBlock Text="{Binding Description}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,10"/>
+                                <DockPanel>
+                                    <ContentPresenter DockPanel.Dock="Right" Content="{Binding}" ContentTemplate="{StaticResource RunButton}" Margin="8,0,0,0"/>
+                                    <ui:TextBox Text="{Binding DataContext.BrowserUrl, RelativeSource={RelativeSource AncestorType=UserControl}, UpdateSourceTrigger=PropertyChanged}"
+                                                FontFamily="{StaticResource ShellMonoFont}" AutomationProperties.Name="浏览器打开地址"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </DockPanel>
+                        <Border Height="1" Background="{StaticResource ShellDividerBrush}" Margin="0,18"/>
+                        <DockPanel DataContext="{Binding ProxyTool}">
+                            <ContentPresenter DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource ToolIcon}"/>
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Title}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}" VerticalAlignment="Center"/>
+                                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RiskChip}"/>
+                                </StackPanel>
+                                <TextBlock Text="{Binding Description}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,10"/>
+                                <DockPanel>
+                                    <ContentPresenter DockPanel.Dock="Right" Content="{Binding}" ContentTemplate="{StaticResource RunButton}" Margin="8,0,0,0"/>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}" Content="选配置…" Margin="8,0,0,0"
+                                            Command="{Binding DataContext.PickProxyConfigCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            ToolTip="选择含 proxy_url 字段的 JSON 文件"/>
+                                    <ui:TextBox Text="{Binding DataContext.ProxyUrl, RelativeSource={RelativeSource AncestorType=UserControl}, UpdateSourceTrigger=PropertyChanged}"
+                                                FontFamily="{StaticResource ShellMonoFont}" AutomationProperties.Name="诊断用代理地址"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Output -->
+        <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource ShellCard}" Padding="20,16,20,20">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <DockPanel Margin="0,0,0,12">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <TextBlock Text="{Binding CopyHint}" Style="{StaticResource ShellCaption}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <Button Style="{StaticResource ShellGhostButton}" Command="{Binding CopyOutputCommand}" ToolTip="复制输出">
+                            <ui:SymbolIcon Symbol="Copy20" FontSize="15"/>
+                        </Button>
+                        <Button Style="{StaticResource ShellGhostButton}" Command="{Binding ClearOutputCommand}" ToolTip="只清空这里的文字，日志和诊断包会保留">
+                            <ui:SymbolIcon Symbol="Delete20" FontSize="15"/>
+                        </Button>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:ProgressRing IsIndeterminate="True" Width="13" Height="13" Progress="0" Margin="0,0,8,0"
+                                             Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibility}}"/>
+                            <TextBlock Text="{Binding OutputTitle}" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding OutputTime}" Style="{StaticResource ShellCaption}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+                <TextBox x:Name="OutputBox" Grid.Row="1" Text="{Binding Output, Mode=OneWay}" Style="{StaticResource ShellCodeBox}"
+                         Visibility="{Binding HasOutput, Converter={StaticResource BoolToVisibility}}" AutomationProperties.Name="工具输出"/>
+                <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center"
+                            Visibility="{Binding HasOutput, Converter={StaticResource InverseBoolToVisibility}}">
+                    <ui:SymbolIcon Symbol="WindowConsole20" FontSize="28" Foreground="{StaticResource ShellTextTertiaryBrush}" HorizontalAlignment="Center"/>
+                    <TextBlock Text="运行工具后，结果显示在这里" Style="{StaticResource ShellCaption}" Margin="0,10,0,0" HorizontalAlignment="Center"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

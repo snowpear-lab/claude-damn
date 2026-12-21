@@ -43,19 +43,22 @@ public sealed class IpReputationService
             return (null, "未配置合法的 HTTPS 信誉数据源");
         }
 
-        var cacheKey = $"{config.Url}|{exitIp}";
+        cancellationToken.ThrowIfCancellationRequested();
+        var cacheKey = config.UseBuiltInSources ? $"multi-v1|{exitIp}" : $"{config.Url}|{exitIp}";
         var cache = ReadCache();
         cache.TryGetValue(cacheKey, out var cached);
         if (cached is not null)
         {
-            var ttlDays = Math.Clamp(config.CacheDays, 1, 90);
-            if ((nowUtc - cached.CheckedAt).TotalDays < ttlDays)
+            if (IsFresh(cached, config, nowUtc))
             {
                 return (cached, string.Empty);
             }
         }
 
-        var fetched = await FetchFromProviderAsync(exitIp, config, nowUtc, cancellationToken);
+        var fetched = config.UseBuiltInSources
+            ? await CrossCheckAsync(exitIp, config, nowUtc, cancellationToken)
+            : await FetchFromProviderAsync(exitIp, config.Url, config.Key, nowUtc, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (fetched is null)
         {
             if (cached is not null)
@@ -69,6 +72,45 @@ public sealed class IpReputationService
         cache[cacheKey] = fetched;
         WriteCache(cache);
         return (fetched, string.Empty);
+    }
+
+    internal static bool IsFresh(IpReputationRecord record, IpReputationConfig config, DateTimeOffset now)
+    {
+        var ttl = TimeSpan.FromHours(Math.Clamp(config.EffectiveCacheHours, 1, 2160));
+        if (record.Sources is { Count: < 3 }) ttl = TimeSpan.FromMinutes(15);
+        return now >= record.CheckedAt && now - record.CheckedAt < ttl;
+    }
+
+    private const string ProxyCheck = "https://proxycheck.io/v3/{ip}";
+    private const string IpLocate = "https://iplocate.io/api/lookup/{ip}";
+
+    private async Task<IpReputationRecord?> CrossCheckAsync(
+        string ip, IpReputationConfig config, DateTimeOffset now, CancellationToken token)
+    {
+        if (!System.Net.IPAddress.TryParse(ip, out _)) return null;
+        var records = await Task.WhenAll(
+            FetchFromProviderAsync(ip, config.Url, config.Key, now, token),
+            FetchFromProviderAsync(ip, ProxyCheck, "", now, token),
+            FetchFromProviderAsync(ip, IpLocate, "", now, token));
+        var names = new[] { "IPQuery", "ProxyCheck", "IPLocate" };
+        var sources = new List<IpSourceReading>();
+        for (var i = 0; i < records.Length; i++)
+        {
+            if (records[i] is { } r)
+                sources.Add(new(names[i], r.Score, r.IsProxy, r.IsVpn, r.IsTor, r.IsHosting));
+        }
+        if (sources.Count == 0) return null;
+
+        // Keep the primary reading. A missing field can be filled only by unambiguous secondary data.
+        bool? Flag(Func<IpSourceReading, bool?> field)
+        {
+            if (sources[0].Name == "IPQuery" && field(sources[0]) is { } primary) return primary;
+            var values = sources.Select(field).OfType<bool>().Distinct().ToArray();
+            return values.Length == 1 ? values[0] : null;
+        }
+        return new(now, records[0]?.Score ?? records[1]?.Score, records[0]?.Level,
+            Flag(s => s.Proxy), Flag(s => s.Vpn), Flag(s => s.Tor), Flag(s => s.Hosting),
+            records[0]?.BlacklistCount, sources);
     }
 
     public static string? BuildRequestUrl(string templateUrl, string exitIp)
@@ -109,13 +151,14 @@ public sealed class IpReputationService
 
     private async Task<IpReputationRecord?> FetchFromProviderAsync(
         string exitIp,
-        IpReputationConfig config,
+        string template,
+        string key,
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken)
     {
         try
         {
-            var fullUrl = BuildRequestUrl(config.Url, exitIp);
+            var fullUrl = BuildRequestUrl(template, exitIp);
             if (string.IsNullOrEmpty(fullUrl))
             {
                 return null;
@@ -123,13 +166,13 @@ public sealed class IpReputationService
 
             using var request = new HttpRequestMessage(HttpMethod.Get, fullUrl);
             request.Headers.UserAgent.ParseAdd("claude-damn/2.0");
-            if (!string.IsNullOrWhiteSpace(config.Key))
+            if (!string.IsNullOrWhiteSpace(key))
             {
-                request.Headers.TryAddWithoutValidation("X-API-Key", config.Key);
+                request.Headers.TryAddWithoutValidation("X-API-Key", key);
             }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            timeout.CancelAfter(TimeSpan.FromSeconds(template is ProxyCheck or IpLocate ? 5 : 12));
             using var response = await _httpClient.SendAsync(request, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
@@ -148,12 +191,36 @@ public sealed class IpReputationService
                 return null;
             }
 
-            return NormalizePayload(doc.RootElement, nowUtc);
+            var root = doc.RootElement;
+            if (template is not (IpReputationConfig.DefaultFreeUrl or ProxyCheck or IpLocate))
+                return NormalizePayload(root, nowUtc);
+            return ParseBuiltIn(root, template, exitIp, nowUtc);
         }
-        catch
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             return null;
         }
+    }
+
+    private static IpReputationRecord? ParseBuiltIn(JsonElement root, string template, string ip, DateTimeOffset now)
+    {
+        JsonElement fields;
+        if (template == ProxyCheck)
+        {
+            if (!root.TryGetProperty("status", out var status) || status.GetString() is not ("ok" or "warning") ||
+                !root.TryGetProperty(ip, out var entry) || !entry.TryGetProperty("detections", out fields)) return null;
+        }
+        else if (!root.TryGetProperty("ip", out var address) || address.GetString() != ip ||
+                 !root.TryGetProperty(template == IpLocate ? "privacy" : "risk", out fields)) return null;
+        if (fields.ValueKind != JsonValueKind.Object) return null;
+
+        bool? Flag(string name) => fields.TryGetProperty(template == ProxyCheck ? name : "is_" + name, out var value)
+            && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : null;
+        double? score = template != IpLocate && fields.TryGetProperty(template == ProxyCheck ? "risk" : "risk_score", out var risk)
+            && risk.ValueKind == JsonValueKind.Number && risk.TryGetDouble(out var n) && n is >= 0 and <= 100 ? n : null;
+        var result = new IpReputationRecord(now, score, IsProxy: Flag("proxy"), IsVpn: Flag("vpn"), IsTor: Flag("tor"),
+            IsHosting: Flag(template == IpReputationConfig.DefaultFreeUrl ? "datacenter" : "hosting"));
+        return result is { Score: null, IsProxy: null, IsVpn: null, IsTor: null, IsHosting: null } ? null : result;
     }
 
     public static IpReputationRecord NormalizePayload(JsonElement root, DateTimeOffset nowUtc)

@@ -10,9 +10,10 @@ public static class ClaudeLauncher
 
     public static void Launch(string target)
     {
+        var independent = new ClaudeDamnConfigStore().Load().IndependentGatewayEnabled;
         if (new WindowsProcessInspector().FindClaudeProcessTree().Count > 0)
         {
-            throw new InvalidOperationException("请先完全退出已有 Claude，再从 claude-damn 安全启动，使仅走 TUN 的启动参数生效。");
+            throw new InvalidOperationException("请先完全退出已有 Claude，再从 claude-damn 安全启动，使网络设置生效。");
         }
 
         if (target.StartsWith(AppsFolderPrefix, StringComparison.OrdinalIgnoreCase))
@@ -21,7 +22,8 @@ public static class ClaudeLauncher
             var manager = (IApplicationActivationManager)Activator.CreateInstance(managerType)!;
             try
             {
-                var result = manager.ActivateApplication(target[AppsFolderPrefix.Length..], DirectConnectionArgument, 0, out _);
+                var args = string.Join(" ", Arguments(independent).Select(arg => arg.Contains(' ') ? $"\"{arg}\"" : arg));
+                var result = manager.ActivateApplication(target[AppsFolderPrefix.Length..], args, 0, out _);
                 Marshal.ThrowExceptionForHR(result);
             }
             finally
@@ -31,11 +33,17 @@ public static class ClaudeLauncher
             return;
         }
 
-        using var process = Process.Start(CreateStartInfo(target))
+        using var process = Process.Start(CreateStartInfo(target, independent))
             ?? throw new InvalidOperationException("未能启动 Claude Desktop。");
     }
 
-    public static ProcessStartInfo CreateStartInfo(string executablePath)
+    private static string[] Arguments(bool independent) => independent
+        ? [$"--proxy-server=socks5://127.0.0.1:{ClaudeDamnConfig.IndependentPort}",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--disable-quic",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+        : [DirectConnectionArgument];
+
+    public static ProcessStartInfo CreateStartInfo(string executablePath, bool independent = false)
     {
         if (!Path.IsPathFullyQualified(executablePath) ||
             !string.Equals(Path.GetFileName(executablePath), "Claude.exe", StringComparison.OrdinalIgnoreCase))
@@ -44,7 +52,7 @@ public static class ClaudeLauncher
         }
 
         var startInfo = new ProcessStartInfo(executablePath) { UseShellExecute = false };
-        startInfo.ArgumentList.Add(DirectConnectionArgument);
+        foreach (var argument in Arguments(independent)) startInfo.ArgumentList.Add(argument);
         foreach (var name in startInfo.Environment.Keys.ToArray())
         {
             if (name.Equals("HTTP_PROXY", StringComparison.OrdinalIgnoreCase) ||

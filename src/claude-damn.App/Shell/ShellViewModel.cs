@@ -1,0 +1,150 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using ClaudeDamn.App.Runtime;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace ClaudeDamn.App.Shell;
+
+/// <summary>Title-bar status pill and the activity log drawer.</summary>
+internal sealed partial class ShellViewModel : ObservableObject, IDisposable
+{
+    private const int MaxActivityLines = 500;
+    private readonly ProtectionCoordinator _coordinator;
+    private string _lastStatusLine = string.Empty;
+
+    [ObservableProperty]
+    private string _pillText = "检查中";
+
+    [ObservableProperty]
+    private Tone _pillTone = Tone.Neutral;
+
+    [ObservableProperty]
+    private bool _isBusy;
+
+    [ObservableProperty]
+    private string _busyText = string.Empty;
+
+    [ObservableProperty]
+    private bool _isActivityOpen;
+
+    [ObservableProperty]
+    private string _exitSummary = "等待检查";
+
+    public ShellViewModel(ProtectionCoordinator coordinator)
+    {
+        _coordinator = coordinator;
+        coordinator.State.PropertyChanged += State_PropertyChanged;
+        coordinator.ToolOutput += Coordinator_ToolOutput;
+        Refresh();
+        RefreshUpdate();
+    }
+
+    // ---------------------------------------------------------------- updates
+
+    public string VersionText { get; } = $"v{ProtectionCoordinator.GetInstalledVersion()}";
+
+    [ObservableProperty]
+    private string _updateStatus = string.Empty;
+
+    [ObservableProperty]
+    private string _updateActionText = "检查更新";
+
+    [ObservableProperty]
+    private bool _hasUpdate;
+
+    [ObservableProperty]
+    private bool _updateWorking;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(UpdateCommand))]
+    private bool _canUpdate;
+
+    /// <summary>Checks GitHub, or offers to install an update already found. The coordinator asks before installing.</summary>
+    [RelayCommand(CanExecute = nameof(CanUpdate))]
+    private Task UpdateAsync() => _coordinator.UpdateActionAsync();
+
+    private void RefreshUpdate()
+    {
+        var state = _coordinator.State;
+        UpdateWorking = state.UpdateChecking || state.UpdateInstalling;
+        HasUpdate = state.AvailableUpdate is not null;
+        UpdateStatus = state.UpdateStatus;
+        if (!state.UpdateChecking)
+            UpdateActionText = state.AvailableUpdate is { } update ? $"更新到 v{update.Version}" : "检查更新";
+        CanUpdate = !UpdateWorking && !state.IsBusy && !state.Exiting && !_coordinator.ExitAllowed;
+    }
+
+    public ObservableCollection<string> Activity { get; } = new();
+
+    [RelayCommand]
+    private void ToggleActivity() => IsActivityOpen = !IsActivityOpen;
+
+    [RelayCommand]
+    private void ClearActivity() => Activity.Clear();
+
+    public void Dispose()
+    {
+        _coordinator.State.PropertyChanged -= State_PropertyChanged;
+        _coordinator.ToolOutput -= Coordinator_ToolOutput;
+    }
+
+    private void Coordinator_ToolOutput(ToolOutputEvent output)
+    {
+        foreach (var line in output.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            Log(line.TrimEnd('\r'));
+    }
+
+    private void State_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        var state = _coordinator.State;
+        switch (e.PropertyName)
+        {
+            case nameof(AppState.RenderRevision):
+            case nameof(AppState.Badge):
+            case nameof(AppState.IsBusy):
+            case nameof(AppState.CurrentOperation):
+                Refresh();
+                RefreshUpdate();
+                break;
+            case nameof(AppState.AvailableUpdate):
+            case nameof(AppState.UpdateStatus):
+            case nameof(AppState.UpdateChecking):
+            case nameof(AppState.UpdateInstalling):
+            case nameof(AppState.Exiting):
+                RefreshUpdate();
+                break;
+            case nameof(AppState.StatusLine) when state.StatusLine != _lastStatusLine:
+                _lastStatusLine = state.StatusLine;
+                if (!string.IsNullOrWhiteSpace(state.StatusLine)) Log(state.StatusLine);
+                break;
+            case nameof(AppState.Trip) when state.Trip is { } trip:
+                Log($"{trip.Heading}：{trip.Summary}");
+                break;
+            case nameof(AppState.NetworkEventRevision):
+                if (_coordinator.NetworkHistoryFor(1).Events.FirstOrDefault() is { } latest)
+                    Log($"网络事件：{latest.Description}");
+                break;
+        }
+    }
+
+    private void Refresh()
+    {
+        var state = _coordinator.State;
+        PillText = state.Badge?.Label ?? "检查中";
+        var tone = Tones.FromKey(state.Badge?.ForegroundResourceKey);
+        PillTone = tone == Tone.Default ? Tone.Neutral : tone;
+        IsBusy = state.IsBusy;
+        BusyText = state.CurrentOperation ?? string.Empty;
+        var network = state.Presented?.Network;
+        ExitSummary = network is null ? "等待检查"
+            : string.IsNullOrWhiteSpace(network.ExitIp) ? "出口未取得"
+            : string.IsNullOrWhiteSpace(network.ExitCountry) ? network.ExitIp : $"{network.ExitIp} · {network.ExitCountry}";
+    }
+
+    private void Log(string line)
+    {
+        Activity.Add($"{DateTime.Now:HH:mm:ss}  {line}");
+        while (Activity.Count > MaxActivityLines) Activity.RemoveAt(0);
+    }
+}

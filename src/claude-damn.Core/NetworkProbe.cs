@@ -23,6 +23,7 @@ public sealed record RegionAdaptProbeResult(
 public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingleCheckProbe
 {
     private static readonly HttpClient Http = CreateHttpClient(AddressFamily.InterNetwork, useSystemProxy: true);
+    private static readonly HttpClient ReputationHttp = CreateHttpClient(AddressFamily.InterNetwork, useSystemProxy: true, followRedirects: false);
     private static readonly HttpClient DirectTunHttp = CreateHttpClient(AddressFamily.InterNetwork, useSystemProxy: false);
     private static readonly HttpClient Ipv6Http = CreateHttpClient(AddressFamily.InterNetworkV6, useSystemProxy: false);
 
@@ -61,7 +62,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         IClaudeDamnClock? clock = null)
     {
         _ipHistoryStore = ipHistoryStore ?? new IpHistoryStore();
-        _ipReputationService = ipReputationService ?? new IpReputationService(Http);
+        _ipReputationService = ipReputationService ?? new IpReputationService(ReputationHttp);
         _clashInspector = clashInspector ?? new ClashInspector();
         _wfpStatusProvider = wfpStatusProvider;
         _helperStatusProvider = helperStatusProvider;
@@ -73,6 +74,8 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         ClaudeDamnConfig config,
         CancellationToken cancellationToken)
     {
+        if (config.IndependentGatewayEnabled)
+            return new(false, "", "", "", "", "", "独立网关不修改系统地区和时区");
         var (_, proxyClientAlive, proxyDetail) = DetectProxyClient(config.ProxyClientMode);
         var (adapter, _, _, adapterDiag) = await FindBestVpnAdapterAsync(config, cancellationToken);
         if (adapter is null || !proxyClientAlive)
@@ -129,7 +132,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         CancellationToken cancellationToken)
     {
         if (checkId.Equals(ClaudeDamnCheckIds.ClaudeDomains, StringComparison.OrdinalIgnoreCase)) _httpsCooldown.Reset();
-        if (config.ClaudeRoutingEnabled || previous.ProxyPathSkipped || previous.LocalPolicyPending)
+        if (config.IndependentGatewayEnabled || config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || previous.ProxyPathSkipped || previous.LocalPolicyPending)
             return await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
         var (proxyClientName, proxyClientAlive, proxyClientDetail) = DetectProxyClient(config.ProxyClientMode);
         var (adapter, isFakeIp, hasDefaultRoute, adapterDiagnostic) = await FindBestVpnAdapterAsync(config, cancellationToken);
@@ -450,6 +453,16 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             }
         }
 
+        if (snapshot.IpReputation is { } last && !ClaudeDamnCheckIds.IpReputationIds.Contains(normalizedId) &&
+            (snapshot.ExitIp != previous.ExitIp || config.IpReputation is not { } settings ||
+             !IpReputationService.IsFresh(last, settings, _clock.UtcNow)))
+        {
+            _lastIpReputation = null;
+            _lastIpReputationError = snapshot.ExitIp != previous.ExitIp ? "出口 IP 已变化，请重新检测信誉" : "信誉缓存已过期，请执行完整检查";
+            snapshot = snapshot with { IpReputation = null, IpReputationError = _lastIpReputationError };
+            foreach (var id in ClaudeDamnCheckIds.IpReputationIds)
+                MarkObserved(id, false, _lastIpReputationError);
+        }
         if (normalizedId is not (ClaudeDamnCheckIds.Dns or ClaudeDamnCheckIds.ClaudeDomains or ClaudeDamnCheckIds.EgressIp or
             ClaudeDamnCheckIds.IpConsistency or ClaudeDamnCheckIds.Ipv6 or ClaudeDamnCheckIds.ActiveConnections or ClaudeDamnCheckIds.LiveRoutes or ClaudeDamnCheckIds.DefaultRoute or
             ClaudeDamnCheckIds.HelperService or ClaudeDamnCheckIds.FirewallReadiness or ClaudeDamnCheckIds.WfpPolicy or ClaudeDamnCheckIds.TcpOnlyPolicy or
@@ -465,6 +478,8 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         bool full,
         CancellationToken cancellationToken)
     {
+        if (config.IndependentGatewayEnabled)
+            return await CaptureIndependentAsync(config, protectedProcesses, full, cancellationToken);
         var (proxyClientName, proxyClientAlive, proxyClientDetail) = DetectProxyClient(config.ProxyClientMode);
         var (adapter, isFakeIp, hasDefaultRoute, adapterDiagnostic) = await FindBestVpnAdapterAsync(config, cancellationToken);
 
@@ -694,6 +709,14 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         var asnResult = _lastAsn;
         var ipRepRecord = _lastIpReputation;
         var ipRepError = _lastIpReputationError;
+        if (!full && ipRepRecord is not null && config.IpReputation is { } reputation &&
+            !IpReputationService.IsFresh(ipRepRecord, reputation, _clock.UtcNow))
+        {
+            ipRepRecord = null;
+            ipRepError = "信誉缓存已过期，请执行完整检查";
+            foreach (var id in ClaudeDamnCheckIds.IpReputationIds)
+                MarkObserved(id, false, ipRepError);
+        }
 
         if (full && !string.IsNullOrWhiteSpace(trace.Ip))
         {
@@ -989,6 +1012,8 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         CancellationToken cancellationToken)
     {
         var result = FindBestVpnAdapter(config);
+        if (result.Adapter is null && config.ManagedGatewayEnabled)
+            return (null, false, false, "托管 TUN 未就绪，请检查 gateway-status，禁止切换到其他网卡");
         if (result.Adapter is null)
         {
             var diagnostic = await ClashInspector.ReadClashVergeTunDiagnosticAsync(config.ProxyClientMode, cancellationToken);
@@ -1010,7 +1035,11 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             .ToArray();
 
         IEnumerable<NetworkInterface> matched;
-        if (!string.IsNullOrWhiteSpace(config.VpnAdapterPattern))
+        if (config.ManagedGatewayEnabled)
+        {
+            matched = interfaces.Where(item => item.Name.Equals(ClaudeDamnConfig.GatewayAdapter, StringComparison.OrdinalIgnoreCase));
+        }
+        else if (!string.IsNullOrWhiteSpace(config.VpnAdapterPattern))
         {
             matched = interfaces.Where(item =>
                 item.Name.Contains(config.VpnAdapterPattern, StringComparison.OrdinalIgnoreCase) ||
@@ -1100,6 +1129,8 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 var helperStatus = await _helperStatusProvider(adapter?.Id ?? string.Empty, config.WfpAllowLoopback, cancellationToken);
                 if (helperStatus is not null)
                 {
+                    if (config.ManagedGatewayEnabled)
+                        return RequireManagedGateway(helperStatus, adapter?.Name, config.WfpAllowLoopback);
                     var wfpState = string.IsNullOrWhiteSpace(helperStatus.WfpState)
                         ? (await QueryWfpStateDirectAsync(adapter, config)).State
                         : helperStatus.WfpState;
@@ -1114,6 +1145,8 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             }
         }
 
+        if (config.ManagedGatewayEnabled)
+            return new(false, "托管网关助手离线", "unavailable", "无法确认托管 TUN，已拒绝使用其他网卡", false, 0, "");
         var (directState, directDetail) = await QueryWfpStateAsync(adapter, config, cancellationToken);
         return new HelperStatusSnapshot(
             HelperAlive: false,
@@ -1124,6 +1157,12 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             FirewallActiveRuleCount: 0,
             FirewallDetail: "管理员助手离线，无法核验防火墙规则");
     }
+
+    internal static HelperStatusSnapshot RequireManagedGateway(HelperStatusSnapshot status, string? name, bool loopback) =>
+        status.HelperAlive && status.GatewayReady && !loopback &&
+        string.Equals(name, ClaudeDamnConfig.GatewayAdapter, StringComparison.OrdinalIgnoreCase)
+            ? status with { WfpDetail = "托管 TUN 在线 · " + status.WfpDetail }
+            : status with { WfpState = "unavailable", WfpDetail = "未确认助手托管的 TUN 和接口绑定，请检查 gateway-status" };
 
     private async Task<(string State, string Detail)> QueryWfpStateAsync(
         NetworkInterface? adapter,

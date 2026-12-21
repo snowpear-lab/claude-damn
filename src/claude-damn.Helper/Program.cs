@@ -13,7 +13,8 @@ internal static class Program
 
     public static async Task<int> Main(string[] args)
     {
-        var dispatcher = new HelperCommandDispatcher(new WindowsHelperSystemExecutor());
+        using var gateway = new ManagedGateway();
+        var dispatcher = new HelperCommandDispatcher(new WindowsHelperSystemExecutor(), gateway);
 
         if (args.Any(a => string.Equals(a, "--cleanup-all", StringComparison.OrdinalIgnoreCase)))
         {
@@ -66,7 +67,7 @@ internal static class Program
         {
             try
             {
-                using var ioTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                using var ioTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
                 using var reader = new StreamReader(
                     pipe,
                     Encoding.UTF8,

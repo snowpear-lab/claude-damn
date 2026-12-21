@@ -1,0 +1,108 @@
+using ClaudeDamn.Core;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace ClaudeDamn.App.Runtime;
+
+/// <summary>The privileged helper as the coordinator sees it.</summary>
+internal interface IHelperChannel
+{
+    Task<HelperCallResult> SendAsync(
+        string command,
+        ClaudeDamnReport? report,
+        string? timezoneId = null,
+        string? adapterGuid = null,
+        bool allowLoopback = false,
+        IReadOnlyList<string>? adapterNames = null,
+        int? timeoutMs = null,
+        CancellationToken cancellationToken = default);
+
+    Task<(bool Ready, string Error)> EnsureStartedAsync();
+}
+
+/// <summary>Runs environment checks.</summary>
+internal interface ICheckRunner : IDisposable
+{
+    Task<ClaudeDamnReport> RunAsync(ClaudeDamnConfig config, bool full, CancellationToken cancellationToken);
+
+    Task<ClaudeDamnReport> RunSingleCheckAsync(ClaudeDamnReport previous, string checkId, ClaudeDamnConfig config, CancellationToken cancellationToken);
+
+    Task<RegionAdaptProbeResult> ProbeRegionForAdaptAsync(ClaudeDamnConfig config, CancellationToken cancellationToken);
+}
+
+/// <summary>Callback the check runner uses to read helper status (WFP, firewall, TCP-only).</summary>
+internal delegate Task<HelperStatusSnapshot?> HelperStatusQuery(string adapterGuid, bool allowLoopback, CancellationToken cancellationToken);
+
+/// <summary>Everything the coordinator talks to outside the process. Production values by default; tests swap them.</summary>
+internal sealed class CoordinatorServices
+{
+    public required IHelperChannel Helper { get; init; }
+
+    public required Func<HelperStatusQuery, ICheckRunner> CreateCheckRunner { get; init; }
+
+    public ClaudeDamnConfigStore ConfigStore { get; init; } = new();
+
+    public ClaudeDamnStateStore StateStore { get; init; } = new();
+
+    public ClaudeDamnLogger Logger { get; init; } = new();
+
+    /// <summary>Account slots; switching stops and starts the real Claude unless replaced.</summary>
+    public AccountSlotManager Accounts { get; init; } = new();
+
+    /// <summary>Lists the running Claude process tree (used while the network changes).</summary>
+    public Func<IReadOnlyList<ProcessInfo>> FindClaudeProcesses { get; init; } = () => new WindowsProcessInspector().FindClaudeProcessTree();
+
+    /// <summary>Watches Claude processes and network changes. Off in tests.</summary>
+    public bool WatchSystem { get; init; } = true;
+
+    /// <summary>Checks GitHub for an update once the window is up. Off in tests and previews.</summary>
+    public bool CheckUpdatesOnStart { get; init; } = true;
+
+    public static CoordinatorServices Production(WebView2 webRtcWebView) => new()
+    {
+        Helper = new PipeHelperChannel(),
+        CreateCheckRunner = status => new EngineCheckRunner(webRtcWebView, status)
+    };
+}
+
+internal sealed class PipeHelperChannel : IHelperChannel
+{
+    public Task<HelperCallResult> SendAsync(
+        string command,
+        ClaudeDamnReport? report,
+        string? timezoneId = null,
+        string? adapterGuid = null,
+        bool allowLoopback = false,
+        IReadOnlyList<string>? adapterNames = null,
+        int? timeoutMs = null,
+        CancellationToken cancellationToken = default) =>
+        timeoutMs is { } timeout
+            ? HelperPipeClient.SendAsync(command, report, timezoneId, adapterGuid, allowLoopback, adapterNames, timeout, cancellationToken)
+            : HelperPipeClient.SendAsync(command, report, timezoneId, adapterGuid, allowLoopback, adapterNames, cancellationToken: cancellationToken);
+
+    public Task<(bool Ready, string Error)> EnsureStartedAsync() => HelperPipeClient.EnsureStartedAsync();
+}
+
+internal sealed class EngineCheckRunner : ICheckRunner
+{
+    private readonly WebRtcBrowserProbe _browserProbe;
+    private readonly WindowsEnvironmentProbe _environmentProbe;
+    private readonly ClaudeDamnCheckEngine _engine;
+
+    public EngineCheckRunner(WebView2 webRtcWebView, HelperStatusQuery helperStatus)
+    {
+        _browserProbe = new WebRtcBrowserProbe(webRtcWebView);
+        _environmentProbe = new WindowsEnvironmentProbe(helperStatusProvider: (guid, loopback, ct) => helperStatus(guid, loopback, ct));
+        _engine = new ClaudeDamnCheckEngine(_environmentProbe, new WindowsProcessInspector(), _browserProbe);
+    }
+
+    public Task<ClaudeDamnReport> RunAsync(ClaudeDamnConfig config, bool full, CancellationToken cancellationToken) =>
+        _engine.RunAsync(config, full, cancellationToken);
+
+    public Task<ClaudeDamnReport> RunSingleCheckAsync(ClaudeDamnReport previous, string checkId, ClaudeDamnConfig config, CancellationToken cancellationToken) =>
+        _engine.RunSingleCheckAsync(previous, checkId, config, cancellationToken);
+
+    public Task<RegionAdaptProbeResult> ProbeRegionForAdaptAsync(ClaudeDamnConfig config, CancellationToken cancellationToken) =>
+        _environmentProbe.ProbeRegionForAdaptAsync(config, cancellationToken);
+
+    public void Dispose() => _browserProbe.Dispose();
+}

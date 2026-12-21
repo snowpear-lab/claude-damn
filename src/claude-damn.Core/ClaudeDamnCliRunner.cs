@@ -101,6 +101,47 @@ public static class ClaudeDamnCliRunner
         {
             switch (command)
             {
+                case "gateway-start":
+                case "gateway-status":
+                case "gateway-flow":
+                case "gateway-stop":
+                case "gateway-disable":
+                {
+                    if (command == "gateway-start" ? args is not [_, "--system-tun" or "--claude-only"] : args.Length != 1)
+                        throw new ArgumentException("请选择 --claude-only（仅 Claude）或 --system-tun（影响系统路由和 DNS）。其他命令不接受参数。");
+                    if (command is not ("gateway-status" or "gateway-flow"))
+                    {
+                        if (!ctx.ConfigStore.IsCurrent(configFingerprint))
+                            throw new InvalidOperationException("配置不可读或已变更，请重试");
+                        if (ctx.ProcessInspector.FindClaudeProcessTree().Count != 0)
+                            throw new InvalidOperationException("请完全退出 Claude 后再切换网关");
+                    }
+                    if (command == "gateway-start")
+                    {
+                        var independent = args[1] == "--claude-only";
+                        if (independent ? config.ManagedGatewayEnabled : config.IndependentGatewayEnabled)
+                            throw new InvalidOperationException("请先执行 gateway-disable 停用当前模式");
+                        ctx.ConfigStore.Save(config with
+                        {
+                            ManagedGatewayEnabled = !independent, IndependentGatewayEnabled = independent,
+                            WfpStrictEnabled = true, WfpAllowLoopback = false
+                        }, preserveExistingApiKeyIfEmpty: true);
+                        ctx.Out.WriteLine(independent ? "已选择 Claude 独立网关，仅允许代理 TCP，阻断 UDP 和直连。"
+                            : "已选择系统 TUN，失败时保留启动门禁。退出托管模式请用 gateway-disable。");
+                    }
+                    var helperCommand = command == "gateway-start" && args[1] == "--claude-only" ? "gateway-start-claude" : command;
+                    var response = await ctx.SendHelper(helperCommand, cancellationToken);
+                    var ok = response.TryGetProperty("ok", out var result) && result.ValueKind == JsonValueKind.True;
+                    if (ok && command == "gateway-disable")
+                    {
+                        if (!ctx.ConfigStore.IsCurrent(configFingerprint))
+                            throw new InvalidOperationException("配置已变更，未写回停用状态，请重试");
+                        ctx.ConfigStore.Save(config with { ManagedGatewayEnabled = false, IndependentGatewayEnabled = false }, preserveExistingApiKeyIfEmpty: true);
+                    }
+                    ctx.Out.WriteLine(response.GetRawText());
+                    exitCode = ok ? 0 : 1;
+                    break;
+                }
                 case "wfp-loopback-test":
                 {
                     var response = await ctx.SendHelper("wfp-loopback-test", cancellationToken);
@@ -429,6 +470,8 @@ public static class ClaudeDamnCliRunner
                         ["blockOnWarning"] = config.BlockOnWarning,
                         ["logging"] = config.LoggingEnabled,
                         ["wfpStrictEnabled"] = config.WfpStrictEnabled,
+                        ["managedGatewayEnabled"] = config.ManagedGatewayEnabled,
+                        ["independentGatewayEnabled"] = config.IndependentGatewayEnabled,
                         ["wfpAllowLoopback"] = config.WfpAllowLoopback,
                         ["tcpOnlyEnabled"] = config.TcpOnlyEnabled,
                         ["blockDesktopTelemetry"] = config.BlockDesktopTelemetry,
@@ -444,7 +487,9 @@ public static class ClaudeDamnCliRunner
                                 configured = !string.IsNullOrWhiteSpace(config.IpReputation.Url),
                                 keyConfigured = !string.IsNullOrWhiteSpace(config.IpReputation.Key),
                                 threshold = config.IpReputation.Threshold,
-                                cacheDays = config.IpReputation.CacheDays
+                                cacheDays = config.IpReputation.EffectiveCacheHours / 24d,
+                                cacheHours = config.IpReputation.EffectiveCacheHours,
+                                crossValidate = config.IpReputation.CrossValidate
                             }
                     };
                     ctx.Out.WriteLine(JsonSerializer.Serialize(payload));
@@ -683,10 +728,26 @@ public static class ClaudeDamnCliRunner
                 var threshold = repProp.TryGetProperty("threshold", out var t) && t.TryGetDouble(out var tv)
                     ? tv
                     : current.IpReputation?.Threshold ?? 25;
-                var cacheDays = repProp.TryGetProperty("cacheDays", out var c) && c.TryGetInt32(out var cv)
-                    ? cv
-                    : current.IpReputation?.CacheDays ?? 7;
-                updated = updated with { IpReputation = new IpReputationConfig(url, key, threshold, cacheDays) };
+                var rep = (current.IpReputation ?? new IpReputationConfig()) with { Url = url, Key = key, Threshold = threshold };
+                if (repProp.TryGetProperty("crossValidate", out var cross))
+                {
+                    if (cross.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        throw new ArgumentException("crossValidate 必须为布尔值");
+                    rep = rep with { CrossValidate = cross.GetBoolean() };
+                }
+                if (repProp.TryGetProperty("cacheHours", out var hours))
+                {
+                    if (hours.ValueKind != JsonValueKind.Number || !hours.TryGetInt32(out var count) || count is < 1 or > 2160)
+                        throw new ArgumentException("cacheHours 必须是 1–2160 的整数");
+                    rep = rep.WithCacheHours(count);
+                }
+                else if (repProp.TryGetProperty("cacheDays", out var c))
+                {
+                    if (c.ValueKind != JsonValueKind.Number || !c.TryGetInt32(out var days) || days is < 1 or > 90)
+                        throw new ArgumentException("cacheDays 必须是 1–90 的整数");
+                    rep = rep.WithCacheHours(days * 24);
+                }
+                updated = updated with { IpReputation = rep };
             }
         }
 
@@ -772,6 +833,7 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  routing-simulate <current.json> [proposed.json]");
         sb.AppendLine("  routing-acceptance <records.json>");
         sb.AppendLine("  live-audit | disconnect-test | wfp-loopback-test");
+        sb.AppendLine("  gateway-start --claude-only | gateway-start --system-tun (系统路由与 DNS) | gateway-status | gateway-flow | gateway-stop | gateway-disable");
         sb.AppendLine("  network-history [1|7|30]");
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");

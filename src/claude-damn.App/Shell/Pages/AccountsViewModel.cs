@@ -1,0 +1,337 @@
+using System.ComponentModel;
+using ClaudeDamn.App.Runtime;
+using ClaudeDamn.Core;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace ClaudeDamn.App.Shell.Pages;
+
+/// <summary>One account slot as a card.</summary>
+internal sealed partial class SlotCard : ObservableObject
+{
+    public SlotCard(string slot) => Slot = slot;
+
+    public string Slot { get; }
+
+    [ObservableProperty]
+    private bool _isCurrent;
+
+    [ObservableProperty]
+    private bool _hasArchive;
+
+    [ObservableProperty]
+    private string _statusText = "加载中…";
+
+    [ObservableProperty]
+    private string _timeText = "—";
+
+    /// <summary>Why this card cannot be switched to, or null.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSwitch))]
+    private string? _switchBlocked;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSwitch))]
+    private bool _idle = true;
+
+    [ObservableProperty]
+    private bool _isSwitching;
+
+    /// <summary>Selected in the snapshot section.</summary>
+    [ObservableProperty]
+    private bool _isSnapshotTarget;
+
+    public bool CanSwitch => Idle && SwitchBlocked is null;
+
+    public string SwitchText => IsCurrent ? "使用中" : $"切换到 {Slot}";
+
+    public Tone StatusTone => IsCurrent ? Tone.Ok : HasArchive ? Tone.Default : Tone.Neutral;
+
+    internal void Apply(AccountSlotInfo info)
+    {
+        IsCurrent = info.IsCurrent;
+        HasArchive = info.HasArchive;
+        StatusText = info.StatusText;
+        TimeText = info.TimestampText;
+        OnPropertyChanged(nameof(SwitchText));
+        OnPropertyChanged(nameof(StatusTone));
+    }
+}
+
+/// <summary>The accounts page: A–D slots, encrypted snapshots and the kept-paths list.</summary>
+internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
+{
+    internal const int MinimumPasswordLength = 8;
+
+    private readonly ProtectionCoordinator _coordinator;
+    private readonly Func<string, string, bool> _confirm;
+    private readonly Func<string, string?> _pickExportFile;
+    private readonly Func<string, string?> _pickImportFile;
+    private string _savedKeepPaths = string.Empty;
+    private bool _working;
+
+    public AccountsViewModel(ProtectionCoordinator coordinator, Func<string, string, bool> confirm,
+        Func<string, string?> pickExportFile, Func<string, string?> pickImportFile)
+    {
+        _coordinator = coordinator;
+        _confirm = confirm;
+        _pickExportFile = pickExportFile;
+        _pickImportFile = pickImportFile;
+        Slots = AccountSlotManager.Slots.Select(slot => new SlotCard(slot) { IsSnapshotTarget = slot == "A" }).ToArray();
+        coordinator.State.PropertyChanged += State_PropertyChanged;
+        LoadKeepPaths();
+        Refresh();
+    }
+
+    public IReadOnlyList<SlotCard> Slots { get; }
+
+    [ObservableProperty]
+    private string _currentText = string.Empty;
+
+    [ObservableProperty]
+    private string _message = string.Empty;
+
+    [ObservableProperty]
+    private Tone _messageTone = Tone.Neutral;
+
+    public bool HasMessage => Message.Length > 0;
+
+    partial void OnMessageChanged(string value) => OnPropertyChanged(nameof(HasMessage));
+
+    // ------------------------------------------------------------ snapshots
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SnapshotCard), nameof(SnapshotHint), nameof(CanExport), nameof(CanImport))]
+    [NotifyCanExecuteChangedFor(nameof(ExportSnapshotCommand), nameof(ImportSnapshotCommand))]
+    private string _snapshotSlot = "A";
+
+    /// <summary>The snapshot password; the page copies it from a PasswordBox and it is cleared after each use.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SnapshotHint), nameof(CanExport), nameof(CanImport))]
+    [NotifyCanExecuteChangedFor(nameof(ExportSnapshotCommand), nameof(ImportSnapshotCommand))]
+    private string _password = string.Empty;
+
+    partial void OnSnapshotSlotChanged(string value)
+    {
+        foreach (var card in Slots) card.IsSnapshotTarget = card.Slot == value;
+    }
+
+    public SlotCard SnapshotCard => Slots.First(card => card.Slot == SnapshotSlot);
+
+    /// <summary>Export needs an archived slot that is not in use; import needs an empty slot.</summary>
+    public string SnapshotHint
+    {
+        get
+        {
+            var card = SnapshotCard;
+            if (card.IsCurrent) return $"槽位 {card.Slot} 正在使用中：先切换到其他槽位完成归档，才能导出；导入只能写入空槽位。";
+            if (card.HasArchive)
+                return Password.Length >= MinimumPasswordLength
+                    ? $"槽位 {card.Slot} 已归档，可以导出。"
+                    : $"槽位 {card.Slot} 已归档。输入至少 {MinimumPasswordLength} 位密码后可以导出。";
+            return Password.Length > 0
+                ? $"槽位 {card.Slot} 为空，可以从 .csnap 导入。"
+                : $"槽位 {card.Slot} 为空。输入快照的密码后可以导入。";
+        }
+    }
+
+    public bool CanExport => Idle && SnapshotCard is { IsCurrent: false, HasArchive: true } && Password.Length >= MinimumPasswordLength;
+
+    public bool CanImport => Idle && SnapshotCard is { IsCurrent: false, HasArchive: false } && Password.Length > 0;
+
+    // ------------------------------------------------------------ kept paths
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(KeepPathsDirty))]
+    [NotifyCanExecuteChangedFor(nameof(SaveKeepPathsCommand))]
+    private string _keepPaths = string.Empty;
+
+    public bool KeepPathsDirty => !string.Equals(KeepPaths, _savedKeepPaths, StringComparison.Ordinal);
+
+    public string KeepFilePath => _coordinator.Accounts.KeepFilePath;
+
+    private bool Idle => !_coordinator.State.IsBusy && !_coordinator.State.Exiting && !_working;
+
+    [RelayCommand]
+    private void Refresh()
+    {
+        var slots = _coordinator.Accounts.ListSlots();
+        foreach (var info in slots)
+            Slots.First(card => card.Slot == info.Slot).Apply(info);
+        var current = slots.FirstOrDefault(info => info.IsCurrent)?.Slot;
+        CurrentText = string.IsNullOrEmpty(current)
+            ? "还没有绑定槽位。第一次切换时，现在的 Claude 数据会归档到槽位 A。"
+            : $"当前使用槽位 {current}。切换前会先复检环境，未通过就不切换；切换失败会自动回滚。";
+        RefreshAvailability();
+    }
+
+    private void RefreshAvailability()
+    {
+        var idle = Idle;
+        var blocked = _coordinator.AccountSwitchBlockReason is not null;
+        foreach (var card in Slots)
+        {
+            card.Idle = idle;
+            card.SwitchBlocked = card.IsCurrent ? "正在使用" : blocked ? "已阻断，先解除阻断" : null;
+        }
+
+        OnPropertyChanged(nameof(SnapshotHint));
+        OnPropertyChanged(nameof(CanExport));
+        OnPropertyChanged(nameof(CanImport));
+        ExportSnapshotCommand.NotifyCanExecuteChanged();
+        ImportSnapshotCommand.NotifyCanExecuteChanged();
+        SaveKeepPathsCommand.NotifyCanExecuteChanged();
+    }
+
+    private void State_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(AppState.IsBusy) or nameof(AppState.Exiting) or nameof(AppState.Trip))
+            RefreshAvailability();
+    }
+
+    private void Show(AccountOperationResult result) =>
+        Show(result.Success ? $"✓ {result.Message}" : $"✕ {result.Message}", result.Success ? Tone.Ok : Tone.Error);
+
+    private void Show(string text, Tone tone)
+    {
+        Message = text;
+        MessageTone = tone;
+    }
+
+    private async Task WorkAsync(Func<Task> work)
+    {
+        _working = true;
+        RefreshAvailability();
+        try
+        {
+            await work();
+        }
+        finally
+        {
+            _working = false;
+            Refresh();
+        }
+    }
+
+    [RelayCommand]
+    private async Task SwitchAsync(SlotCard? card)
+    {
+        if (card is null || !Idle) return;
+        if (_coordinator.AccountSwitchBlockReason is { } reason)
+        {
+            Show($"✕ {reason}", Tone.Error);
+            return;
+        }
+
+        if (card.IsCurrent) return;
+        if (!_confirm($"切换到槽位 {card.Slot}",
+                $"会先复检环境，通过后关闭正在运行的 Claude，把当前账号归档，再用槽位 {card.Slot} 的数据重新启动 Claude。\n" +
+                "请先保存 Claude 里正在进行的工作。环境未通过时不会切换。"))
+            return;
+
+        Show($"正在执行切换前环境安全复检（目标槽位 {card.Slot}）…", Tone.Neutral);
+        card.IsSwitching = true;
+        try
+        {
+            AccountOperationResult? result = null;
+            await WorkAsync(async () => result = await _coordinator.SwitchAccountAsync(card.Slot));
+            if (result is null) Show(string.Empty, Tone.Neutral);
+            else Show(result);
+        }
+        finally
+        {
+            card.IsSwitching = false;
+        }
+    }
+
+    [RelayCommand]
+    private void SelectSnapshotSlot(string? slot)
+    {
+        if (AccountSlotManager.IsValidSlot(slot)) SnapshotSlot = slot!;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanExport))]
+    private async Task ExportSnapshotAsync()
+    {
+        var slot = SnapshotSlot;
+        var password = Password;
+        if (password.Length < MinimumPasswordLength)
+        {
+            Show($"✕ 导出密码至少需要 {MinimumPasswordLength} 位。", Tone.Error);
+            return;
+        }
+
+        var file = _pickExportFile(slot);
+        if (file is null || !Idle) return;
+        Show($"正在加密导出槽位 {slot}…", Tone.Neutral);
+        try
+        {
+            AccountOperationResult? result = null;
+            await WorkAsync(async () => result = await _coordinator.ExportSnapshotAsync(slot, file, password));
+            if (result is not null) Show(result);
+        }
+        finally
+        {
+            Password = string.Empty;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanImport))]
+    private async Task ImportSnapshotAsync()
+    {
+        var slot = SnapshotSlot;
+        var password = Password;
+        if (password.Length == 0)
+        {
+            Show("✕ 请先输入快照解密密码。", Tone.Error);
+            return;
+        }
+
+        var file = _pickImportFile(slot);
+        if (file is null || !Idle) return;
+        Show($"正在校验并解密导入到槽位 {slot}…", Tone.Neutral);
+        try
+        {
+            AccountOperationResult? result = null;
+            await WorkAsync(async () => result = await _coordinator.ImportSnapshotAsync(slot, file, password));
+            if (result is not null) Show(result);
+        }
+        finally
+        {
+            Password = string.Empty;
+        }
+    }
+
+    private void LoadKeepPaths()
+    {
+        _savedKeepPaths = _coordinator.Accounts.ReadKeepPathsText();
+        KeepPaths = _savedKeepPaths;
+        OnPropertyChanged(nameof(KeepPathsDirty));
+    }
+
+    private bool CanSaveKeepPaths() => KeepPathsDirty;
+
+    [RelayCommand(CanExecute = nameof(CanSaveKeepPaths))]
+    private void SaveKeepPaths()
+    {
+        try
+        {
+            _coordinator.Accounts.SaveKeepPathsText(KeepPaths);
+            LoadKeepPaths();
+            SaveKeepPathsCommand.NotifyCanExecuteChanged();
+            Show($"✓ 已保存跨账号保留路径清单（{KeepFilePath}）", Tone.Ok);
+        }
+        catch (Exception ex)
+        {
+            Show($"✕ 保存保留路径失败：{ex.Message}", Tone.Error);
+        }
+    }
+
+    [RelayCommand]
+    private void RevertKeepPaths()
+    {
+        KeepPaths = _savedKeepPaths;
+    }
+
+    public void Dispose() => _coordinator.State.PropertyChanged -= State_PropertyChanged;
+}

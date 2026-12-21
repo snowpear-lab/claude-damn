@@ -10,7 +10,7 @@ public static class ClaudeDamnHelperClient
         string adapterGuid = "", bool allowLoopback = false, string? timezoneId = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(command == "status" ? 4 : 15));
+        timeout.CancelAfter(TimeSpan.FromSeconds(command switch { "status" or "gateway-flow" => 4, "gateway-start" or "gateway-start-claude" => 40, _ => 15 }));
         using var pipe = new NamedPipeClientStream(".", "claude-damn", PipeDirection.InOut, PipeOptions.Asynchronous);
         await pipe.ConnectAsync(timeout.Token);
         using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, true);
@@ -37,7 +37,8 @@ public static class ClaudeDamnHelperClient
                 ? value.GetBoolean() : null;
             return new(true, Text("helperDetail"), Text("wfpState"), Text("wfpDetail"), Flag("firewallApiOk") == true,
                 response.TryGetProperty("firewallActiveRuleCount", out var count) && count.TryGetInt32(out var number) ? number : 0,
-                Text("firewallDetail"), Flag("firewallPolicyEffective"), Text("tcpOnlyState"), Text("tcpOnlyDetail"));
+                Text("firewallDetail"), Flag("firewallPolicyEffective"), Text("tcpOnlyState"), Text("tcpOnlyDetail"),
+                Flag("gatewayReady") == true);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { return null; }

@@ -11,7 +11,19 @@ using ClaudeDamn.App;
 using ClaudeDamn.Core;
 using ClaudeDamn.Helper;
 
+if (args is ["--gateway-check", var gatewayEngine])
+{
+    await GatewayTests.CheckEngineAsync(gatewayEngine);
+    return 0;
+}
+
+if (args is ["--render-shell", var renderFolder, ..])
+{
+    return ShellRender.Run(renderFolder);
+}
+
 var failures = new List<string>();
+await GatewayTests.RunAsync(failures);
 var domainAuditConfig = new ClaudeDamnConfig(ClaudeDomains: ["*.custom.example", "login.example"]);
 var auditHosts = WindowsEnvironmentProbe.AuditTargets(domainAuditConfig,
     ["CDN.Claude.Ai.", "cdn.claude.ai", "nested.custom.example", "claude.ai.invalid", "notclaude.ai", "127.0.0.1"]);
@@ -2107,6 +2119,14 @@ using (var pipeCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
 await WebRtcStatusTests.RunAsync(failures);
 await UiResponsivenessTests.RunAsync(failures);
 await DetectionEvidenceTests.RunAsync(failures);
+await ProtectionCoordinatorTests.RunAsync(failures);
+await StatusViewTests.RunAsync(failures);
+await IpCrossCheckTests.RunAsync(failures);
+await ChecksViewTests.RunAsync(failures);
+await SettingsViewTests.RunAsync(failures);
+await ToolsViewTests.RunAsync(failures);
+await AccountsViewTests.RunAsync(failures);
+await ShellViewTests.RunAsync(failures);
 
 if (failures.Count > 0)
 {
@@ -2262,6 +2282,10 @@ sealed class ExtendedFakeProbe : IEnvironmentProbe
         bool full,
         CancellationToken cancellationToken)
     {
+        var observations = new Dictionary<string, CollectionObservation>(DetectionEvidenceTests.HealthyObservations());
+        if (IpReputation is { } record)
+            foreach (var id in ClaudeDamnCheckIds.IpReputationIds)
+                observations[id] = new(true, record.CheckedAt);
         return Task.FromResult(new NetworkSnapshot(
             AdapterName,
             "Wintun Userspace Tunnel",
@@ -2319,7 +2343,7 @@ sealed class ExtendedFakeProbe : IEnvironmentProbe
             TunDirectExitIp: TunDirectExitIp,
             TunDirectExitCountry: TunDirectExitCountry,
             TunDirectProbeDetail: TunDirectProbeDetail,
-            Observations: DetectionEvidenceTests.HealthyObservations(),
+            Observations: observations,
             DestinationRoutes: DetectionEvidenceTests.HealthyRoutes,
             FirewallPolicyEffective: true));
     }
@@ -2335,6 +2359,8 @@ sealed class FakeHelperExecutor : IHelperSystemExecutor
     public List<int> TerminatedPids { get; } = new();
     public List<string> DisabledIpv6Adapters { get; } = new();
     public int WfpRemovedCount { get; private set; }
+    public int GatewayBlocks { get; private set; }
+    public void BlockGatewayTraffic(bool desktopOnly) => GatewayBlocks++;
     public string ClearedAllPrefix { get; private set; } = string.Empty;
     public int SimulatedRemainingAfterWfpKill { get; set; }
     public int ClearDelayMs { get; set; }

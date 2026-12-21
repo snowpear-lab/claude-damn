@@ -1,4 +1,8 @@
 using System.Windows;
+using ClaudeDamn.App.Runtime;
+using ClaudeDamn.App.Shell;
+using Wpf.Ui.Appearance;
+using Wpf.Ui.Markup;
 
 namespace ClaudeDamn.App;
 
@@ -34,6 +38,45 @@ public partial class App : System.Windows.Application
         StartActivateListener(_activateListenerCts.Token);
 
         base.OnStartup(e);
+
+        Window window;
+        if (UseLegacyUi(e.Args))
+        {
+            window = new MainWindow();
+        }
+        else
+        {
+            UseNewUiResources(Resources);
+            window = new ShellWindow();
+        }
+
+        MainWindow = window;
+        window.Show();
+    }
+
+    /// <summary>
+    /// The new UI is the default. <c>--legacy-ui</c> opens the old window for one more release, as a fallback;
+    /// <c>--new-ui</c> is still accepted from shortcuts made while the new UI was opt-in.
+    /// </summary>
+    internal static bool UseLegacyUi(IEnumerable<string> args) =>
+        args.Any(arg => string.Equals(arg, "--legacy-ui", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The legacy look sets implicit TextBox, ScrollBar and ListView styles on the application.
+    /// They would override WPF-UI's, so the new UI drops them and loads WPF-UI and the shared shell palette.
+    /// </summary>
+    internal static void UseNewUiResources(ResourceDictionary resources, bool? dark = null)
+    {
+        foreach (var type in new[] { typeof(System.Windows.Controls.TextBox), typeof(System.Windows.Controls.Primitives.ScrollBar), typeof(System.Windows.Controls.ListView), typeof(System.Windows.Controls.ListViewItem) })
+        {
+            resources.Remove(type);
+        }
+
+        var useDark = dark ?? ShellPalette.ReadDark();
+        resources.MergedDictionaries.Add(new ThemesDictionary { Theme = useDark ? ApplicationTheme.Dark : ApplicationTheme.Light });
+        resources.MergedDictionaries.Add(new ControlsDictionary());
+        resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/claude-damn.App;component/Shell/ShellTheme.xaml", UriKind.Absolute) });
+        ((ShellPalette)resources["ShellPalette"]).Apply(useDark);
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -77,7 +120,7 @@ public partial class App : System.Windows.Application
 
                     Dispatcher.BeginInvoke(() =>
                     {
-                        if (MainWindow is MainWindow main)
+                        if (MainWindow is IMainWindowHost main)
                         {
                             main.BringToFrontFromExternalSignal();
                         }

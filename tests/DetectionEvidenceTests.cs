@@ -437,7 +437,7 @@ internal static class DetectionEvidenceTests
             var disableThrew = false;
             try
             {
-                await ClaudeDamn.App.MainWindow.SaveConfigWithTcpOnlyTransitionAsync(
+                await ClaudeDamn.App.Runtime.SettingsService.SaveConfigWithTcpOnlyTransitionAsync(
                     enabledStart,
                     enabledStart with { TcpOnlyEnabled = false },
                     guiStore,
@@ -454,7 +454,7 @@ internal static class DetectionEvidenceTests
             Check(disableThrew && guiStore.Load().TcpOnlyEnabled && helperCalls.SequenceEqual(new[] { "tcp-only-disable" }),
                 "GUI 关闭 TCP-only 清理失败时不得先将配置写成 false 掩盖残留规则");
 
-            var (disabledSaved, disabledNotice) = await ClaudeDamn.App.MainWindow.SaveConfigWithTcpOnlyTransitionAsync(
+            var (disabledSaved, disabledNotice) = await ClaudeDamn.App.Runtime.SettingsService.SaveConfigWithTcpOnlyTransitionAsync(
                 enabledStart,
                 enabledStart with { TcpOnlyEnabled = false },
                 guiStore,
@@ -466,7 +466,7 @@ internal static class DetectionEvidenceTests
             Check(!disabledSaved.TcpOnlyEnabled && !guiStore.Load().TcpOnlyEnabled && disabledNotice.Contains("已清理", StringComparison.Ordinal),
                 "GUI 关闭 TCP-only 确认清理后应落盘 false");
 
-            var (reEnabledSaved, reEnabledNotice) = await ClaudeDamn.App.MainWindow.SaveConfigWithTcpOnlyTransitionAsync(
+            var (reEnabledSaved, reEnabledNotice) = await ClaudeDamn.App.Runtime.SettingsService.SaveConfigWithTcpOnlyTransitionAsync(
                 disabledSaved,
                 disabledSaved with { TcpOnlyEnabled = true },
                 guiStore,
@@ -539,7 +539,7 @@ internal static class DetectionEvidenceTests
                 BlockOnWarning: true,
                 IpReputation: new IpReputationConfig("https://api.ipquery.io/{ip}", "SECRET-KEY", 25, 7));
             var uiToggledTcpOnly = staleUiBaseline with { TcpOnlyEnabled = false, IpReputation = null };
-            var mergedPreserve = ClaudeDamn.App.MainWindow.MergeUiEditsOverLatestConfig(
+            var mergedPreserve = ClaudeDamn.App.Runtime.SettingsService.MergeUiEditsOverLatestConfig(
                 staleUiBaseline,
                 diskAfterCli,
                 uiToggledTcpOnly);
@@ -550,7 +550,7 @@ internal static class DetectionEvidenceTests
                 "GUI 在旧表单状态下仅修改 TCP-only 保存时，不得覆盖 CLI 刚写入的 IP 信誉源与非 UI 字段");
 
             var uiExplicitClear = diskAfterCli with { IpReputation = null };
-            var mergedClear = ClaudeDamn.App.MainWindow.MergeUiEditsOverLatestConfig(
+            var mergedClear = ClaudeDamn.App.Runtime.SettingsService.MergeUiEditsOverLatestConfig(
                 diskAfterCli,
                 diskAfterCli,
                 uiExplicitClear);
@@ -561,7 +561,7 @@ internal static class DetectionEvidenceTests
             {
                 IpReputation = new IpReputationConfig("https://api.ipquery.io/{ip}", "", 40, 14)
             };
-            var mergedThreshold = ClaudeDamn.App.MainWindow.MergeUiEditsOverLatestConfig(
+            var mergedThreshold = ClaudeDamn.App.Runtime.SettingsService.MergeUiEditsOverLatestConfig(
                 diskAfterCli,
                 diskAfterCli,
                 uiUpdatedThreshold);
@@ -577,7 +577,7 @@ internal static class DetectionEvidenceTests
             Check(guiStore.TryReloadIfChanged(ref cfgFp, out var afterDelete) &&
                   afterDelete.IpReputation?.Url == IpReputationConfig.DefaultFreeUrl &&
                   afterDelete.IpReputation?.Threshold == 25 &&
-                  afterDelete.IpReputation?.CacheDays == 7,
+                  afterDelete.IpReputation is { EffectiveCacheHours: 1, UseBuiltInSources: true },
                 "首次运行或外部删除 config.json 后应默认预填免注册免费信誉源 https://api.ipquery.io/{ip}");
         }
         finally

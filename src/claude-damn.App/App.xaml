@@ -1,8 +1,7 @@
 <Application x:Class="ClaudeDamn.App.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:ui="clr-namespace:ClaudeDamn.App"
-             StartupUri="MainWindow.xaml">
+             xmlns:ui="clr-namespace:ClaudeDamn.App">
     <Application.Resources>
         <SolidColorBrush x:Key="WindowBrush" Color="#FBFBFA"/>
         <LinearGradientBrush x:Key="SidebarBrush" StartPoint="0,0" EndPoint="0.5,1">

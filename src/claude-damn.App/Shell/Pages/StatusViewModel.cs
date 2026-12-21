@@ -1,0 +1,314 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using ClaudeDamn.App.Runtime;
+using ClaudeDamn.Core;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace ClaudeDamn.App.Shell.Pages;
+
+internal enum StatusAction
+{
+    Check,
+    Launch,
+    Recover
+}
+
+internal sealed record StatusIssue(string Id, string Title, string Status, string Reading, string Source, Tone Tone, bool Blocking, bool First = false);
+
+internal sealed record StatusMetric(string Title, string Value, string Caption, Tone Tone);
+
+internal sealed record QualityRow(string Name, string Reading, double? Score, Tone Tone)
+{
+    public string Points => Score is { } score ? $"{score:0.#}" : "—";
+    public double Fraction => (Score ?? 0) / 100;
+}
+
+internal sealed class StatusIpQuality
+{
+    public static StatusIpQuality Waiting { get; } = new(null, null);
+    public bool HasResult => Snapshot.HasResult;
+    public string Address => Snapshot.Address;
+    public string Status => Snapshot.Status;
+    public string Risk => Snapshot.Risk;
+    public Tone Tone => Tones.FromKey(Snapshot.ToneKey);
+    public double? Score => Snapshot.QualityScore;
+    public string Points => Score is { } score ? $"{score:0.#}" : "—";
+    public string Caption => Score is null ? "暂无评分" : Coverage == 4 ? "质量分 / 100" : $"参考分 · {Coverage}/4 项";
+    public string Description { get; }
+    public string DetailCheckId { get; }
+    public IReadOnlyList<QualityRow> Rows { get; }
+    public IReadOnlyList<IpQualityScorePoint> History { get; }
+    public bool HasTrend => History.Count > 1;
+    public string TrendTitle => HasTrend ? $"最近 {History.Count} 次" : "分数趋势";
+    public string Delta => HasTrend ? $"{History[^1].Score - History[^2].Score:+0.#;-0.#;0} 分" : "";
+    public string TrendHint => History.Count == 0 ? "等待有效检测" : "下次采集后显示趋势";
+    public string TrendDetails => string.Join(Environment.NewLine, History.Select(p => $"{p.ObservedAt.ToLocalTime():MM-dd HH:mm:ss}   {p.Score:0.#} 分"));
+    private IpQualitySnapshot Snapshot { get; }
+    private int Coverage => Rows.Count(row => row.Score.HasValue);
+
+    public StatusIpQuality(MonitorSnapshot? monitor, IReadOnlyList<IpQualityScorePoint>? history)
+    {
+        Snapshot = monitor?.IpQuality ?? new(false, "等待出口 IP", "待检测", "—", "—", "—", "—",
+            "完整检查后显示出口 IP 的质量分", "StatusUnknownBrush");
+        QualityRow Row(string id, string name, string reading, double? score) =>
+            new(name, reading, score, score is null ? Tone.Neutral : Tones.FromKey(monitor!.ProtectionStatus(id).ToneKey));
+        Rows = [
+            Row(ClaudeDamnCheckIds.IpRepScore, "风险分", Risk, Snapshot.ReputationQuality),
+            Row(ClaudeDamnCheckIds.IpRepProxy, "代理 / VPN / Tor", Snapshot.Proxy, Snapshot.ProxyQuality),
+            Row(ClaudeDamnCheckIds.IpRepHosting, "机房地址", Snapshot.Hosting, Snapshot.HostingQuality),
+            Row(ClaudeDamnCheckIds.IpRepBlacklist, "黑名单", Snapshot.Blacklist, Snapshot.BlacklistQuality)
+        ];
+        var checks = monitor?.Rows.Select(row => row.Check).Where(check =>
+            ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id) && check.Status != CheckStatus.Skip).ToArray() ?? [];
+        DetailCheckId = checks.FirstOrDefault()?.Id ?? ClaudeDamnCheckIds.IpRepScore;
+        var comparison = checks.Where(check => !monitor!.ExpiredFor(check.Id))
+            .Select(check => check.Evidence.GetValueOrDefault("cross_check")).FirstOrDefault(value => value is not null);
+        var prefix = comparison is null ? "" : $"{comparison}   ·   ";
+        if (monitor?.IpQualityPoint is not { } point)
+        {
+            History = [];
+            Description = prefix + Snapshot.Description;
+            return;
+        }
+        History = history?.LastOrDefault() == point ? history : [point];
+        var cached = checks.Any(check => check.IsCached);
+        Description = prefix + $"{(cached ? "缓存" : "采集")} {point.ObservedAt.ToLocalTime():MM-dd HH:mm}   ·   {Coverage}/4 项等权平均   ·   质量分越高越好，风险分越低越好";
+    }
+}
+
+/// <summary>Everything the Status page shows, derived from one report. Pure, so it can be tested without WPF.</summary>
+internal sealed record StatusView(
+    string Title,
+    string Detail,
+    Tone Tone,
+    StatusAction Action,
+    string ActionText,
+    string ExitCountry,
+    string ExitIp,
+    string ExitNetwork,
+    string Freshness,
+    IReadOnlyList<StatusIssue> Issues,
+    string PassSummary,
+    IReadOnlyList<StatusMetric> Metrics,
+    string? TripReason)
+{
+    public Wpf.Ui.Controls.SymbolRegular Symbol => Tone switch
+    {
+        Tone.Ok => Wpf.Ui.Controls.SymbolRegular.ShieldCheckmark24,
+        Tone.Error or Tone.Warn => Wpf.Ui.Controls.SymbolRegular.Warning24,
+        _ => Wpf.Ui.Controls.SymbolRegular.Shield24
+    };
+
+    /// <summary>The separate full-check button is redundant when the main action already is a full check.</summary>
+    public bool ShowFullCheck => Action != StatusAction.Check;
+    public StatusIpQuality IpQuality { get; init; } = StatusIpQuality.Waiting;
+
+    public static StatusView Compose(
+        ClaudeDamnReport? report,
+        MonitorSnapshot? monitor,
+        BlockNotice? trip,
+        bool ignoreWebRtc,
+        string statusLine,
+        IReadOnlyList<IpQualityScorePoint>? history = null)
+    {
+        var metrics = MonitorSnapshot.Metrics(monitor)
+            .Select(metric => metric.Id == ClaudeDamnCheckIds.IpRepScore
+                ? new StatusMetric("检查通过率", monitor?.PassRate ?? "—", monitor is null ? "等待检查" : $"通过 {monitor.Passed}/{monitor.Included} 项", Tone.Default)
+                : new StatusMetric(metric.Title, metric.Value, metric.Caption, Tones.FromKey(metric.ToneKey)))
+            .ToArray();
+        var ipQuality = new StatusIpQuality(monitor, history);
+
+        if (report is null || monitor is null)
+        {
+            return new StatusView(
+                trip is null ? "正在检查" : TripTitle(trip),
+                trip?.Summary ?? (string.IsNullOrWhiteSpace(statusLine) ? "首次检查完成后显示结论" : statusLine),
+                trip is null ? Tone.Neutral : TripTone(trip),
+                trip is null ? StatusAction.Check : StatusAction.Recover,
+                trip is null ? "完整检查" : "检查并解除阻断",
+                "—", "—", "—", "等待检查",
+                Array.Empty<StatusIssue>(), string.Empty, metrics, trip?.Reason) { IpQuality = ipQuality };
+        }
+
+        var network = report.Network;
+        var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(report, trip is not null, ignoreWebRtc);
+        var issues = monitor.Rows
+            .Where(row => row.IsIssue && !(ignoreWebRtc && row.Check.Id == ClaudeDamnCheckIds.WebRtc && row.Check.Status == CheckStatus.Unknown))
+            .OrderByDescending(row => row.Check.Blocking)
+            .ThenBy(row => row.Check.Status switch { CheckStatus.Fail => 0, CheckStatus.Unknown => 1, _ => 2 })
+            .Select((row, index) => new StatusIssue(
+                row.Check.Id,
+                row.Check.Title,
+                CheckLabels.Status(row.Check.Status),
+                row.Reading,
+                row.Source,
+                row.Check.Status switch
+                {
+                    CheckStatus.Fail => Tone.Error,
+                    CheckStatus.Warn => Tone.Warn,
+                    _ => Tone.Neutral
+                },
+                row.Check.Blocking && row.Check.Status != CheckStatus.Warn,
+                index == 0))
+            .ToArray();
+
+        string title;
+        string detail;
+        Tone tone;
+        StatusAction action;
+        if (trip is not null)
+        {
+            title = TripTitle(trip);
+            detail = trip.Summary;
+            tone = TripTone(trip);
+            action = StatusAction.Recover;
+        }
+        else if (gate.Allowed)
+        {
+            var warnings = issues.Count(issue => !issue.Blocking);
+            title = "可以启动 Claude";
+            detail = warnings == 0 ? "所有阻断项均已通过" : $"阻断项均已通过，另有 {warnings} 项提示";
+            tone = Tone.Ok;
+            action = StatusAction.Launch;
+        }
+        else
+        {
+            var hasFail = ProtectionPolicyEvaluator.HasEffectiveUiStatus(report, CheckStatus.Fail, ignoreWebRtc);
+            title = hasFail ? "存在风险，暂不能启动" : "尚未确认，暂不能启动";
+            detail = gate.Reason;
+            tone = hasFail ? Tone.Error : Tone.Warn;
+            action = StatusAction.Check;
+        }
+
+        var freshness = monitor.TimedOut
+            ? $"上轮检查超时 · {report.ObservedAt.ToLocalTime():HH:mm:ss}"
+            : $"{report.ObservedAt.ToLocalTime():HH:mm:ss} 检查 · 用时 {monitor.Duration}";
+        if (monitor.Expired > 0) freshness += $" · {monitor.Expired} 项证据已过期";
+
+        return new StatusView(
+            title,
+            detail,
+            tone,
+            action,
+            action switch
+            {
+                StatusAction.Launch => "安全启动 Claude",
+                StatusAction.Recover => "检查并解除阻断",
+                _ => "重新完整检查"
+            },
+            Blank(network.ExitCountry),
+            Blank(network.ExitIp),
+            string.Join(" · ", new[] { network.AsnOrg, network.AsnType }.Where(part => !string.IsNullOrWhiteSpace(part))) is { Length: > 0 } asn ? asn : "—",
+            freshness,
+            issues,
+            $"{monitor.Passed}/{monitor.Included} 项通过",
+            metrics,
+            trip?.Reason) { IpQuality = ipQuality };
+    }
+
+    private static string TripTitle(BlockNotice trip) => trip.Unconfirmed ? "阻断未确认" : "已阻断";
+
+    private static Tone TripTone(BlockNotice trip) => trip.Unconfirmed ? Tone.Error : Tone.Warn;
+
+    private static string Blank(string value) => string.IsNullOrWhiteSpace(value) ? "—" : value;
+}
+
+internal sealed partial class StatusViewModel : ObservableObject, IDisposable
+{
+    private readonly ProtectionCoordinator _coordinator;
+    private readonly Action<string> _openCheck;
+
+    [ObservableProperty]
+    private StatusView _view;
+
+    /// <param name="openCheck">Shows one check on the Checks page.</param>
+    public StatusViewModel(ProtectionCoordinator coordinator, Action<string>? openCheck = null)
+    {
+        _coordinator = coordinator;
+        _openCheck = openCheck ?? (_ => { });
+        _view = ComposeNow();
+        OnViewChanged(_view);
+        coordinator.State.PropertyChanged += State_PropertyChanged;
+    }
+
+    public ObservableCollection<StatusIssue> Issues { get; } = new();
+
+    internal ProtectionCoordinator Coordinator => _coordinator;
+
+    public bool HasIssues => Issues.Count > 0;
+
+    public string IssueCountText => Issues.Count > 0 ? $"  {Issues.Count}" : string.Empty;
+
+    public bool AllPassed => View.Issues.Count == 0 && _coordinator.State.Presented is not null;
+
+    public bool HasTrip => !string.IsNullOrWhiteSpace(View.TripReason);
+
+    private bool Idle => !_coordinator.State.IsBusy && !_coordinator.State.Exiting;
+
+    [RelayCommand(CanExecute = nameof(Idle))]
+    private Task PrimaryAsync() => View.Action switch
+    {
+        StatusAction.Launch => _coordinator.LaunchClaudeAsync(),
+        StatusAction.Recover => _coordinator.RecoverAsync(),
+        _ => _coordinator.FullCheckAsync()
+    };
+
+    [RelayCommand]
+    private void OpenCheck(StatusIssue? issue)
+    {
+        if (issue is not null) _openCheck(issue.Id);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanOpenIpQuality))]
+    private void OpenIpQuality() => _openCheck(View.IpQuality.DetailCheckId);
+
+    private bool CanOpenIpQuality() => View.IpQuality.HasResult;
+
+    [RelayCommand(CanExecute = nameof(Idle))]
+    private Task FullCheckAsync() => _coordinator.FullCheckAsync();
+
+    [RelayCommand(CanExecute = nameof(Idle))]
+    private Task RetestAsync(StatusIssue? issue) => issue is null ? Task.CompletedTask : _coordinator.RetestAsync(issue.Id);
+
+    public void Dispose() => _coordinator.State.PropertyChanged -= State_PropertyChanged;
+
+    partial void OnViewChanged(StatusView value)
+    {
+        Issues.Clear();
+        foreach (var issue in value.Issues) Issues.Add(issue);
+        OnPropertyChanged(nameof(HasIssues));
+        OnPropertyChanged(nameof(IssueCountText));
+        OnPropertyChanged(nameof(AllPassed));
+        OnPropertyChanged(nameof(HasTrip));
+        PrimaryCommand.NotifyCanExecuteChanged();
+        OpenIpQualityCommand.NotifyCanExecuteChanged();
+    }
+
+    private StatusView ComposeNow()
+    {
+        var state = _coordinator.State;
+        return StatusView.Compose(state.Presented, state.Monitor, state.Trip, state.IgnoreWebRtc, state.StatusLine, state.IpQualityHistory);
+    }
+
+    private void State_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case nameof(AppState.RenderRevision):
+            case nameof(AppState.Trip):
+            case nameof(AppState.IgnoreWebRtc):
+                View = ComposeNow();
+                break;
+            case nameof(AppState.StatusLine) when _coordinator.State.Presented is null:
+                View = ComposeNow();
+                break;
+            case nameof(AppState.IsBusy):
+            case nameof(AppState.Exiting):
+                PrimaryCommand.NotifyCanExecuteChanged();
+                FullCheckCommand.NotifyCanExecuteChanged();
+                RetestCommand.NotifyCanExecuteChanged();
+                break;
+        }
+    }
+}

@@ -1,0 +1,282 @@
+using System.IO;
+using System.Windows.Threading;
+using ClaudeDamn.App;
+using ClaudeDamn.App.Runtime;
+using ClaudeDamn.Core;
+
+/// <summary>Drives ProtectionCoordinator with a fake helper and fake check runner, on a real dispatcher thread.</summary>
+internal static class ProtectionCoordinatorTests
+{
+    internal static async Task RunAsync(ICollection<string> failures)
+    {
+        var healthy = await new ExtendedFakeProbe().CaptureNetworkAsync(
+            new ClaudeDamnConfig(), Array.Empty<ProcessInfo>(), true, CancellationToken.None);
+        healthy = healthy with
+        {
+            HelperAlive = true,
+            ProxyPathSkipped = false,
+            LocalPolicyPending = false,
+            ContextChanged = false,
+            ExitWindowsTimezone = "China Standard Time",
+            CurrentWindowsTimezone = "China Standard Time"
+        };
+
+        await OnDispatcherAsync(() => BlockOnFailureAsync(healthy, failures));
+        await OnDispatcherAsync(() => TimeoutMarksStaleAndReevaluatesAsync(healthy, failures));
+        await OnDispatcherAsync(() => NetworkChangeCancelsCycleAsync(healthy, failures));
+        await OnDispatcherAsync(() => ExitRestoresTimezoneAndPolicyAsync(healthy, failures));
+    }
+
+    private static readonly ProcessInfo Claude = new(990_001, 4, "Claude.exe", @"C:\Users\test\AppData\Local\AnthropicClaude\app\Claude.exe", "S-1-5-21-1");
+
+    private static CheckResult Check(string id, CheckStatus status, bool blocking = true) =>
+        new(id, id, status, blocking, $"{id} detail", new Dictionary<string, string>());
+
+    private static ClaudeDamnReport Report(NetworkSnapshot network, CheckStatus vpn, params ProcessInfo[] processes) =>
+        new(DateTimeOffset.UtcNow,
+            new[] { Check(ClaudeDamnCheckIds.VpnAdapter, vpn), Check(ClaudeDamnCheckIds.Dns, CheckStatus.Ok) },
+            network,
+            processes);
+
+    // Blocking failure with Claude running → apply-block, then terminate-tree, Trip set and persisted.
+    private static async Task BlockOnFailureAsync(NetworkSnapshot healthy, ICollection<string> failures)
+    {
+        await using var fx = new Fixture();
+        fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Fail, Claude)));
+        await fx.Coordinator.StartAsync();
+
+        var commands = fx.Helper.Commands;
+        var block = commands.IndexOf("apply-block");
+        var terminate = commands.IndexOf("terminate-tree");
+        if (block < 0 || terminate < block)
+            failures.Add($"阻断项失败且 Claude 运行时应先 apply-block 再 terminate-tree，实际：{string.Join(",", commands)}");
+        if (fx.Coordinator.State.Trip is null || !fx.Coordinator.State.Blocked)
+            failures.Add("阻断后 AppState.Trip 必须被设置");
+        if (!fx.StateStore.Load().Blocked)
+            failures.Add("阻断状态必须写入 state 文件");
+        if (fx.Coordinator.State.Badge?.Label != "已阻断")
+            failures.Add($"阻断后状态徽标应为「已阻断」，实际：{fx.Coordinator.State.Badge?.Label}");
+    }
+
+    // A timed-out cycle marks the last evidence stale and re-evaluates it; with Claude running that blocks.
+    private static async Task TimeoutMarksStaleAndReevaluatesAsync(NetworkSnapshot healthy, ICollection<string> failures)
+    {
+        await using var fx = new Fixture();
+        fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Ok, Claude)));
+        fx.Checks.Next((_, _, _) => Task.FromException<ClaudeDamnReport>(new OperationCanceledException()));
+        await fx.Coordinator.StartAsync();
+        if (fx.Coordinator.State.Trip is not null || fx.Helper.Commands.Contains("apply-block"))
+        {
+            failures.Add("全部通过时不得阻断");
+            return;
+        }
+
+        await fx.Coordinator.RunCheckAsync(false);
+        var report = fx.Coordinator.LastReport;
+        if (report is null || !report.Checks.All(c => c.IsCached && c.Detail.StartsWith("本轮检查超时", StringComparison.Ordinal)))
+            failures.Add("检查超时后旧证据必须标为过期（超时）");
+        if (report?.Network.LastCycleTimedOut != true)
+            failures.Add("检查超时后报告需记录 LastCycleTimedOut");
+        if (fx.Coordinator.State.Trip is null || !fx.Helper.Commands.Contains("apply-block"))
+            failures.Add("超时导致证据未验证且 Claude 运行时必须重新评估并阻断");
+        if (fx.Coordinator.State.Trip?.Reason.Contains("超时", StringComparison.Ordinal) != true)
+            failures.Add("超时阻断原因应写明检查超时");
+    }
+
+    // A network change during a cycle cancels it, drops its result and marks the old evidence stale.
+    private static async Task NetworkChangeCancelsCycleAsync(NetworkSnapshot healthy, ICollection<string> failures)
+    {
+        await using var fx = new Fixture();
+        fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Ok)));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = false;
+        fx.Checks.Next(async (_, _, token) =>
+        {
+            entered.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+                throw;
+            }
+
+            return Report(healthy, CheckStatus.Ok);
+        });
+        await fx.Coordinator.StartAsync();
+
+        var cycle = fx.Coordinator.RunCheckAsync(false);
+        await entered.Task;
+        fx.Coordinator.SimulateNetworkChange(NetworkEventKind.Address);
+        var result = await cycle.WaitAsync(TimeSpan.FromSeconds(5));
+
+        if (!cancelled)
+            failures.Add("网络变化必须取消正在进行的检查轮次");
+        if (result is not null)
+            failures.Add("网络变化前开始的检查结果不得被采用");
+        if (fx.Coordinator.LastReport?.Checks.All(c => c.IsCached && c.Detail.StartsWith("本轮采集失败", StringComparison.Ordinal)) != true)
+            failures.Add("网络变化后上轮证据必须标为失效");
+        if (fx.Coordinator.State.StatusLine.Contains("已失效", StringComparison.Ordinal) != true)
+            failures.Add($"网络变化后状态行应说明结果已失效，实际：{fx.Coordinator.State.StatusLine}");
+    }
+
+    // Exit restores the timezone the app changed, clears the block and removes WFP, then approves the exit.
+    private static async Task ExitRestoresTimezoneAndPolicyAsync(NetworkSnapshot healthy, ICollection<string> failures)
+    {
+        await using var fx = new Fixture();
+        var foreign = healthy with { ExitWindowsTimezone = "Pacific Standard Time" };
+        fx.Checks.Next((_, _, _) => Task.FromResult(Report(foreign, CheckStatus.Ok)));
+        await fx.Coordinator.StartAsync();
+
+        var applied = fx.Helper.Calls.FirstOrDefault(c => c.Command == "apply-timezone");
+        if (applied.TimezoneId != "Pacific Standard Time")
+            failures.Add("完整检查后应把系统时区切到出口时区");
+        var saved = fx.StateStore.Load();
+        if (!saved.TimezoneOverrideActive || saved.OriginalWindowsTimezone != "China Standard Time")
+            failures.Add("切换时区前必须记录原时区");
+
+        var approved = false;
+        fx.Coordinator.ExitApproved += () => approved = true;
+        fx.Helper.Clear();
+        await fx.Coordinator.ExitAsync();
+
+        var restore = fx.Helper.Calls.FirstOrDefault(c => c.Command == "restore-timezone");
+        if (restore.TimezoneId != "China Standard Time")
+            failures.Add($"退出时必须恢复原时区，实际调用：{string.Join(",", fx.Helper.Commands)}");
+        if (!fx.Helper.Commands.Contains("clear-block") || !fx.Helper.Commands.Contains("wfp-disable"))
+            failures.Add($"退出时必须解除阻断并移除 WFP，实际调用：{string.Join(",", fx.Helper.Commands)}");
+        if (!approved || !fx.Coordinator.ExitAllowed)
+            failures.Add("退出清理成功后必须批准退出");
+        if (fx.StateStore.Load().TimezoneOverrideActive)
+            failures.Add("恢复时区后 state 中的时区覆盖标记必须清除");
+    }
+
+    internal static async Task OnDispatcherAsync(Func<Task> body)
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+            dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    await body();
+                    completion.TrySetResult();
+                }
+                catch (Exception exception)
+                {
+                    completion.TrySetException(exception);
+                }
+                finally
+                {
+                    dispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
+                }
+            }));
+            Dispatcher.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await completion.Task.WaitAsync(TimeSpan.FromSeconds(60));
+    }
+
+    /// <summary>Coordinator services that touch nothing outside <paramref name="folder"/>.</summary>
+    internal static CoordinatorServices FakeServices(string folder, FakeHelper helper, FakeChecks checks, ClaudeDamnStateStore? stateStore = null) => new()
+    {
+        Helper = helper,
+        CreateCheckRunner = _ => checks,
+        ConfigStore = new ClaudeDamnConfigStore(Path.Combine(folder, "config.json")),
+        StateStore = stateStore ?? new ClaudeDamnStateStore(Path.Combine(folder, "state.json")),
+        Logger = new ClaudeDamnLogger(Path.Combine(folder, "audit.log")),
+        Accounts = new AccountSlotManager(Path.Combine(folder, "accounts-home"), Path.Combine(folder, "claude-data"),
+            stopClaudeOverride: () => true, startClaudeOverride: () => true, stopCliOverride: () => true),
+        FindClaudeProcesses = () => Array.Empty<ProcessInfo>(),
+        WatchSystem = false,
+        CheckUpdatesOnStart = false
+    };
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("cdg-coordinator-");
+
+        public Fixture()
+        {
+            StateStore = new ClaudeDamnStateStore(Path.Combine(_folder.FullName, "state.json"));
+            Coordinator = new ProtectionCoordinator(new SilentPrompt(), Dispatcher.CurrentDispatcher,
+                FakeServices(_folder.FullName, Helper, Checks, StateStore));
+        }
+
+        public FakeHelper Helper { get; } = new();
+        public FakeChecks Checks { get; } = new();
+        public ClaudeDamnStateStore StateStore { get; }
+        public ProtectionCoordinator Coordinator { get; }
+
+        public async ValueTask DisposeAsync()
+        {
+            // The normal exit path drains the background network history writer.
+            try { await Coordinator.ExitAsync(); }
+            finally { Coordinator.Dispose(); }
+            _folder.Delete(true);
+        }
+    }
+
+    internal sealed class FakeHelper : IHelperChannel
+    {
+        private readonly List<(string Command, string? TimezoneId)> _calls = new();
+
+        public IReadOnlyList<(string Command, string? TimezoneId)> Calls => _calls;
+        public List<string> Commands => _calls.Select(c => c.Command).ToList();
+        public void Clear() => _calls.Clear();
+
+        public Task<HelperCallResult> SendAsync(string command, ClaudeDamnReport? report, string? timezoneId = null,
+            string? adapterGuid = null, bool allowLoopback = false, IReadOnlyList<string>? adapterNames = null,
+            int? timeoutMs = null, CancellationToken cancellationToken = default)
+        {
+            _calls.Add((command, timezoneId));
+            return Task.FromResult(new HelperCallResult(true, "ok", "off"));
+        }
+
+        public Task<(bool Ready, string Error)> EnsureStartedAsync() => Task.FromResult((true, string.Empty));
+    }
+
+    internal sealed class FakeChecks : ICheckRunner
+    {
+        private readonly Queue<Func<ClaudeDamnConfig, bool, CancellationToken, Task<ClaudeDamnReport>>> _next = new();
+
+        public void Next(Func<ClaudeDamnConfig, bool, CancellationToken, Task<ClaudeDamnReport>> run) => _next.Enqueue(run);
+
+        /// <summary>Answers every round once the queue is empty. Null: an unexpected round fails.</summary>
+        public Func<ClaudeDamnConfig, bool, CancellationToken, Task<ClaudeDamnReport>>? Always { get; set; }
+
+        public Task<ClaudeDamnReport> RunAsync(ClaudeDamnConfig config, bool full, CancellationToken cancellationToken) =>
+            _next.Count > 0
+                ? _next.Dequeue()(config, full, cancellationToken)
+                : Always?.Invoke(config, full, cancellationToken) ?? throw new InvalidOperationException("测试未准备下一轮检查结果");
+
+        public Task<ClaudeDamnReport> RunSingleCheckAsync(ClaudeDamnReport previous, string checkId, ClaudeDamnConfig config, CancellationToken cancellationToken) =>
+            Task.FromResult(previous);
+
+        public Task<RegionAdaptProbeResult> ProbeRegionForAdaptAsync(ClaudeDamnConfig config, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    internal sealed class SilentPrompt : IUserPrompt
+    {
+        public void ShowMainWindow()
+        {
+        }
+
+        public void Alert(string title, string message, bool warning = true)
+        {
+        }
+
+        public bool Confirm(string title, string message, bool warning = true) => true;
+    }
+}

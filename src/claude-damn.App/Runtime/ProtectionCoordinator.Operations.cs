@@ -1,0 +1,947 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using ClaudeDamn.Core;
+
+namespace ClaudeDamn.App.Runtime;
+
+internal enum SettingsMessageTarget { Settings, Telemetry, Both }
+
+/// <summary>A settings status line. <c>ToneKey</c> null keeps the current colour.</summary>
+internal sealed record SettingsMessage(string Text, string? ToneKey, SettingsMessageTarget Target);
+
+/// <summary>Maintenance, settings, account and update operations. UI supplies input and shows the outcome.</summary>
+internal sealed partial class ProtectionCoordinator
+{
+    // ---------------------------------------------------------------- tools
+
+    public Task<bool> ReconnectHelperAsync() => RunExclusiveAsync("正在启动 / 重连管理员助手…", async () =>
+    {
+        try
+        {
+            var ready = await EnsureHelperAvailableAsync();
+            if (ready)
+            {
+                var (restoreStaleTimezone, runFullCheck) =
+                    ProtectionPolicyEvaluator.PlanHelperReconnect(_timezoneRecoveryReady, _lastReport);
+                if (restoreStaleTimezone)
+                {
+                    _timezoneRecoveryReady = await RestoreStaleTimezoneAsync();
+                }
+
+                await ApplySavedTcpOnlyAsync();
+                AppendToolOutput("[通过] 管理员助手受限命名管道已连接就绪。");
+                _logger.LogAction("reconnect-helper", "ok", 0, enabled: _config.LoggingEnabled);
+                var report = await RunCheckAsync(runFullCheck);
+                if (ProtectionPolicyEvaluator.ShouldSyncTimezoneAfterReconnect(_timezoneRecoveryReady, _config, report))
+                {
+                    await EnsureExitTimezoneAsync(report!);
+                }
+            }
+            else
+            {
+                var detail = string.IsNullOrWhiteSpace(_timezoneOperationError)
+                    ? "未能连接到管理员助手（请确认已批准 UAC 提权）"
+                    : _timezoneOperationError;
+                AppendToolOutput($"[失败] {detail}");
+                _logger.LogAction("reconnect-helper", "fail", 0, enabled: _config.LoggingEnabled);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendToolOutput($"[失败] 重连管理员助手异常：{ex.Message}");
+        }
+    });
+
+    public async Task<GatewayFlow?> ReadFlowAsync(CancellationToken token)
+    {
+        if (!_config.IndependentGatewayEnabled || _exiting) return null;
+        var result = await _helper.SendAsync("gateway-flow", null, timeoutMs: 1500, cancellationToken: token);
+        return result.Flow;
+    }
+
+    public Task<bool> ChangeIndependentAsync(bool enable) => RunExclusiveAsync("正在切换 Claude 独立网关…", async () =>
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            if (_config.ManagedGatewayEnabled)
+                throw new InvalidOperationException("请先使用 gateway-disable 停用系统 TUN。");
+            if ((await Task.Run(_services.FindClaudeProcesses)).Count != 0)
+                throw new InvalidOperationException("请完全退出 Claude 后再切换。");
+            if (enable && _services.WatchSystem && !System.IO.File.Exists(System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "claude-damn", "Gateway", "gateway.json")))
+                throw new InvalidOperationException("未找到上游配置。请先在管理员 PowerShell 运行 install-gateway.ps1 -ClaudeOnly，指定 SOCKS5 地址与端口。");
+            if (!_prompt.Confirm(enable ? "启用 Claude 独立网关" : "停用 Claude 独立网关",
+                enable ? "只允许 Claude 访问本机专用 TCP 端口。UDP、QUIC、其他回环和直连将被阻断。独立模式采用专用检查，不执行原 TUN 体检。是否继续？"
+                    : "停用会移除 Claude 的 WFP 出站锁。请在恢复原 VPN 后重新绑定 WFP，再启动 Claude。是否继续？")) return;
+            if (!_configStore.IsCurrent(_configFingerprint)) throw new InvalidOperationException("配置已改变，请重试。");
+            if (enable)
+            {
+                _configStore.Save(_config with { IndependentGatewayEnabled = true, WfpStrictEnabled = true, WfpAllowLoopback = false }, true);
+                SyncExternalConfigIfChanged();
+            }
+            var result = await _helper.SendAsync(enable ? "gateway-start-claude" : "gateway-disable", null, timeoutMs: 20000);
+            if (!result.Success) throw new InvalidOperationException(result.Detail);
+            if (!enable)
+            {
+                if (!_configStore.IsCurrent(_configFingerprint)) throw new InvalidOperationException("配置已改变，请重试。");
+                _configStore.Save(_config with { IndependentGatewayEnabled = false }, true);
+                SyncExternalConfigIfChanged();
+            }
+            await RunCheckAsync(true);
+        }
+        catch (Exception ex) { _prompt.Alert("独立网关未完成切换", ex.Message); }
+    });
+
+    public Task<bool> EnableWfpAsync() => RunExclusiveAsync("正在启用/刷新 WFP 内核出站锁…", async () =>
+    {
+        State.WfpError = "";
+        void ReportWfpError(string message)
+        {
+            State.WfpError = message;
+            AppendToolOutput($"[失败] {message}");
+        }
+
+        try
+        {
+            var currentReport = await RunCheckAsync(false) ?? _lastReport;
+            var adapterGuid = currentReport?.Network.AdapterGuid ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(adapterGuid))
+            {
+                ReportWfpError("未检测到在线 VPN/TUN 网卡，无法启用 WFP。");
+                return;
+            }
+
+            var sw = Stopwatch.StartNew();
+            var result = await SendHelperAsync(
+                "wfp-enable",
+                currentReport,
+                adapterGuid: adapterGuid,
+                allowLoopback: _config.WfpAllowLoopback);
+            sw.Stop();
+            if (result.Success)
+                AppendToolOutput($"[通过] {result.Detail}");
+            else
+                ReportWfpError($"启用或刷新 WFP 失败：{result.Detail}");
+            _logger.LogAction("wfp-enable", result.Success ? "ok" : "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+            await RunCheckAsync(true);
+        }
+        catch (Exception ex)
+        {
+            ReportWfpError($"启用或刷新 WFP 异常：{ex.Message}");
+        }
+    });
+
+    public Task<bool> DisableWfpAsync() => RunExclusiveAsync("正在移除 WFP 内核出站锁…", async () =>
+    {
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            var result = await SendHelperAsync("wfp-disable", null);
+            sw.Stop();
+            AppendToolOutput(result.Success
+                ? $"[通过] {result.Detail}"
+                : $"[失败] 移除 WFP 出站锁失败：{result.Detail}");
+            _logger.LogAction("wfp-disable", result.Success ? "ok" : "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+            await RunCheckAsync(true);
+        }
+        catch (Exception ex)
+        {
+            AppendToolOutput($"[失败] 移除 WFP 异常：{ex.Message}");
+        }
+    });
+
+    public Task<bool> AdaptRegionAsync() => RunExclusiveAsync("正在按当前出口重新适配国家、时区与 Locale…", async () =>
+    {
+        var sw = Stopwatch.StartNew();
+        var log = new StringBuilder();
+        log.AppendLine($"# 重新适配出口地区 (set-region) {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        try
+        {
+            SyncExternalConfigIfChanged();
+            var probeRes = await _checks.ProbeRegionForAdaptAsync(_config, CancellationToken.None);
+            if (!probeRes.Success)
+            {
+                log.AppendLine($"[失败] {probeRes.Error}");
+                EmitTool(log.ToString(), append: false);
+                _logger.LogAction("set-region", "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+                return;
+            }
+
+            _config = _configStore.Save(
+                _config with
+                {
+                    ExpectedExitCountry = probeRes.Country,
+                    ExpectedLocale = probeRes.Locale
+                },
+                preserveExistingApiKeyIfEmpty: true);
+            _configFingerprint = _configStore.CaptureFingerprint();
+            ConfigLoaded?.Invoke(_config, true);
+            log.AppendLine($"[通过] 已锁定出口目标：国家={probeRes.Country}，IANA 时区={probeRes.IanaTimezone}（Windows={probeRes.WindowsTimezone}），Locale={probeRes.Locale}（源={probeRes.Source}）");
+
+            var state = _stateStore.Load();
+            TimeZoneInfo.ClearCachedData();
+            var currentTz = TimeZoneInfo.Local.Id;
+            if (!string.Equals(currentTz, probeRes.WindowsTimezone, StringComparison.OrdinalIgnoreCase))
+            {
+                var originalTz = state.TimezoneOverrideActive && !string.IsNullOrWhiteSpace(state.OriginalWindowsTimezone)
+                    ? state.OriginalWindowsTimezone
+                    : currentTz;
+                _stateStore.Save(state with
+                {
+                    TimezoneOverrideActive = true,
+                    OriginalWindowsTimezone = originalTz,
+                    AppliedWindowsTimezone = probeRes.WindowsTimezone,
+                    TimezoneOverrideAt = DateTimeOffset.UtcNow
+                });
+                var tzRes = await SendHelperAsync("apply-timezone", _lastReport, timezoneId: probeRes.WindowsTimezone);
+                if (tzRes.Success)
+                {
+                    _timezoneOperationError = string.Empty;
+                    log.AppendLine($"[通过] 系统时区已切换至 {probeRes.WindowsTimezone}（退出时恢复 {originalTz}）");
+                }
+                else
+                {
+                    _timezoneOperationError = $"系统时区切换失败：{tzRes.Detail}";
+                    if (!state.TimezoneOverrideActive)
+                    {
+                        _stateStore.Save(state);
+                    }
+                    log.AppendLine($"[警告] {_timezoneOperationError}");
+                }
+            }
+            else
+            {
+                log.AppendLine($"[通过] 系统时区已是 {probeRes.WindowsTimezone}");
+            }
+
+            var script = $"$ErrorActionPreference='Stop'; Set-Culture '{probeRes.Locale.Replace("'", "''")}'";
+            var localeOk = await Task.Run(() => RunPowerShellUserScript(script, out var err)
+                ? (true, $"当前用户区域格式已设为 {probeRes.Locale}")
+                : (false, $"区域格式同步失败：{err}"));
+            log.AppendLine(localeOk.Item1 ? $"[通过] {localeOk.Item2}" : $"[警告] {localeOk.Item2}");
+
+            EmitTool(log.ToString(), append: false);
+            await RunCheckAsync(true);
+            sw.Stop();
+            log.AppendLine($"地区适配完成（耗时 {sw.ElapsedMilliseconds} ms）。");
+            EmitTool(log.ToString(), append: false);
+            _logger.LogAction("set-region", "ok", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            log.AppendLine($"[失败] 地区适配异常：{ex.Message}");
+            EmitTool(log.ToString(), append: false);
+            _logger.LogAction("set-region", "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+        }
+    });
+
+    public Task<bool> OneClickFixAsync() => RunExclusiveAsync("正在执行一键修复环境…", async () =>
+    {
+        var sw = Stopwatch.StartNew();
+        var log = new StringBuilder();
+        log.AppendLine($"# 一键修复执行 {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        try
+        {
+            SyncExternalConfigIfChanged();
+            var report = _lastReport ?? await RunCheckAsync(true);
+
+            var dnsRes = await SendHelperAsync("flush-dns", null);
+            log.AppendLine(dnsRes.Success
+                ? $"[通过] DNS 缓存刷新：{dnsRes.Detail}"
+                : $"[警告] DNS 缓存刷新失败：{dnsRes.Detail}");
+
+            if (report is not null && !string.IsNullOrWhiteSpace(report.Network.ExitWindowsTimezone))
+            {
+                if (!string.Equals(report.Network.CurrentWindowsTimezone, report.Network.ExitWindowsTimezone, StringComparison.OrdinalIgnoreCase))
+                {
+                    await EnsureExitTimezoneAsync(report);
+                    log.AppendLine(string.IsNullOrEmpty(_timezoneOperationError)
+                        ? $"[通过] 时区同步：已切换至 {report.Network.ExitWindowsTimezone}"
+                        : $"[警告] 时区同步：{_timezoneOperationError}");
+                }
+                else
+                {
+                    log.AppendLine($"[通过] 时区已匹配：{report.Network.CurrentWindowsTimezone}");
+                }
+            }
+
+            var leakingAdapters = report?.Network.PublicIpv6Routes ?? Array.Empty<string>();
+            if (leakingAdapters.Count > 0)
+            {
+                var ipv6Res = await SendHelperAsync("disable-ipv6-adapters", null, adapterNames: leakingAdapters);
+                log.AppendLine(ipv6Res.Success
+                    ? $"[通过] IPv6 旁路治理：{ipv6Res.Detail}"
+                    : $"[警告] IPv6 旁路治理失败：{ipv6Res.Detail}");
+            }
+            else if (report?.Network.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.Ipv6)?.Succeeded == true)
+            {
+                log.AppendLine("[通过] 非 VPN 网卡未发现公网/NAT64 IPv6 路由，无需修改网卡绑定");
+            }
+            else
+            {
+                log.AppendLine("[未验证] IPv6 路由采集失败，未修改网卡绑定，等待重新采集");
+            }
+
+            if (Directory.Exists(ClashInspector.FindClashVergeDir()))
+            {
+                var ruleFix = await _clashInspector.RepairClashVergeRulesAsync(_config, CancellationToken.None);
+                log.AppendLine(ruleFix.Success
+                    ? $"[通过] Clash 置顶规则：{ruleFix.Message}"
+                    : $"[警告] Clash 置顶规则：{ruleFix.Message}");
+            }
+
+            if (_config.WfpStrictEnabled && !string.IsNullOrWhiteSpace(report?.Network.AdapterGuid))
+            {
+                var wfpRes = await SendHelperAsync(
+                    "wfp-enable",
+                    report,
+                    adapterGuid: report!.Network.AdapterGuid,
+                    allowLoopback: _config.WfpAllowLoopback);
+                log.AppendLine(wfpRes.Success
+                    ? $"[通过] WFP 规则刷新：{wfpRes.Detail}"
+                    : $"[警告] WFP 规则刷新失败：{wfpRes.Detail}");
+            }
+
+            if (_config.TcpOnlyEnabled)
+            {
+                var tcpOnly = await SendHelperAsync("tcp-only-enable", null);
+                log.AppendLine(tcpOnly.Success ? "[通过] TCP-only 托管规则已刷新并验证旧会话退出"
+                    : "[警告] TCP-only 刷新未确认：" + tcpOnly.Detail);
+            }
+            log.AppendLine("正在执行修复后完整复检…");
+            EmitTool(log.ToString(), append: false);
+            var fresh = await RunCheckAsync(true);
+            sw.Stop();
+            _logger.LogAction("one-click-fix", fresh?.CanRecover == true ? "ok" : "warn", sw.ElapsedMilliseconds, fresh?.Checks, _config.LoggingEnabled);
+            log.AppendLine($"修复流程完成（耗时 {sw.ElapsedMilliseconds} ms）。");
+            EmitTool(log.ToString(), append: false);
+        }
+        catch (Exception ex)
+        {
+            sw.Stop();
+            log.AppendLine($"[失败] 一键修复异常：{ex.Message}");
+            EmitTool(log.ToString(), append: false);
+            _logger.LogAction("one-click-fix", "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+        }
+    });
+
+    public Task<bool> SyncLocaleAsync() => RunExclusiveAsync("正在同步当前用户区域格式…", async () =>
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            var target = !string.IsNullOrWhiteSpace(_config.ExpectedLocale)
+                ? _config.ExpectedLocale!
+                : !string.IsNullOrWhiteSpace(_lastReport?.Network.ExpectedLocale)
+                    ? _lastReport!.Network.ExpectedLocale
+                    : CountryDefaults.GetExpectedLocale(_config.ExpectedExitCountry ?? _lastReport?.Network.ExitCountry);
+
+            if (string.IsNullOrWhiteSpace(target) ||
+                !Regex.IsMatch(target, "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"))
+            {
+                AppendToolOutput("[失败] 无法确定合法的目标地区 Locale，请先在「检查与防护设置」填写或等待出口识别。");
+                return;
+            }
+
+            var script = $"$ErrorActionPreference='Stop'; Set-Culture '{target.Replace("'", "''")}'";
+            var ok = await Task.Run(() => RunPowerShellUserScript(script, out var error)
+                ? (true, $"已同步当前用户系统区域格式为 {target}（部分应用重启后生效）")
+                : (false, $"同步地区 Locale 失败：{error}"));
+
+            AppendToolOutput(ok.Item1 ? $"[通过] {ok.Item2}" : $"[失败] {ok.Item2}");
+            _logger.LogAction("sync-locale", ok.Item1 ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+            await RunCheckAsync(true);
+        }
+        catch (Exception ex)
+        {
+            AppendToolOutput($"[失败] 同步 Locale 异常：{ex.Message}");
+        }
+    });
+
+    /// <summary>Read-only Clash audit; not exclusive.</summary>
+    public async Task ClashStatusAsync()
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            EmitTool("正在查询 Clash / FlClash 运行模式与内核置顶规则…", append: false);
+            var audit = await _clashInspector.InspectAsync(_config, CancellationToken.None);
+            var sb = new StringBuilder();
+            sb.AppendLine($"# Clash 路由规则审计 {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            sb.AppendLine($"运行模式：{audit.Mode}");
+            sb.AppendLine($"审计结果：{audit.Status}");
+            sb.AppendLine($"WebRTC 策略：{WebRtcPolicies.DisplayName(_config.WebRtcPolicy)}");
+            sb.AppendLine($"详情：{audit.Detail}");
+            if (!string.IsNullOrWhiteSpace(audit.EndpointBaseUrl))
+            {
+                sb.AppendLine($"控制接口：{audit.EndpointBaseUrl}（来源：{audit.EndpointSource}）");
+            }
+
+            if (audit.HeadRules.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("前 18 条内核规则：");
+                foreach (var rule in audit.HeadRules)
+                {
+                    sb.AppendLine("  " + rule);
+                }
+            }
+
+            EmitTool(sb.ToString(), append: false);
+        }
+        catch (Exception ex)
+        {
+            EmitTool($"[失败] 查询 Clash 状态失败：{ex.Message}", append: false);
+        }
+    }
+
+    public Task<bool> WriteClashRulesAsync() => RunExclusiveAsync("正在按运行模式修复 Clash Verge 置顶规则…", async () =>
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            EmitTool("正在识别 Clash 运行模式，核验全局遥测 DNS 或置顶规则…", append: false);
+            var result = await _clashInspector.RepairClashVergeRulesAsync(_config, CancellationToken.None);
+
+            var sb = new StringBuilder();
+            sb.AppendLine($"# 修复 Clash Verge 置顶规则 {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            sb.AppendLine(result.Success
+                ? $"[通过] {result.Message}"
+                : $"[失败] {result.Message}");
+            EmitTool(sb.ToString(), append: false);
+            _logger.LogAction("write-clash-rules", result.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+            await RunCheckAsync(true);
+        }
+        catch (Exception ex)
+        {
+            EmitTool($"[失败] 写入 Clash 置顶规则异常：{ex.Message}", append: false);
+        }
+    });
+
+    public Task<bool> DisconnectTestAsync() => RunExclusiveAsync("正在模拟网络故障…", async () =>
+    {
+        try
+        {
+            var result = await DisconnectTest.RunAsync(_checkCancellation.Token);
+            var kernel = await SendHelperAsync("wfp-loopback-test", null);
+            EmitTool(result.Text + Environment.NewLine +
+                (kernel.Success ? "WFP 回环实测通过 · " : "WFP 回环未通过或助手需要更新 · ") + kernel.Detail, append: false);
+            _logger.LogAction("disconnect-test", result.Success && kernel.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { EmitTool($"模拟失败（{ex.GetType().Name}）", append: false); }
+    });
+
+    public Task FingerprintAsync() => RunInspectionAsync("设备指纹", "fingerprint-check", FingerprintInspector.RunReport);
+
+    public Task CliInfoAsync() => RunInspectionAsync("Claude Code CLI", "cli-check", CliInspector.RunReport);
+
+    private async Task RunInspectionAsync(string title, string action, Func<string> inspect)
+    {
+        try
+        {
+            EmitTool($"正在执行只读{title}体检…", append: false);
+            EmitTool(await Task.Run(inspect), append: false);
+            _logger.LogAction(action, "ok", 0, enabled: _config.LoggingEnabled);
+        }
+        catch (Exception ex)
+        {
+            EmitTool($"[失败] {title}体检失败：{ex.Message}", append: false);
+        }
+    }
+
+    public async Task ExportDiagnosticsAsync(string fileName)
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            await _networkHistory.FlushAsync();
+            DiagnosticsExporter.ExportZip(
+                fileName,
+                _config,
+                _stateStore.Load(),
+                _lastReport,
+                _logger);
+            EmitTool($"[通过] 脱敏诊断包已导出至 {fileName}\r\n包含 environment.json、recent-status.json、config-redacted.json、claude-damn.log 和 network-events.log。", append: false);
+            _logger.LogAction("export-diagnostics", "ok", 0, enabled: _config.LoggingEnabled);
+        }
+        catch (Exception ex)
+        {
+            EmitTool($"[失败] 导出诊断包失败：{ex.Message}", append: false);
+        }
+    }
+
+    public void OpenSafeBrowser(string url)
+    {
+        SyncExternalConfigIfChanged();
+        var result = SafeBrowserLauncher.Launch(url.Trim(), _config, _lastReport?.Network);
+        AppendToolOutput(result.Success ? $"[通过] {result.Message}" : $"[拦截] {result.Message}");
+        _logger.LogAction("safe-browser", result.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+    }
+
+    public async Task DiagnoseProxyAsync(string input)
+    {
+        input = input.Trim();
+        EmitTool("正在通过指定代理探测 api.anthropic.com 与 claude.ai（不写入客户端日志或账号状态）…", append: false);
+        try
+        {
+            var isConfigFile = input.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || File.Exists(input);
+            var report = isConfigFile
+                ? await ProxyDiagnosticsRunner.RunFromSourcesAsync(null, input, null, CancellationToken.None)
+                : await ProxyDiagnosticsRunner.RunAsync(input, CancellationToken.None);
+            EmitTool(ProxyDiagnosticsRunner.FormatReportJson(report), append: false);
+        }
+        catch (Exception ex)
+        {
+            EmitTool($"[失败] 代理诊断异常：{ex.Message}", append: false);
+        }
+    }
+
+    /// <summary>
+    /// Reads the routing rules for <paramref name="input"/> (the draft or the saved config).
+    /// Returns null when the operation did not start or the app is exiting.
+    /// </summary>
+    public async Task<string?> PreviewRoutingAsync(Func<ClaudeDamnConfig> input, bool draft)
+    {
+        string? output = null;
+        await RunExclusiveAsync("正在读取分流规则…", async () =>
+        {
+            try
+            {
+                var source = draft ? input() : _configStore.Load();
+                var config = ClaudeDamnConfigStore.SanitizeAndValidate(source with { ClaudeRoutingEnabled = false }, true)
+                    with { ClaudeRoutingEnabled = source.ClaudeRoutingEnabled };
+                var version = _networkChanges.Version;
+                using var cycle = CancellationTokenSource.CreateLinkedTokenSource(_networkCycle.Token, _checkCancellation.Token);
+                var preview = await Task.Run(() => RoutingPresentation.PreviewAsync(config, cycle.Token, draft));
+                output = NetworkCurrent(version) ? preview : "网络已变化，请重新预检。";
+            }
+            catch (ArgumentException error)
+            {
+                output = error.Message;
+            }
+            catch (OperationCanceledException)
+            {
+                if (!_exiting) output = "预检中断，请重新预检。";
+            }
+            catch (Exception error)
+            {
+                if (!_exiting) output = $"分流预检失败，请检查本地控制接口（{error.GetType().Name}）";
+            }
+        });
+        return output;
+    }
+
+    private static bool RunPowerShellUserScript(string script, out string error)
+    {
+        error = string.Empty;
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-EncodedCommand");
+            psi.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                error = "无法启动 PowerShell";
+                return false;
+            }
+
+            var stderr = proc.StandardError.ReadToEnd();
+            if (!proc.WaitForExit(10000))
+            {
+                try { proc.Kill(true); } catch { }
+                error = "PowerShell 执行超时";
+                return false;
+            }
+
+            if (proc.ExitCode != 0)
+            {
+                error = string.IsNullOrWhiteSpace(stderr) ? $"退出码 {proc.ExitCode}" : stderr.Trim();
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    /// <summary>
+    /// Saves settings edited in a form. <paramref name="uiCandidate"/> is the form's full config,
+    /// <paramref name="uiBaseline"/> what the form was loaded from, <paramref name="fromDraft"/> true when the form
+    /// was filled from a preset / previous / default config (then the candidate replaces the file instead of merging).
+    /// Progress and the outcome go to <paramref name="report"/>. Returns false when another operation is running.
+    /// </summary>
+    public Task<bool> SaveSettingsAsync(
+        ClaudeDamnConfig uiCandidate,
+        ClaudeDamnConfig uiBaseline,
+        bool fromDraft,
+        Action<SettingsMessage> report) => RunExclusiveAsync("正在保存设置并重新检查…", async () =>
+    {
+        void TelemetryNotice(string message, bool success = false) =>
+            report(new SettingsMessage(message, success ? "StatusOkBrush" : "StatusWarnBrush", SettingsMessageTarget.Both));
+
+        try
+        {
+            var latestDisk = _configStore.Load(out var diskFingerprint);
+            var previousWfpStrict = latestDisk.WfpStrictEnabled;
+            var previousWfpLoopback = latestDisk.WfpAllowLoopback;
+
+            var candidate = fromDraft
+                ? ClaudeDamnConfigStore.SanitizeAndValidate(uiCandidate, throwOnError: true)
+                : SettingsService.MergeUiEditsOverLatestConfig(uiBaseline, latestDisk, uiCandidate);
+
+            TelemetryChangePlan? telemetry = null;
+            if (candidate.BlockDesktopTelemetry != latestDisk.BlockDesktopTelemetry)
+            {
+                report(new SettingsMessage("正在核对代理客户端和当前运行模式…", null, SettingsMessageTarget.Telemetry));
+                telemetry = await Task.Run(() => ClashInspector.PlanTelemetryChangeAsync(candidate, _checkCancellation.Token));
+                if (!telemetry.CanSave)
+                {
+                    TelemetryNotice("未保存。" + telemetry.Message);
+                    return;
+                }
+                if (telemetry.RepairVerge && !_prompt.Confirm("应用桌面遥测设置",
+                    $"将{(candidate.BlockDesktopTelemetry ? "添加" : "移除")}桌面上报域名的托管拒绝规则。" +
+                    (telemetry.Global ? "保留全局模式，同步更新该域名的 DNS 和 hosts 配置。\n\n" : "同步更新 Claude 域名和 STUN 置顶规则。\n\n") +
+                    "这会修改 Clash Verge 扩展脚本，可能重启代理并中断网络。规则影响所有访问该域名的应用。请先退出 Claude。\n\n保存设置并应用规则吗？"))
+                {
+                    TelemetryNotice("已取消，设置和规则均未更改。");
+                    return;
+                }
+                if (!_configStore.IsCurrent(diskFingerprint))
+                {
+                    TelemetryNotice("设置文件已变化，本次未保存。请核对设置后重试。");
+                    return;
+                }
+            }
+            var (savedConfig, tcpOnlyNotice) = await SettingsService.SaveConfigWithTcpOnlyTransitionAsync(
+                latestDisk,
+                candidate,
+                _configStore,
+                cmd => SendHelperAsync(cmd, null));
+            _config = savedConfig;
+            RecordNetworkEvent(NetworkEventKind.SettingsChanged);
+            _configFingerprint = _configStore.CaptureFingerprint();
+            _timer.Interval = SettingsService.MonitorInterval(_config);
+            ConfigLoaded?.Invoke(_config, true);
+            if (!string.IsNullOrEmpty(tcpOnlyNotice) && tcpOnlyNotice.Contains("未确认", StringComparison.Ordinal))
+            {
+                AppendToolOutput("[警告] " + tcpOnlyNotice.TrimStart('；'));
+            }
+
+            ClashRuleFixResult? repair = null;
+            if (telemetry?.RepairVerge == true)
+            {
+                report(new SettingsMessage(telemetry.Global ? "设置已保存，正在更新全局遥测 DNS 并核验…" : "设置已保存，正在更新 Clash Verge 置顶规则…",
+                    null, SettingsMessageTarget.Telemetry));
+                try
+                {
+                    repair = await Task.Run(() => _clashInspector.RepairClashVergeRulesAsync(savedConfig, _checkCancellation.Token,
+                        telemetry.Global ? "global" : "rule"));
+                }
+                catch (Exception ex)
+                {
+                    repair = new(false, false, $"规则更新失败（{ex.GetType().Name}）");
+                }
+                AppendToolOutput("[桌面遥测] " + repair.Message);
+            }
+            var wfpNotice = string.Empty;
+            if (_config.WfpStrictEnabled &&
+                (!previousWfpStrict || previousWfpLoopback != _config.WfpAllowLoopback))
+            {
+                var currentReport = await RunCheckAsync(false) ?? _lastReport;
+                if (!string.IsNullOrWhiteSpace(currentReport?.Network.AdapterGuid))
+                {
+                    var wfpRes = await SendHelperAsync(
+                        "wfp-enable",
+                        currentReport,
+                        adapterGuid: currentReport!.Network.AdapterGuid,
+                        allowLoopback: _config.WfpAllowLoopback);
+                    wfpNotice = wfpRes.Success ? "；WFP 出站锁已自动应用" : $"；WFP 应用失败（{wfpRes.Detail}）";
+                }
+            }
+
+            report(new SettingsMessage($"✓ 设置已保存至 config.json{tcpOnlyNotice}{wfpNotice}，正在重新执行完整检查…",
+                "StatusOkBrush", SettingsMessageTarget.Settings));
+            _logger.LogAction("save-config", "ok", 0, enabled: _config.LoggingEnabled);
+            var fresh = await RunCheckAsync(true);
+            if (telemetry is not null)
+            {
+                var (result, verified) = SettingsService.DescribeTelemetryResult(telemetry, repair, savedConfig, fresh);
+                var text = "设置已保存。" + result;
+                var tone = verified ? "StatusOkBrush" : "StatusWarnBrush";
+                report(new SettingsMessage(text, tone, SettingsMessageTarget.Telemetry));
+                report(new SettingsMessage(text + tcpOnlyNotice + wfpNotice, tone, SettingsMessageTarget.Settings));
+            }
+        }
+        catch (Exception ex)
+        {
+            report(new SettingsMessage($"✕ 保存失败：{ex.Message}", "StatusErrorBrush", SettingsMessageTarget.Settings));
+        }
+    });
+
+    // ---------------------------------------------------------------- accounts
+
+    /// <summary>Why switching accounts is refused right now, or null when it may be attempted.</summary>
+    public string? AccountSwitchBlockReason => _blocked
+        ? "当前处于防火墙阻断状态，请先点击「检查并解除阻断」确认恢复后再切换账号。"
+        : null;
+
+    /// <summary>Re-checks the environment, then switches slot and launches Claude. Null when not started.</summary>
+    public async Task<AccountOperationResult?> SwitchAccountAsync(string targetSlot)
+    {
+        if (_blocked)
+        {
+            return new AccountOperationResult(false, AccountSwitchBlockReason!);
+        }
+
+        AccountOperationResult? outcome = null;
+        await RunExclusiveAsync($"正在执行切换前安全复检（目标槽位 {targetSlot}）…", async () =>
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                var version = _networkChanges.Version;
+                var report = await RunCheckAsync(true);
+                var checkedConfig = _config;
+                var failures = report is null ? Array.Empty<CheckResult>() : GetEffectiveBlockingFailures(report);
+                var healthy = !_blocked && report is not null && !report.Network.ProxyPathSkipped && failures.Count == 0;
+                var reason = _blocked
+                    ? "当前仍处于阻断状态"
+                    : report is null
+                        ? "未能获取环境报告"
+                        : report.Network.ProxyPathSkipped
+                            ? "代理或 TUN 路径不可用"
+                            : ProtectionPolicyEvaluator.FormatTripReason(failures);
+
+                var result = await Task.Run(() => _accountManager.SwitchToSlot(targetSlot, healthy, reason, launchAfterSwitch: true,
+                    canLaunch: () => NetworkCurrent(version) && !_blocked &&
+                        ReferenceEquals(checkedConfig, _config) && _configStore.IsCurrent(_configFingerprint) &&
+                        ProtectionPolicyEvaluator.RoutingEvidenceCurrent(checkedConfig, report, DateTimeOffset.UtcNow)));
+                sw.Stop();
+                outcome = result;
+                _logger.LogAction("switch-account", result.Success ? "ok" : "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+            }
+            catch (Exception ex)
+            {
+                outcome = new AccountOperationResult(false, $"切换异常：{ex.Message}");
+            }
+        });
+        return outcome;
+    }
+
+    public async Task<AccountOperationResult?> ExportSnapshotAsync(string slot, string fileName, string password)
+    {
+        AccountOperationResult? outcome = null;
+        await RunExclusiveAsync($"正在加密导出槽位 {slot}…", async () =>
+        {
+            outcome = await Task.Run(() => _accountManager.ExportEncryptedSnapshot(slot, fileName, password));
+            _logger.LogAction("export-snapshot", outcome.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+        });
+        return outcome;
+    }
+
+    public async Task<AccountOperationResult?> ImportSnapshotAsync(string slot, string fileName, string password)
+    {
+        AccountOperationResult? outcome = null;
+        await RunExclusiveAsync($"正在校验并解密导入到槽位 {slot}…", async () =>
+        {
+            outcome = await Task.Run(() => _accountManager.ImportEncryptedSnapshot(fileName, slot, password));
+            _logger.LogAction("import-snapshot", outcome.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+        });
+        return outcome;
+    }
+
+    // ---------------------------------------------------------------- updates
+
+    /// <summary>The update button: check, or offer to install a found update.</summary>
+    public async Task UpdateActionAsync()
+    {
+        if (State.UpdateChecking || State.UpdateInstalling)
+        {
+            return;
+        }
+
+        if (OperationInProgress)
+        {
+            _prompt.Alert("暂不可更新", "当前正在执行其他操作，请完成后再检查或安装更新。", warning: false);
+            return;
+        }
+
+        if (State.AvailableUpdate is not { } update)
+        {
+            await CheckForUpdatesAsync(true);
+            return;
+        }
+
+        if (_prompt.Confirm("发现更新", $"发现 claude-damn v{update.Version}。现在下载并安装吗？", warning: false))
+        {
+            await InstallUpdateAsync(update);
+        }
+    }
+
+    public async Task CheckForUpdatesAsync(bool showErrors)
+    {
+        if (State.UpdateChecking || State.UpdateInstalling || _exiting || _allowExit)
+        {
+            return;
+        }
+
+        State.UpdateChecking = true;
+        State.UpdateStatus = "正在检查 GitHub 更新…";
+        try
+        {
+            var version = GetInstalledVersion();
+            State.AvailableUpdate = await _updateService.CheckAsync(version);
+            State.UpdateStatus = State.AvailableUpdate is null
+                ? $"当前已是最新版本 v{version}"
+                : $"发现新版本 v{State.AvailableUpdate.Version}";
+        }
+        catch (Exception ex)
+        {
+            State.AvailableUpdate = null;
+            State.UpdateStatus = "更新检查失败，可稍后重试";
+            if (showErrors)
+            {
+                _prompt.Alert("更新检查失败", $"检查更新失败：{ex.Message}");
+            }
+        }
+        finally
+        {
+            State.UpdateChecking = false;
+        }
+    }
+
+    private async Task InstallUpdateAsync(ClaudeDamnUpdate update)
+    {
+        State.UpdateInstalling = true;
+        var packageDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            InstallationIdentity.Id,
+            "updates",
+            Guid.NewGuid().ToString("N"));
+        var packagePath = Path.Combine(packageDirectory, update.PackageName);
+        var readyPath = Path.Combine(packageDirectory, "updater-ready.txt");
+        Process? updater = null;
+
+        try
+        {
+            Directory.CreateDirectory(packageDirectory);
+            State.UpdateStatus = $"正在下载并校验 v{update.Version}…";
+            var hash = await _updateService.DownloadAndVerifyAsync(update, packagePath);
+
+            var updaterPath = Path.Combine(AppContext.BaseDirectory, "apply-update.ps1");
+            if (!File.Exists(updaterPath))
+            {
+                throw new FileNotFoundException("安装目录缺少 OTA 更新器，请重新安装当前版本。", updaterPath);
+            }
+
+            var startInfo = new ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = AppContext.BaseDirectory
+            };
+            startInfo.ArgumentList.Add("-NoProfile");
+            startInfo.ArgumentList.Add("-ExecutionPolicy");
+            startInfo.ArgumentList.Add("Bypass");
+            startInfo.ArgumentList.Add("-File");
+            startInfo.ArgumentList.Add(updaterPath);
+            startInfo.ArgumentList.Add("-PackagePath");
+            startInfo.ArgumentList.Add(packagePath);
+            startInfo.ArgumentList.Add("-ExpectedSha256");
+            startInfo.ArgumentList.Add(hash);
+            startInfo.ArgumentList.Add("-ReadyPath");
+            startInfo.ArgumentList.Add(readyPath);
+            startInfo.ArgumentList.Add("-ParentProcessId");
+            startInfo.ArgumentList.Add(Environment.ProcessId.ToString());
+
+            updater = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动管理员更新器。");
+            State.UpdateStatus = "请在系统权限提示中确认更新…";
+            await WaitForUpdaterReadyAsync(updater, readyPath);
+
+            State.UpdateStatus = "更新包已验证，正在安全退出并切换版本…";
+            _ = ExitAsync();
+            await _closedSignal.Task.WaitAsync(TimeSpan.FromMinutes(4));
+        }
+        catch (Exception ex)
+        {
+            State.UpdateStatus = "更新未完成，当前版本保持不变";
+            _prompt.Alert("更新失败", $"安装更新失败：{ex.Message}");
+        }
+        finally
+        {
+            if (updater is null || updater.HasExited)
+            {
+                try
+                {
+                    if (File.Exists(packagePath))
+                    {
+                        File.Delete(packagePath);
+                    }
+
+                    if (Directory.Exists(packageDirectory))
+                    {
+                        Directory.Delete(packageDirectory, true);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            State.UpdateInstalling = false;
+        }
+    }
+
+    private static async Task WaitForUpdaterReadyAsync(Process updater, string readyPath)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(90);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            if (File.Exists(readyPath))
+            {
+                return;
+            }
+
+            if (updater.HasExited)
+            {
+                throw new InvalidOperationException(
+                    "管理员更新器未能启动，请确认权限提示已获准后重试。");
+            }
+
+            await Task.Delay(250);
+        }
+
+        throw new TimeoutException("管理员更新器启动超时，更新未开始。");
+    }
+
+    internal static string GetInstalledVersion()
+    {
+        var version = typeof(ProtectionCoordinator).Assembly.GetName().Version ?? new Version(1, 0, 0);
+        return $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}";
+    }
+}

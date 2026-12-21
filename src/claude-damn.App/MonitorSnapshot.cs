@@ -36,7 +36,15 @@ internal sealed record IpQualitySnapshot(
     string Hosting,
     string Blacklist,
     string Description,
-    string ToneKey);
+    string ToneKey,
+    double? QualityScore = null,
+    double? ReputationQuality = null,
+    double? ProxyQuality = null,
+    double? HostingQuality = null,
+    double? BlacklistQuality = null);
+
+internal sealed record IpQualityScorePoint(DateTimeOffset ObservedAt, string Address, double Score,
+    (bool Reputation, bool Proxy, bool Hosting, bool Blacklist) Coverage);
 
 internal sealed class MonitorSnapshot
 {
@@ -57,6 +65,7 @@ internal sealed class MonitorSnapshot
     public string StunRate => Percent(StunOk, StunTotal);
     public string Connections => $"TCP {Number(TcpCount)} 条 · UDP 绑定 {Number(UdpCount)} 个";
     public IpQualitySnapshot IpQuality { get; }
+    public IpQualityScorePoint? IpQualityPoint { get; }
     public string FirewallRules => Available(ClaudeDamnCheckIds.FirewallReadiness) && _network.FirewallApiOk
         ? $"防火墙规则 {_network.FirewallActiveRuleCount} 条" : "防火墙规则数未知";
 
@@ -96,6 +105,12 @@ internal sealed class MonitorSnapshot
             StunOk = _network.StunResults.Count(result => result.Status == "ok");
         }
         IpQuality = BuildIpQuality();
+        // A new report can reuse the same reputation lookup for days.
+        IpQualityPoint = IpQuality.QualityScore is { } score && _network.IpReputation is { } record
+            ? new(record.CheckedAt, _network.ExitIp, score,
+                (IpQuality.ReputationQuality.HasValue, IpQuality.ProxyQuality.HasValue,
+                 IpQuality.HostingQuality.HasValue, IpQuality.BlacklistQuality.HasValue))
+            : null;
         Rows = report.Checks.Select(check => new MonitorRow(check, Reading(check, report, config), Source(check), Value(check, report))).ToArray();
     }
 
@@ -115,36 +130,74 @@ internal sealed class MonitorSnapshot
                 checks.Length == 0 ? "StatusUnknownBrush" : "StatusSkipBrush");
         }
 
-        var record = _network.IpReputation;
+        var unconfigured = _checks.GetValueOrDefault(ClaudeDamnCheckIds.IpRepScore)?.Evidence.GetValueOrDefault("configured") == "false";
+        var record = !_network.ProxyPathSkipped && !string.IsNullOrWhiteSpace(_network.ExitIp) &&
+                     string.IsNullOrWhiteSpace(_network.IpReputationError) && !unconfigured
+            ? _network.IpReputation : null;
+        bool Usable(string id) => Available(id) && _checks[id].Status != CheckStatus.Unknown;
+        string Missing(string id) => _checks.TryGetValue(id, out var check) ? State(check) ?? "未知" : "未采集";
+        var risk = Usable(ClaudeDamnCheckIds.IpRepScore) && record?.Score is >= 0 and <= 100 ? record.Score : null;
+        var proxy = Usable(ClaudeDamnCheckIds.IpRepProxy) ? record : null;
+        var hosting = Usable(ClaudeDamnCheckIds.IpRepHosting) ? record?.IsHosting : null;
+        var blacklist = Usable(ClaudeDamnCheckIds.IpRepBlacklist) && record?.BlacklistCount is >= 0 and <= double.MaxValue
+            ? record.BlacklistCount : null;
+        var reputationQuality = 100d - risk;
+        var proxyQuality = ProxyQualityScore(proxy);
+        var hostingQuality = BinaryQuality(hosting);
+        var blacklistQuality = BinaryQuality(blacklist.HasValue ? blacklist.Value >= 1 : null);
+        var score = AverageQuality(reputationQuality, proxyQuality, hostingQuality, blacklistQuality);
         var hasFail = checks.Any(check => check.Status == CheckStatus.Fail);
         var hasWarn = checks.Any(check => check.Status == CheckStatus.Warn);
-        var hasUnknown = checks.Any(check => check.Status == CheckStatus.Unknown) ||
+        var hasUnknown = score is null || checks.Any(check => check.Status == CheckStatus.Unknown) ||
                          checks.Any(check => State(check) is not null and not "已跳过");
         var status = hasFail ? "高风险" : hasWarn ? "需要关注" : hasUnknown ? "未验证" : "质量良好";
         var tone = hasFail ? "StatusErrorBrush" : hasWarn ? "StatusWarnBrush" : hasUnknown ? "StatusUnknownBrush" : "StatusOkBrush";
         var address = string.IsNullOrWhiteSpace(_network.ExitIp) ? "出口 IP 未取得" : _network.ExitIp;
         if (!string.IsNullOrWhiteSpace(_network.ExitCountry)) address += $" · {_network.ExitCountry}";
-        var description = checks.FirstOrDefault(check => State(check) is not null and not "已跳过") is { } unavailable
+        var description = unconfigured ? "未配置 IP 信誉数据源，请在设置中填写接口地址"
+            : checks.FirstOrDefault(check => State(check) is not null and not "已跳过") is { } unavailable
             ? $"{State(unavailable)}，请复检"
             : record is null
             ? checks.FirstOrDefault(check => check.Status is CheckStatus.Fail or CheckStatus.Warn or CheckStatus.Unknown)?.Detail
               ?? "信誉数据未返回"
-            : "风险分越低越好，点击查看完整检测证据";
+            : score is null ? "暂无可计分的信誉数据"
+            : "质量分越高越好，风险分越低越好";
         return new(
             true,
             address,
             status,
-            record?.Score is { } score ? $"{score:0.#}/100" : "未知",
-            FlagValue(record, record is null ? "未知" : "未命中"),
-            record?.IsHosting is { } hosting ? (hosting ? "是" : "否") : "未知",
-            record?.BlacklistCount is { } count ? $"{count:0.#} 项" : "未知",
+            risk is { } value ? $"{value:0.#}/100" : Missing(ClaudeDamnCheckIds.IpRepScore),
+            proxy is null ? Missing(ClaudeDamnCheckIds.IpRepProxy) : FlagValue(proxy),
+            hosting is { } isHosting ? (isHosting ? "是" : "否") : Missing(ClaudeDamnCheckIds.IpRepHosting),
+            blacklist is { } count ? $"{count:0.#} 项" : Missing(ClaudeDamnCheckIds.IpRepBlacklist),
             description,
-            tone);
+            tone,
+            score,
+            reputationQuality,
+            proxyQuality,
+            hostingQuality,
+            blacklistQuality);
     }
 
-    private static string FlagValue(IpReputationRecord? record, string empty)
+    private static double? BinaryQuality(bool? value) => value is { } flag ? (flag ? 0d : 100d) : null;
+
+    private static double? ProxyQualityScore(IpReputationRecord? record)
     {
-        if (record is null) return empty;
+        if (record is null) return null;
+        var flags = new[] { record.IsProxy, record.IsVpn, record.IsTor };
+        return flags.Any(flag => flag == true) ? 0d
+            : flags.All(flag => flag == false) ? 100d
+            : null;
+    }
+
+    private static double? AverageQuality(params double?[] values)
+    {
+        var available = values.Where(value => value.HasValue).Select(value => value!.Value).ToArray();
+        return available.Length == 0 ? null : Math.Round(available.Average(), 1);
+    }
+
+    private static string FlagValue(IpReputationRecord record)
+    {
         var flags = new[] { record.IsProxy, record.IsVpn, record.IsTor };
         var unknown = flags.Count(flag => flag is null);
         var hits = flags.Count(flag => flag == true);
@@ -210,7 +263,7 @@ internal sealed class MonitorSnapshot
             new(ClaudeDamnCheckIds.WebRtc, "STUN 可达率", snapshot?.StunRate ?? "—",
                 snapshot?.Caption(ClaudeDamnCheckIds.WebRtc, snapshot.StunTotal == 0 ? "暂无结果" : $"{snapshot.StunOk}/{snapshot.StunTotal}") ?? waiting,
                 "成功的 STUN 探测占本轮 STUN 结果的比例", snapshot?.StunOk < snapshot?.StunTotal ? "StatusWarnBrush" : "TextBrush"),
-            new(ClaudeDamnCheckIds.IpRepScore, "IP 质量", snapshot?.IpQuality.Risk ?? "—",
+            new(ClaudeDamnCheckIds.IpRepScore, "IP 质量", snapshot?.IpQuality.QualityScore is { } score ? $"{score:0.#}/100" : "—",
                 snapshot is null ? waiting : $"{snapshot.IpQuality.Status} · {snapshot.IpQuality.Proxy}",
                 snapshot?.IpQuality.Description ?? "当前出口 IP 的风险分、代理标记、机房属性和黑名单结果",
                 snapshot?.IpQuality.ToneKey ?? "StatusUnknownBrush")
@@ -309,6 +362,7 @@ internal sealed class MonitorSnapshot
         if (IsStale(check)) return check.Evidence.GetValueOrDefault("collection_state") == "timeout"
             ? "本轮超时，上次结果已过期，请复检" : "本轮采集失败，上次结果已过期，请复检";
         if (!Available(check.Id)) return check.Detail;
+        if (check.Evidence.ContainsKey("cross_check")) return check.Detail;
         var reputation = _network.IpReputation;
         return check.Id switch
         {

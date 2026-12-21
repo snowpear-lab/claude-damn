@@ -845,6 +845,7 @@
                                                 <RowDefinition Height="Auto"/>
                                                 <RowDefinition Height="Auto"/>
                                                 <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
                                             </Grid.RowDefinitions>
 
                                             <TextBlock Grid.Row="0" Grid.Column="0" Text="数据源 URL" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,8"/>
@@ -856,7 +857,7 @@
                                                 <TextBlock x:Name="IpRepKeyStatusText" Text="未配置密钥" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="2,3,0,0"/>
                                             </StackPanel>
 
-                                            <TextBlock Grid.Row="2" Grid.Column="0" Text="阈值 / 缓存天数" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                            <TextBlock Grid.Row="2" Grid.Column="0" Text="阈值 / 缓存小时数" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
                                             <Grid Grid.Row="2" Grid.Column="1">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
@@ -864,8 +865,10 @@
                                                     <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
                                                 <TextBox x:Name="IpRepThresholdBox" Grid.Column="0" Style="{StaticResource ClaudeDamnTextBoxStyle}" AutomationProperties.Name="风险分阈值" ToolTip="风险分阈值 0-100（默认 25）"/>
-                                                <TextBox x:Name="IpRepCacheDaysBox" Grid.Column="2" Style="{StaticResource ClaudeDamnTextBoxStyle}" AutomationProperties.Name="缓存天数" ToolTip="缓存有效期 1-90 天（默认 7）"/>
+                                                <TextBox x:Name="IpRepCacheHoursBox" Grid.Column="2" Style="{StaticResource ClaudeDamnTextBoxStyle}" AutomationProperties.Name="缓存小时数" ToolTip="缓存有效期 1–2160 小时（默认 1）"/>
                                             </Grid>
+                                            <CheckBox x:Name="IpRepCrossValidateBox" Grid.Row="3" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                                                      Content="默认 IPQuery 同时向 ProxyCheck 和 IPLocate 查询出口 IP"/>
                                         </Grid>
                                     </StackPanel>
                                 </Border>

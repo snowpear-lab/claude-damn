@@ -60,6 +60,7 @@ internal interface IHelperSystemExecutor
     Task<HelperWfpEnableResult> EnableWfpAsync(string? adapterGuid, IReadOnlyList<string> extraPaths, bool allowLoopback);
     Task<bool> TestWfpLoopbackAsync();
     void DisableWfp();
+    void BlockGatewayTraffic(bool desktopOnly);
     Task FlushDnsAsync();
     Task DisableIpv6AdaptersAsync(IReadOnlyList<string> adapterNames);
     HelperTcpOnlyStatus QueryTcpOnlyStatus(string groupName);
@@ -83,9 +84,12 @@ internal sealed class HelperCommandDispatcher
             ? status with { State = "stale", Detail = "助手重启或刷新尚未完成，需要重新应用并验证旧会话退出" } : status;
     }
 
-    public HelperCommandDispatcher(IHelperSystemExecutor executor)
+    private readonly IManagedGateway? _gateway;
+
+    public HelperCommandDispatcher(IHelperSystemExecutor executor, IManagedGateway? gateway = null)
     {
         _executor = executor;
+        _gateway = gateway;
     }
 
     public async Task<int> RunCleanupAllAsync(string? statePath)
@@ -169,6 +173,13 @@ internal sealed class HelperCommandDispatcher
                     "wfp-status" or
                     "wfp-enable" or
                     "wfp-disable" or
+                    "gateway-start" or
+                    "gateway-start-claude" or
+                    "gateway-status" or
+                    "gateway-flow" or
+                    "gateway-probe" or
+                    "gateway-stop" or
+                    "gateway-disable" or
                     "tcp-only-enable" or
                     "tcp-only-refresh" or
                     "tcp-only-status" or
@@ -183,9 +194,38 @@ internal sealed class HelperCommandDispatcher
             var groupName = RulePrefix + sid.Replace('\\', '_');
 
             // Read-only commands execute immediately without waiting behind slow mutating commands
+            if (request.Command == "gateway-flow")
+            {
+                var relay = _gateway?.Independent;
+                return new { ok = relay?.Online == true, flow = relay?.Online == true ? relay.Snapshot() : null };
+            }
+            if (request.Command == "gateway-probe")
+            {
+                var relay = _gateway?.Independent;
+                var health = relay is null ? new GatewayHealth(false, "独立网关未启动") : await relay.ProbeAsync();
+                return new { ok = health.Ready, health };
+            }
+            if (request.Command == "gateway-status")
+            {
+                if (_gateway?.Independent is { } relay)
+                {
+                    var verified = relay.Verified();
+                    return new { ok = verified, mode = "claude-only", online = relay.Online,
+                        wfpState = verified ? "active" : "unavailable", flow = relay.Snapshot() };
+                }
+                if (_gateway?.IndependentRequested == true)
+                    return new { ok = false, mode = "claude-only", online = false, detail = "独立网关未启动，请重新启用" };
+                var id = _gateway?.Adapter?.ToString();
+                var online = _gateway?.Matches(id, false) == true;
+                var state = _executor.QueryWfpDetailedSafe(id, false);
+                return new { ok = online && state.State == "active", online, adapterGuid = id,
+                    wfpState = state.State, detail = online ? state.Detail : "托管网关未就绪" };
+            }
             if (request.Command == "status")
             {
-                var wfp = _executor.QueryWfpDetailedSafe(request.AdapterGuid, request.AllowLoopback);
+                var wfp = _gateway?.Independent is { } relay
+                    ? new HelperWfpStatus(relay.Verified() ? "active" : "unavailable", "独立网关 · 仅专用回环 TCP 端口", 0)
+                    : _executor.QueryWfpDetailedSafe(request.AdapterGuid, request.AllowLoopback);
                 var fw = _executor.QueryFirewallGroupStatus(groupName);
                 var tcpOnly = TcpOnlyStatus(groupName + ".TcpOnly");
                 return new
@@ -196,6 +236,7 @@ internal sealed class HelperCommandDispatcher
                     timezoneId = await _executor.ReadTimezoneAsync(),
                     wfpState = wfp.State,
                     wfpDetail = wfp.Detail,
+                    gatewayReady = _gateway?.Matches(request.AdapterGuid, request.AllowLoopback) == true,
                     firewallApiOk = fw.ApiOk,
                     firewallActiveRuleCount = fw.ActiveRuleCount,
                     firewallDetail = fw.Detail,
@@ -251,6 +292,12 @@ internal sealed class HelperCommandDispatcher
             await _mutationLock.WaitAsync();
             try
             {
+                if (request.Command is "gateway-start" or "gateway-start-claude" or "gateway-stop" or "gateway-disable")
+                    return await ChangeGatewayAsync(request.Command);
+                if (request.Command is "wfp-enable" or "wfp-disable" &&
+                    _gateway is not null && (_gateway.HasSession || _gateway.Requested || _gateway.IndependentRequested) &&
+                    (request.Command == "wfp-disable" || !_gateway.Matches(request.AdapterGuid, request.AllowLoopback)))
+                    return new { ok = false, error = "托管网关禁止解绑、回环或切换到其他网卡，请先执行 gateway-disable" };
                 if (request.Command == "tcp-only-refresh")
                 {
                     var group = groupName + ".TcpOnly";
@@ -458,6 +505,55 @@ internal sealed class HelperCommandDispatcher
         catch (Exception exception)
         {
             return new { ok = false, error = exception.GetType().Name + ": " + exception.Message };
+        }
+    }
+
+    private async Task<object> ChangeGatewayAsync(string command)
+    {
+        if (_gateway is null || (!_gateway.Requested && !_gateway.IndependentRequested && !_gateway.HasSession))
+            return new { ok = false, error = "尚未选择托管网关模式" };
+        if ((command == "gateway-start-claude" && (!_gateway.IndependentRequested || _gateway.Requested)) ||
+            (command == "gateway-start" && (!_gateway.Requested || _gateway.IndependentRequested)))
+            return new { ok = false, error = "启动命令与当前网关模式不一致，已取消切换" };
+        if (_executor.FindCurrentUserClaudeProcesses().Count != 0)
+            return new { ok = false, error = "请完全退出 Claude 后再切换网关" };
+        if (command == "gateway-disable")
+        {
+            _gateway.Dispose();
+            _executor.DisableWfp();
+            return new { ok = true, detail = "托管网关已退出，WFP 已移除" };
+        }
+
+        var desktopOnly = _gateway.IndependentRequested || _gateway.Independent != null;
+        if (_gateway.Independent != null) _gateway.Dispose();
+        if (command == "gateway-stop")
+        {
+            try { _executor.BlockGatewayTraffic(desktopOnly); }
+            finally { _gateway.Dispose(); }
+            return new { ok = true, detail = "托管网关已停止，保留 WFP 全阻断" };
+        }
+
+        _executor.BlockGatewayTraffic(desktopOnly);
+        try
+        {
+            if (command == "gateway-start-claude")
+            {
+                await _gateway.StartIndependentAsync();
+                return new { ok = true, mode = "claude-only", detail = "Claude 独立网关已开启，直连及 UDP 已阻断" };
+            }
+            var id = (await _gateway.StartAsync()).ToString();
+            if (!_gateway.Matches(id, false)) throw new InvalidOperationException("托管接口未就绪");
+            var result = await _executor.EnableWfpAsync(id, [], false);
+            if (!result.Success || result.RemainingCount != 0 || !_gateway.Matches(id, false) ||
+                _executor.QueryWfpDetailed(id, false).State != "active")
+                throw new InvalidOperationException("未能确认托管网关与 WFP 绑定或旧连接未退出：" + result.Detail);
+            return new { ok = true, adapterGuid = id, detail = "托管 TUN 与 WFP 已绑定，请执行完整体检确认上游出口" };
+        }
+        catch
+        {
+            try { _executor.BlockGatewayTraffic(desktopOnly); }
+            finally { _gateway.Dispose(); }
+            throw;
         }
     }
 
@@ -693,6 +789,13 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
             targetPaths.Count,
             terminated,
             remaining);
+    }
+
+    public void BlockGatewayTraffic(bool desktopOnly)
+    {
+        var install = ClaudeInstallDiscovery.Discover(forceRefresh: true);
+        using var policy = new WfpNetworkPolicy();
+        policy.BlockAll(install.PackageFamilyName, desktopOnly ? install.ExecutablePaths : install.NetworkPaths);
     }
 
     public void DisableWfp()

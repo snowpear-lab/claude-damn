@@ -12,6 +12,8 @@
     <ApplicationIcon>Assets\claude-damn.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="WPF-UI" Version="4.3.0" />
     <ProjectReference Include="..\claude-damn.Core\claude-damn.Core.csproj" />
     <InternalsVisibleTo Include="claude-damn.Tests" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />

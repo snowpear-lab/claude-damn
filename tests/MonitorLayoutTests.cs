@@ -46,10 +46,10 @@ internal static class MonitorLayoutTests
             Checks = [checks[0] with { Id = ClaudeDamnCheckIds.LiveRoutes, Status = CheckStatus.Ok, IsCached = false }],
             Network = sample.Network with { LiveRoutes = new(0, 0, 0, 0, 0, 0, 0, true, TelemetryEnabled: true) { ControllerMode = "rule" } }
         };
-        if (MainWindow.CurrentTelemetryAudit(telemetry)?.MatchesTelemetrySetting(true) != true ||
-            MainWindow.CurrentTelemetryAudit(EvidenceFreshness.AfterTimeout(telemetry, 45000)) is not null ||
-            MainWindow.CurrentTelemetryAudit(EvidenceFreshness.AfterSingleCheckFailure(telemetry, ClaudeDamnCheckIds.LiveRoutes, 25000, true)) is not null ||
-            MainWindow.CurrentTelemetryAudit(telemetry with { Checks = [] }) is not null)
+        if (ClaudeDamn.App.Runtime.SettingsService.CurrentTelemetryAudit(telemetry)?.MatchesTelemetrySetting(true) != true ||
+            ClaudeDamn.App.Runtime.SettingsService.CurrentTelemetryAudit(EvidenceFreshness.AfterTimeout(telemetry, 45000)) is not null ||
+            ClaudeDamn.App.Runtime.SettingsService.CurrentTelemetryAudit(EvidenceFreshness.AfterSingleCheckFailure(telemetry, ClaudeDamnCheckIds.LiveRoutes, 25000, true)) is not null ||
+            ClaudeDamn.App.Runtime.SettingsService.CurrentTelemetryAudit(telemetry with { Checks = [] }) is not null)
             failures.Add("复检失败或缺少检查记录时不能展示旧的遥测核验结果");
         if (metrics.TcpCount != 0 || metrics.UdpCount is not null || metrics.UniqueIps != 1 || metrics.StunRate != "50%")
             failures.Add("监控应区分零连接和未知 UDP 端点，按不同 IP 数和 STUN 结果统计");
