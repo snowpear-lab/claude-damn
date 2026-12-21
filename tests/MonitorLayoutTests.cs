@@ -77,7 +77,7 @@ internal static class MonitorLayoutTests
         var empty = disabled.SelectRows(CheckFilter.Issues, mixed[0].Id);
         if (empty.Selected is not null || empty.Rows.Count != 0 || !empty.EmptyMessage.Contains("没有警告"))
             failures.Add("异常已消除时应清空选中项并显示提示");
-        var readings = new MonitorSnapshot(sample with
+        var readingSnapshot = new MonitorSnapshot(sample with
         {
             Network = sample.Network with
             {
@@ -85,12 +85,17 @@ internal static class MonitorLayoutTests
                 ExitWindowsTimezone = "India Standard Time",
                 IpReputation = new IpReputationRecord(report.ObservedAt, Score: 0, IsHosting: false, BlacklistCount: 0)
             }
-        }, config).Rows.ToDictionary(row => row.Check.Id);
+        }, config);
+        var readings = readingSnapshot.Rows.ToDictionary(row => row.Check.Id);
         if (readings[ClaudeDamnCheckIds.Timezone].Value != $"相差 {5.5:0.##} h" ||
             readings[ClaudeDamnCheckIds.IpRepScore].Value != "0 分" ||
             readings[ClaudeDamnCheckIds.IpRepHosting].Value != "否" ||
             readings[ClaudeDamnCheckIds.IpRepBlacklist].Value != "0 项")
             failures.Add("时差应保留半小时偏移，零风险分、零命中与否定标记应正常显示");
+        if (!readingSnapshot.IpQuality.HasResult || readingSnapshot.IpQuality.Risk != "0/100" ||
+            readingSnapshot.IpQuality.Hosting != "否" || readingSnapshot.IpQuality.Blacklist != "0 项" ||
+            MonitorSnapshot.Metrics(readingSnapshot).Last().Title != "IP 质量")
+            failures.Add("首页网络指标应汇总出口 IP 的风险分、机房属性和黑名单结果");
         var cached = new MonitorSnapshot(sample with
         {
             Checks = checks.Select(check => check.Id == ClaudeDamnCheckIds.WebRtc ? check with { IsCached = true } : check).ToArray()
@@ -152,7 +157,7 @@ internal static class MonitorLayoutTests
                 pending.PassRate != "—" || pending.Counts.Any(counter => counter.Value != "—" || counter.HasResult) ||
                 pending.Metrics.Any(metric => metric.HasResult))
                 failures.Add("未开始检测时应展示全部待检测项，不能给出推测读数");
-            if (View(disabled).Counts.Count(counter => counter.HasResult) != 1)
+            if (View(disabled).Counts.Count(counter => counter.HasResult) != 1 || View(disabled).Metrics.Last().HasResult)
                 failures.Add("状态计数为零时不应开放无结果的入口");
             if (View(expired).Ring[0] != 0 || !View(expired).Summary.Contains("超时") || View(disabled).Ring[0] != 0)
                 failures.Add("超时或全部跳过时不应绘制通过率进度");

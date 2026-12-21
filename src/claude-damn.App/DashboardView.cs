@@ -94,7 +94,9 @@ internal sealed class DashboardView
               + (snapshot.Expired > 0 ? $"  ·  过期 {snapshot.Expired} 项" : "");
         var rows = snapshot?.Rows.ToDictionary(row => row.Check.Id, StringComparer.OrdinalIgnoreCase) ?? new();
         Metrics = MonitorSnapshot.Metrics(snapshot).Select(metric =>
-            new Metric(metric, brush(metric.ToneKey), rows.ContainsKey(metric.Id))).ToArray();
+            new Metric(metric, brush(metric.ToneKey), metric.Id == ClaudeDamnCheckIds.IpRepScore
+                ? snapshot?.IpQuality.HasResult == true
+                : rows.ContainsKey(metric.Id))).ToArray();
         Item CreateItem(string id, string title)
         {
             if (!rows.Remove(id, out var row))

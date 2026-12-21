@@ -27,6 +27,17 @@ internal sealed record CheckFilter(string Title, CheckStatus? Status = null, str
 
 internal sealed record MonitorMetric(string Id, string Title, string Value, string Caption, string Description, string ToneKey = "TextBrush");
 
+internal sealed record IpQualitySnapshot(
+    bool HasResult,
+    string Address,
+    string Status,
+    string Risk,
+    string Proxy,
+    string Hosting,
+    string Blacklist,
+    string Description,
+    string ToneKey);
+
 internal sealed class MonitorSnapshot
 {
     private readonly NetworkSnapshot _network;
@@ -45,6 +56,7 @@ internal sealed class MonitorSnapshot
     public int StunOk { get; }
     public string StunRate => Percent(StunOk, StunTotal);
     public string Connections => $"TCP {Number(TcpCount)} 条 · UDP 绑定 {Number(UdpCount)} 个";
+    public IpQualitySnapshot IpQuality { get; }
     public string FirewallRules => Available(ClaudeDamnCheckIds.FirewallReadiness) && _network.FirewallApiOk
         ? $"防火墙规则 {_network.FirewallActiveRuleCount} 条" : "防火墙规则数未知";
 
@@ -83,7 +95,60 @@ internal sealed class MonitorSnapshot
             StunTotal = _network.StunResults.Count;
             StunOk = _network.StunResults.Count(result => result.Status == "ok");
         }
+        IpQuality = BuildIpQuality();
         Rows = report.Checks.Select(check => new MonitorRow(check, Reading(check, report, config), Source(check), Value(check, report))).ToArray();
+    }
+
+    private IpQualitySnapshot BuildIpQuality()
+    {
+        var checks = ClaudeDamnCheckIds.IpReputationIds
+            .Select(id => _checks.TryGetValue(id, out var check) ? check : null)
+            .Where(check => check is not null)
+            .Cast<CheckResult>()
+            .ToArray();
+        if (checks.Length == 0 || checks.All(check => check.Status == CheckStatus.Skip))
+        {
+            return new(false,
+                string.IsNullOrWhiteSpace(_network.ExitIp) ? "未启用" : _network.ExitIp,
+                checks.Length == 0 ? "待检测" : "已跳过", "—", "—", "—", "—",
+                checks.Length == 0 ? "完整检查后显示 IP 信誉与风险指标" : "IP 质量检测已关闭",
+                checks.Length == 0 ? "StatusUnknownBrush" : "StatusSkipBrush");
+        }
+
+        var record = _network.IpReputation;
+        var hasFail = checks.Any(check => check.Status == CheckStatus.Fail);
+        var hasWarn = checks.Any(check => check.Status == CheckStatus.Warn);
+        var hasUnknown = checks.Any(check => check.Status == CheckStatus.Unknown) ||
+                         checks.Any(check => State(check) is not null and not "已跳过");
+        var status = hasFail ? "高风险" : hasWarn ? "需要关注" : hasUnknown ? "未验证" : "质量良好";
+        var tone = hasFail ? "StatusErrorBrush" : hasWarn ? "StatusWarnBrush" : hasUnknown ? "StatusUnknownBrush" : "StatusOkBrush";
+        var address = string.IsNullOrWhiteSpace(_network.ExitIp) ? "出口 IP 未取得" : _network.ExitIp;
+        if (!string.IsNullOrWhiteSpace(_network.ExitCountry)) address += $" · {_network.ExitCountry}";
+        var description = checks.FirstOrDefault(check => State(check) is not null and not "已跳过") is { } unavailable
+            ? $"{State(unavailable)}，请复检"
+            : record is null
+            ? checks.FirstOrDefault(check => check.Status is CheckStatus.Fail or CheckStatus.Warn or CheckStatus.Unknown)?.Detail
+              ?? "信誉数据未返回"
+            : "风险分越低越好，点击查看完整检测证据";
+        return new(
+            true,
+            address,
+            status,
+            record?.Score is { } score ? $"{score:0.#}/100" : "未知",
+            FlagValue(record, record is null ? "未知" : "未命中"),
+            record?.IsHosting is { } hosting ? (hosting ? "是" : "否") : "未知",
+            record?.BlacklistCount is { } count ? $"{count:0.#} 项" : "未知",
+            description,
+            tone);
+    }
+
+    private static string FlagValue(IpReputationRecord? record, string empty)
+    {
+        if (record is null) return empty;
+        var flags = new[] { record.IsProxy, record.IsVpn, record.IsTor };
+        var unknown = flags.Count(flag => flag is null);
+        var hits = flags.Count(flag => flag == true);
+        return hits == 0 && unknown == 0 ? "未命中" : hits > 0 ? $"命中 {hits}" : $"未知 {unknown}";
     }
 
     private static string Number(int? value) => value?.ToString() ?? "—";
@@ -145,8 +210,10 @@ internal sealed class MonitorSnapshot
             new(ClaudeDamnCheckIds.WebRtc, "STUN 可达率", snapshot?.StunRate ?? "—",
                 snapshot?.Caption(ClaudeDamnCheckIds.WebRtc, snapshot.StunTotal == 0 ? "暂无结果" : $"{snapshot.StunOk}/{snapshot.StunTotal}") ?? waiting,
                 "成功的 STUN 探测占本轮 STUN 结果的比例", snapshot?.StunOk < snapshot?.StunTotal ? "StatusWarnBrush" : "TextBrush"),
-            new(ClaudeDamnCheckIds.IpConsistency, "48h 出口 IP", Number(snapshot?.UniqueIps), snapshot?.Caption(ClaudeDamnCheckIds.IpConsistency, snapshot.UniqueIps.HasValue ? "不同地址" : "暂无记录") ?? waiting,
-                "过去 48 小时记录的不同出口 IP 数量")
+            new(ClaudeDamnCheckIds.IpRepScore, "IP 质量", snapshot?.IpQuality.Risk ?? "—",
+                snapshot is null ? waiting : $"{snapshot.IpQuality.Status} · {snapshot.IpQuality.Proxy}",
+                snapshot?.IpQuality.Description ?? "当前出口 IP 的风险分、代理标记、机房属性和黑名单结果",
+                snapshot?.IpQuality.ToneKey ?? "StatusUnknownBrush")
         };
     }
 
