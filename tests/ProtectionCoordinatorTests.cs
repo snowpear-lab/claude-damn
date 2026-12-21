@@ -231,6 +231,7 @@ internal static class ProtectionCoordinatorTests
 
         public IReadOnlyList<(string Command, string? TimezoneId)> Calls => _calls;
         public List<string> Commands => _calls.Select(c => c.Command).ToList();
+        public string? FailCommand { get; set; }
         public void Clear() => _calls.Clear();
 
         public Task<HelperCallResult> SendAsync(string command, ClaudeDamnReport? report, string? timezoneId = null,
@@ -238,6 +239,7 @@ internal static class ProtectionCoordinatorTests
             int? timeoutMs = null, CancellationToken cancellationToken = default)
         {
             _calls.Add((command, timezoneId));
+            if (command == FailCommand) return Task.FromResult(new HelperCallResult(false, "模拟助手失败", "unknown"));
             return Task.FromResult(new HelperCallResult(true, "ok", "off"));
         }
 

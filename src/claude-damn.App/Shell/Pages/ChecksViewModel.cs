@@ -13,7 +13,26 @@ internal sealed record CheckFilterOption(CheckFilter Filter, string Title, int? 
     public string CountText => Count?.ToString() ?? string.Empty;
 }
 
-internal sealed record CheckItem(string Id, string Title, string Status, string Reading, Tone Tone, bool Blocking, string Group);
+internal sealed partial class CheckItem(string id, string title, string status, string reading, Tone tone, bool blocking, string group)
+    : ObservableObject
+{
+    public string Id { get; } = id;
+    public string Group { get; } = group;
+    [ObservableProperty] private string _title = title;
+    [ObservableProperty] private string _status = status;
+    [ObservableProperty] private string _reading = reading;
+    [ObservableProperty] private Tone _tone = tone;
+    [ObservableProperty] private bool _blocking = blocking;
+
+    public void UpdateFrom(CheckItem next)
+    {
+        Title = next.Title;
+        Status = next.Status;
+        Reading = next.Reading;
+        Tone = next.Tone;
+        Blocking = next.Blocking;
+    }
+}
 
 internal sealed record CheckDetail(
     string Id,
@@ -206,6 +225,7 @@ internal sealed partial class ChecksViewModel : ObservableObject, IDisposable
     }
 
     public ICollectionView Items { get; }
+    public event Action<CheckItem>? RevealSelection;
 
     public bool HasDetail => Detail is not null;
 
@@ -229,7 +249,7 @@ internal sealed partial class ChecksViewModel : ObservableObject, IDisposable
             !monitor.SelectRows(_filter, id).Rows.Any(row => string.Equals(row.Check.Id, id, StringComparison.OrdinalIgnoreCase)))
             _filter = CheckFilter.All;
         IsLiveTab = false;
-        RebuildList();
+        RebuildList(revealSelection: true);
     }
 
     [RelayCommand]
@@ -237,7 +257,7 @@ internal sealed partial class ChecksViewModel : ObservableObject, IDisposable
     {
         if (option is null || option.Filter == _filter) return;
         _filter = option.Filter;
-        RebuildList();
+        RebuildList(revealSelection: true);
     }
 
     [RelayCommand]
@@ -295,17 +315,26 @@ internal sealed partial class ChecksViewModel : ObservableObject, IDisposable
 
     partial void OnIsLiveTabChanged(bool value) => RefreshTabs();
 
-    private void RebuildList()
+    private void RebuildList(bool revealSelection = false)
     {
         var state = _coordinator.State;
         var (items, selectedId, summary, empty) = ChecksComposer.Items(state.Monitor, _filter, _selectedId, state.EmptyChecksMessage);
         _updating = true;
         try
         {
-            _items.Clear();
-            foreach (var item in items) _items.Add(item);
+            // Keep the list containers and keyboard focus while readings change.
+            if (_items.Count == items.Count && _items.Zip(items).All(pair =>
+                    pair.First.Id == pair.Second.Id && pair.First.Group == pair.Second.Group))
+            {
+                for (var i = 0; i < items.Count; i++) _items[i].UpdateFrom(items[i]);
+            }
+            else
+            {
+                _items.Clear();
+                foreach (var item in items) _items.Add(item);
+            }
             _selectedId = selectedId ?? _selectedId;
-            SelectedItem = items.FirstOrDefault(item => item.Id == selectedId);
+            SelectedItem = _items.FirstOrDefault(item => item.Id == selectedId);
         }
         finally
         {
@@ -317,6 +346,7 @@ internal sealed partial class ChecksViewModel : ObservableObject, IDisposable
         EmptyMessage = empty;
         IsEmpty = items.Count == 0;
         RefreshDetail();
+        if (revealSelection && SelectedItem is { } selected) RevealSelection?.Invoke(selected);
     }
 
     private void RefreshDetail()

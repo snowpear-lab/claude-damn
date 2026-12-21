@@ -107,9 +107,8 @@ internal sealed class TrayHost : INotifier, IDisposable
         _compactWindow.Top = Math.Max(workArea.Top + 8, workArea.Bottom - _compactWindow.Height - 16);
     }
 
-    private static System.Drawing.Icon LoadTrayIcon()
-    {
-        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "claude-damn.ico");
-        return File.Exists(iconPath) ? new System.Drawing.Icon(iconPath) : System.Drawing.SystemIcons.Shield;
-    }
+    internal static string IconPath { get; } = Path.Combine(AppContext.BaseDirectory, "Assets", "claude-damn.ico");
+
+    private static System.Drawing.Icon LoadTrayIcon() =>
+        File.Exists(IconPath) ? new System.Drawing.Icon(IconPath) : System.Drawing.SystemIcons.Shield;
 }

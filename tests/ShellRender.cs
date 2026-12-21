@@ -2,6 +2,7 @@ using ClaudeDamn.App.Runtime;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -144,7 +145,7 @@ internal static class ShellRender
                                     }, state.Config));
                                 }
                                 state.RenderRevision++;
-                            });
+                            }, verify: VerifyProtectionSwitchAsync);
                         var partial = await FullReportAsync(new ExtendedFakeProbe
                         {
                             IpReputation = clean with { Score = 17, BlacklistCount = null }
@@ -161,7 +162,7 @@ internal static class ShellRender
                             activity: false, window => { window.Width = window.MinWidth; window.Height = window.MinHeight; },
                             verify: VerifyRingAsync);
                         await RenderAsync(Path.Combine(outputFolder, "checks-ok.png"), (_, _, _) => Task.FromResult(healthy), activity: false,
-                            window => window.Navigate("Checks"));
+                            window => window.Navigate("Checks"), verify: VerifyCheckScrollAsync);
 
                         var blockedProbe = new ExtendedFakeProbe { ExitCountry = "HK", ExitIp = "198.51.100.7" };
                         var blocked = await FullReportAsync(blockedProbe, withClaude: true);
@@ -319,6 +320,75 @@ internal static class ShellRender
             setup.Writes != 0 || window.Coordinator.State.Config.IndependentGatewayEnabled)
             throw new InvalidOperationException("识别上游应回填端口，待用户确认后再保存");
         Console.WriteLine("[render] gateway setup controls verified");
+    }
+
+    private static async Task VerifyProtectionSwitchAsync(ShellWindow window)
+    {
+        var page = Descendants<StatusPage>(window).Single();
+        var prompted = false;
+        using var settings = new SettingsViewModel(window.Coordinator, (_, _) => { prompted = true; return false; });
+        page.ProtectionBar.DataContext = settings;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var toggle = page.WfpSwitch;
+        var click = typeof(ToggleButton).GetMethod("OnClick", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!;
+        click.Invoke(toggle, null);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (!prompted || toggle.IsChecked != false)
+            throw new InvalidOperationException("取消后首页 WFP 开关应恢复到已保存状态");
+        settings.Form.ExpectedCountry = "JP";
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (toggle.IsEnabled) throw new InvalidOperationException("设置页有草稿时首页开关应禁用");
+        page.ProtectionBar.DataContext = window.Settings;
+        Console.WriteLine("[render] overview switch verified");
+    }
+
+    private static async Task VerifyCheckScrollAsync(ShellWindow window)
+    {
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var list = Descendants<ChecksPage>(window).Single().CheckList;
+        var scroll = Descendants<System.Windows.Controls.ScrollViewer>(list).Single();
+        var state = window.Coordinator.State;
+        var original = state.Monitor!;
+        var first = window.Checks.Items.Cast<CheckItem>().First();
+        list.SelectedItem = first;
+        scroll.ScrollToTop();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        scroll.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) { RoutedEvent = Mouse.MouseWheelEvent });
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Console.WriteLine($"[render] wheel={scroll.VerticalOffset}, viewport={scroll.ViewportHeight}, extent={scroll.ExtentHeight}");
+        if (SystemParameters.WheelScrollLines is > 0 and <= 5 &&
+            (scroll.VerticalOffset <= 0 || scroll.VerticalOffset >= scroll.ViewportHeight))
+            throw new InvalidOperationException("滚轮一格不应跳过整页检查项");
+
+        scroll.ScrollToTop();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var track = Descendants<Track>(scroll).Single(t => t.Orientation == System.Windows.Controls.Orientation.Vertical);
+        var distance = (track.ActualHeight - track.Thumb.ActualHeight) * 0.7;
+        track.Thumb.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+        track.Thumb.RaiseEvent(new DragDeltaEventArgs(0, distance) { RoutedEvent = Thumb.DragDeltaEvent });
+        track.Thumb.RaiseEvent(new DragCompletedEventArgs(0, distance, false) { RoutedEvent = Thumb.DragCompletedEvent });
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var target = scroll.VerticalOffset;
+        Console.WriteLine($"[render] thumb 70%: {target} / {scroll.ScrollableHeight}");
+        if (target <= 0 || Math.Abs(target - scroll.ScrollableHeight * 0.7) > 3)
+            throw new InvalidOperationException("拖动检查列表滚动条未到达指定位置");
+        foreach (var snapshot in new[] { original, new ClaudeDamn.App.MonitorSnapshot(
+                     EvidenceFreshness.AfterTimeout(state.Presented!, 45000), state.Config), original })
+        {
+            state.Monitor = snapshot;
+            state.RenderRevision++;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (Math.Abs(scroll.VerticalOffset - target) > 1 || list.SelectedItem != first || window.Checks.SelectedItem != first)
+                throw new InvalidOperationException($"刷新后检查列表发生跳动或丢失选择 {target} → {scroll.VerticalOffset}");
+            if (first.Status != window.Checks.Detail?.Status || first.Reading != window.Checks.Detail.Reading)
+                throw new InvalidOperationException("刷新后检查列表读数应与详情一致");
+        }
+        window.Checks.Select(first.Id);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (scroll.VerticalOffset > 60) throw new InvalidOperationException("主动打开检查项应定位到目标行");
+        scroll.ScrollToTop();
+        Console.WriteLine("[render] checks scroll verified");
     }
 
     // Drive the same visible ring through a reversal and a missing result, then restore the report.

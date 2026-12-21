@@ -83,7 +83,9 @@
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="检查项">
                         <ListBox.Template>
                             <ControlTemplate TargetType="ListBox">
-                                <ScrollViewer Focusable="False" Padding="4,6,4,10">
+                                <!-- Logical scrolling treats each entire group as one scroll step. -->
+                                <ScrollViewer Focusable="False" Padding="4,6,4,10" CanContentScroll="False"
+                                              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                                     <ItemsPresenter/>
                                 </ScrollViewer>
                             </ControlTemplate>

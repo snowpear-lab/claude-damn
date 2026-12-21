@@ -332,9 +332,13 @@ internal sealed partial class SettingsViewModel : ObservableObject, IDisposable
         {
             case nameof(AppState.IsBusy) or nameof(AppState.Exiting):
                 OnPropertyChanged(nameof(Idle));
+                ToggleProtectionCommand.NotifyCanExecuteChanged();
                 NotifyCommands();
                 break;
             case nameof(AppState.RenderRevision) or nameof(AppState.Config):
+                if (e.PropertyName == nameof(AppState.Config)) QuickError = string.Empty;
+                OnPropertyChanged(nameof(Quick));
+                ToggleProtectionCommand.NotifyCanExecuteChanged();
                 RefreshTelemetry();
                 break;
         }

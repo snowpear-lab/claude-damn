@@ -12,6 +12,62 @@ internal static class SettingsViewTests
     {
         FormRoundTrip(failures);
         await ProtectionCoordinatorTests.OnDispatcherAsync(() => SaveThroughCoordinatorAsync(failures));
+        await ProtectionCoordinatorTests.OnDispatcherAsync(() => OverviewProtectionAsync(failures));
+    }
+
+    private static async Task OverviewProtectionAsync(ICollection<string> failures)
+    {
+        var folder = Directory.CreateTempSubdirectory("cdg-overview-");
+        try
+        {
+            var helper = new ProtectionCoordinatorTests.FakeHelper();
+            var checks = new ProtectionCoordinatorTests.FakeChecks();
+            var services = ProtectionCoordinatorTests.FakeServices(folder.FullName, helper, checks);
+            var store = services.ConfigStore;
+            var config = store.Save(new ClaudeDamnConfig(ExpectedExitCountry: "US"));
+            var report = await new ClaudeDamnCheckEngine(new ExtendedFakeProbe(), new FakeInspector())
+                .RunAsync(config, true, CancellationToken.None);
+            checks.Always = (_, _, _) => Task.FromResult(report with { ProtectedProcesses = [] });
+            using var coordinator = new ProtectionCoordinator(new ProtectionCoordinatorTests.SilentPrompt(),
+                Dispatcher.CurrentDispatcher, services);
+            var confirm = false;
+            using var settings = new SettingsViewModel(coordinator, (_, _) => confirm);
+            var toggle = settings.ToggleProtectionCommand;
+            await toggle.ExecuteAsync("Wfp");
+            if (store.Load().WfpStrictEnabled || helper.Commands.Count != 0 || toggle.CanExecute("Loopback"))
+                failures.Add("取消首页 WFP 开启不得写入配置或应用规则，未启用时不得单独放行回环");
+            confirm = true;
+            await toggle.ExecuteAsync("Wfp");
+            if (!store.Load().WfpStrictEnabled || !settings.Form.WfpStrict || !settings.Quick.Wfp ||
+                !helper.Commands.Contains("wfp-enable") || settings.IsDirty || settings.Quick.WfpStatus == "已生效")
+                failures.Add("首页开启 WFP 应同步设置页并应用规则，不得把未核验的锁标为已生效");
+            helper.Clear();
+            await toggle.ExecuteAsync("Loopback");
+            if (!settings.Form.WfpLoopback || !store.Load().WfpAllowLoopback || !helper.Commands.Contains("wfp-enable"))
+                failures.Add("首页切换回环应重新应用 WFP");
+            await toggle.ExecuteAsync("TcpOnly");
+            await toggle.ExecuteAsync("TcpOnly");
+            if (store.Load().TcpOnlyEnabled || !helper.Commands.Contains("tcp-only-enable") ||
+                !helper.Commands.Contains("tcp-only-disable")) failures.Add("首页 TCP-only 应应用和清理独立规则");
+            helper.FailCommand = "wfp-disable";
+            await toggle.ExecuteAsync("Wfp");
+            if (!store.Load().WfpStrictEnabled || !settings.HasQuickNotice || !settings.Quick.Wfp)
+                failures.Add("移除 WFP 失败时应保留严格配置并提示");
+            helper.FailCommand = null;
+            await toggle.ExecuteAsync("Wfp");
+            if (store.Load().WfpStrictEnabled || settings.Form.WfpStrict || settings.HasQuickNotice)
+                failures.Add("首页移除 WFP 成功后应关闭严格检查并同步表单");
+            settings.Form.ExpectedCountry = "JP";
+            if (toggle.CanExecute("Wfp") || toggle.CanExecute("TcpOnly") || !settings.HasQuickNotice)
+                failures.Add("首页不得覆盖未保存的设置草稿");
+            settings.DiscardCommand.Execute(null);
+            store.Save(config with { IndependentGatewayEnabled = true, WfpStrictEnabled = true });
+            coordinator.SyncExternalConfigIfChanged();
+            if (toggle.CanExecute("Wfp") || toggle.CanExecute("Loopback") || !settings.Quick.Wfp)
+                failures.Add("网关运行时不得通过首页移除 WFP 或放行回环");
+            await coordinator.ExitAsync();
+        }
+        finally { folder.Delete(true); }
     }
 
     private static void FormRoundTrip(ICollection<string> failures)

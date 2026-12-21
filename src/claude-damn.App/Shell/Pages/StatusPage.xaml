@@ -47,6 +47,48 @@
                 </StackPanel>
             </Border>
 
+            <Border x:Name="ProtectionBar" Style="{StaticResource ShellCard}" Margin="0,0,0,14" Padding="0,12">
+                <StackPanel>
+                    <UniformGrid Columns="3">
+                        <DockPanel Margin="20,0">
+                            <ui:ToggleSwitch x:Name="WfpSwitch" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                AutomationProperties.Name="WFP 出站锁" IsChecked="{Binding Quick.Wfp, Mode=OneWay}"
+                                Command="{Binding ToggleProtectionCommand}" CommandParameter="Wfp"
+                                ToolTip="限制 Claude 只能通过指定的网络出口连接"/>
+                            <StackPanel>
+                                <TextBlock Text="WFP 出站锁" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Quick.WfpStatus}" Style="{StaticResource ShellCaption}" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <Border BorderBrush="{StaticResource ShellDividerBrush}" BorderThickness="1,0" Padding="20,0">
+                            <DockPanel>
+                                <ui:ToggleSwitch DockPanel.Dock="Right" VerticalAlignment="Center"
+                                    AutomationProperties.Name="仅限 TCP" IsChecked="{Binding Quick.TcpOnly, Mode=OneWay}"
+                                    Command="{Binding ToggleProtectionCommand}" CommandParameter="TcpOnly"
+                                    ToolTip="单独阻断 Claude 的出站 UDP，可能影响通话和 QUIC"/>
+                                <StackPanel>
+                                    <TextBlock Text="仅限 TCP" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Quick.TcpStatus}" Style="{StaticResource ShellCaption}" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <DockPanel Margin="20,0">
+                            <ui:ToggleSwitch DockPanel.Dock="Right" VerticalAlignment="Center"
+                                AutomationProperties.Name="允许本机回环" IsChecked="{Binding Quick.Loopback, Mode=OneWay}"
+                                Command="{Binding ToggleProtectionCommand}" CommandParameter="Loopback"
+                                ToolTip="允许 Claude 访问本机 MCP 和代理服务"/>
+                            <StackPanel>
+                                <TextBlock Text="允许本机回环" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Quick.LoopbackStatus}" Style="{StaticResource ShellCaption}" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </UniformGrid>
+                    <TextBlock Text="{Binding QuickNotice}" TextWrapping="Wrap" Margin="20,10,20,0" FontSize="12"
+                               Foreground="{StaticResource ShellWarnBrush}" AutomationProperties.LiveSetting="Polite"
+                               Visibility="{Binding HasQuickNotice, Converter={StaticResource BoolToVisibility}}"/>
+                </StackPanel>
+            </Border>
+
             <local:GatewayPanel/>
             <Grid Margin="0,16,0,0">
                 <Grid.ColumnDefinitions>

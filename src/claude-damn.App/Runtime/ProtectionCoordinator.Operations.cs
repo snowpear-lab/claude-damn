@@ -653,14 +653,21 @@ internal sealed partial class ProtectionCoordinator
         ClaudeDamnConfig uiCandidate,
         ClaudeDamnConfig uiBaseline,
         bool fromDraft,
-        Action<SettingsMessage> report) => RunExclusiveAsync("正在保存设置并重新检查…", async () =>
+        Action<SettingsMessage> report,
+        bool quickProtection = false) => RunExclusiveAsync("正在保存设置并重新检查…", async () =>
     {
         void TelemetryNotice(string message, bool success = false) =>
             report(new SettingsMessage(message, success ? "StatusOkBrush" : "StatusWarnBrush", SettingsMessageTarget.Both));
 
+        var removedLock = false;
         try
         {
             var latestDisk = _configStore.Load(out var diskFingerprint);
+            if (quickProtection && (diskFingerprint != _configFingerprint || uiBaseline != _config))
+            {
+                SyncExternalConfigIfChanged();
+                throw new InvalidOperationException("配置已变化，请核对当前开关后重试。");
+            }
             var previousWfpStrict = latestDisk.WfpStrictEnabled;
             var previousWfpLoopback = latestDisk.WfpAllowLoopback;
 
@@ -697,6 +704,17 @@ internal sealed partial class ProtectionCoordinator
                     return;
                 }
             }
+            // Only the overview explicitly confirms removal of the live lock. The settings
+            // form can still change strict verification independently of installed rules.
+            if (quickProtection && previousWfpStrict && !candidate.WfpStrictEnabled)
+            {
+                var removed = await SendHelperAsync("wfp-disable", null);
+                if (!removed.Success)
+                    throw new InvalidOperationException($"未确认移除 WFP 出站锁，已保留严格检查。{removed.Detail}");
+                removedLock = true;
+                if (!_configStore.IsCurrent(diskFingerprint))
+                    throw new InvalidOperationException("配置已变化，请立即核对防护状态。");
+            }
             var (savedConfig, tcpOnlyNotice) = await SettingsService.SaveConfigWithTcpOnlyTransitionAsync(
                 latestDisk,
                 candidate,
@@ -706,7 +724,7 @@ internal sealed partial class ProtectionCoordinator
             RecordNetworkEvent(NetworkEventKind.SettingsChanged);
             _configFingerprint = _configStore.CaptureFingerprint();
             _timer.Interval = SettingsService.MonitorInterval(_config);
-            ConfigLoaded?.Invoke(_config, true);
+            ConfigLoaded?.Invoke(_config, !quickProtection);
             if (!string.IsNullOrEmpty(tcpOnlyNotice) && tcpOnlyNotice.Contains("未确认", StringComparison.Ordinal))
             {
                 AppendToolOutput("[警告] " + tcpOnlyNotice.TrimStart('；'));
@@ -729,6 +747,7 @@ internal sealed partial class ProtectionCoordinator
                 AppendToolOutput("[桌面遥测] " + repair.Message);
             }
             var wfpNotice = string.Empty;
+            string? protectionWarning = null;
             if (_config.WfpStrictEnabled &&
                 (!previousWfpStrict || previousWfpLoopback != _config.WfpAllowLoopback))
             {
@@ -741,13 +760,22 @@ internal sealed partial class ProtectionCoordinator
                         adapterGuid: currentReport!.Network.AdapterGuid,
                         allowLoopback: _config.WfpAllowLoopback);
                     wfpNotice = wfpRes.Success ? "；WFP 出站锁已自动应用" : $"；WFP 应用失败（{wfpRes.Detail}）";
+                    if (!wfpRes.Success) protectionWarning = $"WFP 应用失败：{wfpRes.Detail}";
                 }
+                else protectionWarning = "未检测到在线 VPN/TUN 网卡，请连接后在诊断工具中刷新 WFP。";
             }
 
             report(new SettingsMessage($"✓ 设置已保存至 config.json{tcpOnlyNotice}{wfpNotice}，正在重新执行完整检查…",
                 "StatusOkBrush", SettingsMessageTarget.Settings));
             _logger.LogAction("save-config", "ok", 0, enabled: _config.LoggingEnabled);
             var fresh = await RunCheckAsync(true);
+            if (quickProtection)
+            {
+                if (tcpOnlyNotice.Contains("未确认", StringComparison.Ordinal))
+                    protectionWarning = tcpOnlyNotice.TrimStart('；');
+                if (protectionWarning is not null)
+                    report(new SettingsMessage($"设置已保存。{protectionWarning}", "StatusWarnBrush", SettingsMessageTarget.Settings));
+            }
             if (telemetry is not null)
             {
                 var (result, verified) = SettingsService.DescribeTelemetryResult(telemetry, repair, savedConfig, fresh);
@@ -759,7 +787,9 @@ internal sealed partial class ProtectionCoordinator
         }
         catch (Exception ex)
         {
-            report(new SettingsMessage($"✕ 保存失败：{ex.Message}", "StatusErrorBrush", SettingsMessageTarget.Settings));
+            var prefix = removedLock ? "WFP 锁已移除，请立即核对防护状态。" : string.Empty;
+            report(new SettingsMessage($"{prefix}保存失败：{ex.Message}", "StatusErrorBrush", SettingsMessageTarget.Settings));
+            if (removedLock) await RunCheckAsync(true);
         }
     });
 

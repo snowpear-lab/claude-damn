@@ -1,6 +1,7 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Media.Imaging;
 using ClaudeDamn.App.Runtime;
 using ClaudeDamn.App.Shell.Pages;
 using ClaudeDamn.Core;
@@ -34,6 +35,15 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     internal ShellWindow(CoordinatorServices? services)
     {
         InitializeComponent();
+        if (System.IO.File.Exists(TrayHost.IconPath))
+        {
+            var icon = new BitmapImage();
+            icon.BeginInit();
+            icon.UriSource = new Uri(TrayHost.IconPath, UriKind.Absolute);
+            icon.CacheOption = BitmapCacheOption.OnLoad;
+            icon.EndInit();
+            BrandIcon.Source = icon;
+        }
         _saveAppearance = services is null;
         RefreshAppearanceButton();
         NavStatus.IsChecked = true;
@@ -53,7 +63,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
 
         _pages = new ShellPageProvider(new Dictionary<string, Func<object>>
         {
-            ["Status"] = () => new StatusPage(_statusViewModel),
+            ["Status"] = () => new StatusPage(_statusViewModel, _settingsViewModel),
             ["Checks"] = () => new ChecksPage(_checksViewModel),
             ["Accounts"] = () => new AccountsPage(_accountsViewModel),
             ["Tools"] = () => new ToolsPage(_toolsViewModel),
@@ -170,8 +180,8 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
 
     private void OpenCheck(string id)
     {
-        _checksViewModel.Select(id);
         Navigate("Checks");
+        _checksViewModel.Select(id);
     }
 
     private void Nav_Checked(object sender, RoutedEventArgs e)

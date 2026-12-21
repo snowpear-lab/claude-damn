@@ -49,9 +49,9 @@
         </ui:TitleBar>
 
         <!-- Brand (drawn over the title bar, does not block dragging) -->
-        <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="22,0,0,0" VerticalAlignment="Center"
+        <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center"
                     IsHitTestVisible="False">
-            <Path Style="{StaticResource RelayLogo}"/>
+            <Image x:Name="BrandIcon" Width="38" Height="38" RenderOptions.BitmapScalingMode="HighQuality"/>
             <TextBlock Text="claude-damn" Margin="10,0,0,0" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
         </StackPanel>
 
