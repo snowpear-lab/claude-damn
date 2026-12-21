@@ -94,7 +94,7 @@ internal static class MonitorLayoutTests
             failures.Add("时差应保留半小时偏移，零风险分、零命中与否定标记应正常显示");
         if (!readingSnapshot.IpQuality.HasResult || readingSnapshot.IpQuality.Risk != "0/100" ||
             readingSnapshot.IpQuality.Hosting != "否" || readingSnapshot.IpQuality.Blacklist != "0 项" ||
-            MonitorSnapshot.Metrics(readingSnapshot).Last().Title != "IP 质量")
+            !MonitorSnapshot.Metrics(readingSnapshot).Any(metric => metric.Title == "IP 质量"))
             failures.Add("首页网络指标应汇总出口 IP 的风险分、机房属性和黑名单结果");
         var cached = new MonitorSnapshot(sample with
         {
@@ -305,6 +305,8 @@ internal static class MonitorLayoutTests
                         tab.TranslatePoint(new Point(tab.ActualWidth, 0), grid).X > grid.ColumnDefinitions[0].ActualWidth))
                     failures.Add($"{size} 下侧边导航不可用");
                 if (strip.Items.Count != 4 || !Children<TextBlock>(strip).Any(block => block.Text == "50%") ||
+                    !Children<TextBlock>(strip).Any(block => block.Text == "IP 质量") ||
+                    !Children<Border>(strip).Any(border => border.BorderThickness.Left > 0 && border.ActualHeight >= 25) ||
                     ((ItemsControl)grid.FindName("StatusCounts")).Items.Count != 5 ||
                     ((TextBlock)grid.FindName("PassRateText")).Text != complete.PassRate)
                     failures.Add($"{size} 下未显示各状态数量、通过率和网络指标");

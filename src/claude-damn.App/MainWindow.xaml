@@ -156,19 +156,33 @@
                                             </ItemsControl.ItemsPanel>
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
-                                                    <Button Style="{StaticResource DashboardActionStyle}" Padding="5,2" Tag="{Binding Reading.Id}"
-                                                            ToolTip="{Binding Description}" AutomationProperties.Name="{Binding Description}"
-                                                            IsEnabled="{Binding HasResult}" Click="DashboardCheck_Click">
-                                                        <StackPanel>
-                                                            <TextBlock Text="{Binding Reading.Title}" Style="{StaticResource MetricLabelTextStyle}"/>
-                                                            <DockPanel>
-                                                                <TextBlock Text="{Binding Reading.Value}" Style="{StaticResource MetricValueTextStyle}" Foreground="{Binding Tone}"/>
-                                                                <TextBlock Text="{Binding Reading.Caption}" Style="{StaticResource MetricStatusTextStyle}" VerticalAlignment="Center" Margin="7,3,0,0"/>
-                                                            </DockPanel>
-                                                        </StackPanel>
-                                                    </Button>
+                                                    <Grid>
+                                                        <Border x:Name="MetricTile" BorderBrush="Transparent" BorderThickness="0" CornerRadius="8" IsHitTestVisible="False"/>
+                                                        <Button Style="{StaticResource DashboardActionStyle}" Padding="5,2" Tag="{Binding Reading.Id}"
+                                                                ToolTip="{Binding Description}" AutomationProperties.Name="{Binding Description}"
+                                                                IsEnabled="{Binding HasResult}" Click="DashboardCheck_Click">
+                                                            <StackPanel>
+                                                                <TextBlock Text="{Binding Reading.Title}" Style="{StaticResource MetricLabelTextStyle}"/>
+                                                                <DockPanel>
+                                                                    <TextBlock Text="{Binding Reading.Value}" Style="{StaticResource MetricValueTextStyle}" Foreground="{Binding Tone}"/>
+                                                                    <TextBlock Text="{Binding Reading.Caption}" Style="{StaticResource MetricStatusTextStyle}" VerticalAlignment="Center" Margin="7,3,0,0"/>
+                                                                </DockPanel>
+                                                            </StackPanel>
+                                                        </Button>
+                                                    </Grid>
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
+                                            <ItemsControl.Resources>
+                                                <Style TargetType="Border">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Reading.Id}" Value="ip-rep-score">
+                                                            <Setter Property="Background" Value="{StaticResource StatusUnknownBackgroundBrush}"/>
+                                                            <Setter Property="BorderBrush" Value="{StaticResource BrandBrush}"/>
+                                                            <Setter Property="BorderThickness" Value="1"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </ItemsControl.Resources>
                                         </ItemsControl>
                                     </Border>
                                 </Grid>
