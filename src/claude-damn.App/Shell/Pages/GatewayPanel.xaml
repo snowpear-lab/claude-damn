@@ -93,8 +93,9 @@
                     <TextBlock Text="{Binding Client}" Style="{StaticResource NodeDetail}"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2">
-                    <Border Style="{StaticResource NodeIcon}" Background="{StaticResource ShellTextBrush}">
-                        <ui:SymbolIcon Symbol="Shield24" FontSize="23" Foreground="{StaticResource ShellCardBrush}"/>
+                    <Border Style="{StaticResource NodeIcon}">
+                        <Image x:Name="GatewayIcon" Width="40" Height="40" Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
                     </Border>
                     <TextBlock Text="{Binding Gateway}" Style="{StaticResource NodeName}"/>
                     <TextBlock Text="{Binding Address}" Style="{StaticResource NodeDetail}" FontFamily="{StaticResource ShellMonoFont}"/>

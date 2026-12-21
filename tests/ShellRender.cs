@@ -42,6 +42,8 @@ internal static class ShellRender
                         void ShowFlow(ShellWindow window)
                         {
                             var panel = Descendants<GatewayPanel>(window).Single();
+                            if (panel.GatewayIcon.Source is not BitmapSource)
+                                throw new InvalidOperationException("流量路径中间应显示橙发人物盾牌图标");
                             var now = DateTimeOffset.UtcNow;
                             var flow = new GatewayFlow(Guid.NewGuid(), now, 19, 3, 18, 1, 102401, 850006, 82,
                                 [new(now, 19, "已连接", "域名 · TCP 443", 82), new(now, 19, "连接上游", "域名 · TCP 443", null),

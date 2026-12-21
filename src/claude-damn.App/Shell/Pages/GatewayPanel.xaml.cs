@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Media.Imaging;
 using ClaudeDamn.App.Runtime;
 using ClaudeDamn.Core;
 
@@ -127,6 +128,15 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
     public GatewayPanel()
     {
         InitializeComponent();
+        if (System.IO.File.Exists(TrayHost.IconPath))
+        {
+            var icon = new BitmapImage();
+            icon.BeginInit();
+            icon.UriSource = new Uri(TrayHost.IconPath, UriKind.Absolute);
+            icon.CacheOption = BitmapCacheOption.OnLoad;
+            icon.EndInit();
+            GatewayIcon.Source = icon;
+        }
         Port.TextChanged += (_, _) => SetupNote.Text = "";
         IsVisibleChanged += (_, _) => Refresh();
         DataContextChanged += (_, _) => Refresh();
