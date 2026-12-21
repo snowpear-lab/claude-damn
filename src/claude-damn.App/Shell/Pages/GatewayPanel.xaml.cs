@@ -128,14 +128,17 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
     public GatewayPanel()
     {
         InitializeComponent();
-        if (System.IO.File.Exists(TrayHost.IconPath))
+        var brandPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "claude-damn-icon.png");
+        if (System.IO.File.Exists(brandPath))
         {
-            var icon = new BitmapImage();
-            icon.BeginInit();
-            icon.UriSource = new Uri(TrayHost.IconPath, UriKind.Absolute);
-            icon.CacheOption = BitmapCacheOption.OnLoad;
-            icon.EndInit();
-            GatewayIcon.Source = icon;
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.UriSource = new Uri(brandPath, UriKind.Absolute);
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.CreateOptions = BitmapCreateOptions.PreservePixelFormat;
+            image.EndInit();
+            image.Freeze();
+            GatewayIcon.Source = image;
         }
         Port.TextChanged += (_, _) => SetupNote.Text = "";
         IsVisibleChanged += (_, _) => Refresh();
