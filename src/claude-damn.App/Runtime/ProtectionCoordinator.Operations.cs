@@ -61,39 +61,95 @@ internal sealed partial class ProtectionCoordinator
         return result.Flow;
     }
 
-    public Task<bool> ChangeIndependentAsync(bool enable) => RunExclusiveAsync("正在切换 Claude 独立网关…", async () =>
+    public IGatewaySetup Gateway => _services.Gateway;
+
+    public async Task<bool> ChangeIndependentAsync(bool enable, GatewayUpstream? local = null)
+    {
+        var changed = false;
+        await RunExclusiveAsync("正在检查独立网关配置…", async () =>
+            changed = await ChangeIndependentCoreAsync(enable, local));
+        return changed;
+    }
+
+    private async Task<bool> ChangeIndependentCoreAsync(bool enable, GatewayUpstream? local)
     {
         try
         {
             SyncExternalConfigIfChanged();
             if (_config.ManagedGatewayEnabled)
                 throw new InvalidOperationException("请先使用 gateway-disable 停用系统 TUN。");
+            var before = _configFingerprint;
             if ((await Task.Run(_services.FindClaudeProcesses)).Count != 0)
                 throw new InvalidOperationException("请完全退出 Claude 后再切换。");
-            if (enable && _services.WatchSystem && !System.IO.File.Exists(System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "claude-damn", "Gateway", "gateway.json")))
-                throw new InvalidOperationException("未找到上游配置。请先在管理员 PowerShell 运行 install-gateway.ps1 -ClaudeOnly，指定 SOCKS5 地址与端口。");
-            if (!_prompt.Confirm(enable ? "启用 Claude 独立网关" : "停用 Claude 独立网关",
-                enable ? "只允许 Claude 访问本机专用 TCP 端口。UDP、QUIC、其他回环和直连将被阻断。独立模式采用专用检查，不执行原 TUN 体检。是否继续？"
-                    : "停用会移除 Claude 的 WFP 出站锁。请在恢复原 VPN 后重新绑定 WFP，再启动 Claude。是否继续？")) return;
-            if (!_configStore.IsCurrent(_configFingerprint)) throw new InvalidOperationException("配置已改变，请重试。");
+            var candidate = _config with { IndependentGatewayEnabled = enable, WfpStrictEnabled = true, WfpAllowLoopback = false };
+            GatewayUpstream? saved = null;
+            GatewayUpstream? profile = null;
+            var notice = "";
             if (enable)
             {
-                _configStore.Save(_config with { IndependentGatewayEnabled = true, WfpStrictEnabled = true, WfpAllowLoopback = false }, true);
+                ClaudeDamnConfigStore.SanitizeAndValidate(candidate, true);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(9));
+                saved = Gateway.Read();
+                profile = local ?? saved;
+                if (profile == null)
+                    profile = await Gateway.DetectAsync(_config, timeout.Token)
+                        ?? throw new InvalidOperationException("未识别可用的 SOCKS5 上游。请启动 Clash Verge 或 FlClash，或点击「配置上游」填写本机端口。");
+                else
+                {
+                    if (saved?.Server == profile.Server && saved.Port == profile.Port) profile = saved;
+                    await profile.CheckUpstreamAsync(timeout.Token);
+                }
+                notice = $"SOCKS5 上游 {profile.Server}:{profile.Port} · 握手通过。\n" +
+                    (profile == saved ? "" : "将请求管理员授权，写入独立网关与系统 TUN 共用的上游配置。\n") +
+                    (saved != null && profile != saved ? $"将替换 {saved.Server}:{saved.Port}，新配置不转发显式 IPv6 目标。\n" : "");
+            }
+            if (!_prompt.Confirm(enable ? "启用 Claude 独立网关" : "停用 Claude 独立网关",
+                enable ? notice + "只允许 Claude 访问本机专用 TCP 端口。UDP、QUIC、其他回环和直连将被阻断。独立模式采用专用检查，不执行原 TUN 体检。是否继续？"
+                    : "停用会移除 Claude 的 WFP 出站锁。请在恢复原 VPN 后重新绑定 WFP，再启动 Claude。是否继续？")) return false;
+            void CheckConfig()
+            {
+                if (_exiting || _allowExit || before != _configFingerprint || !_configStore.IsCurrent(before))
+                    throw new InvalidOperationException("配置已改变或程序正在退出，已取消切换。");
+            }
+            CheckConfig();
+            var helper = await _helper.EnsureStartedAsync();
+            if (!helper.Success) throw new InvalidOperationException(helper.Detail);
+            CheckConfig();
+            if (profile != null)
+            {
+                if (!helper.SupportsGatewayMonitoring) throw new InvalidOperationException(GatewayHealth.UpdateHelper);
+                if (profile != saved)
+                {
+                    await Gateway.InstallAsync(profile, saved);
+                    CheckConfig();
+                }
+                if (Gateway.Read() != profile) throw new InvalidOperationException("上游已变化，请重新确认地址。");
+                _configStore.Save(candidate, true);
                 SyncExternalConfigIfChanged();
             }
             var result = await _helper.SendAsync(enable ? "gateway-start-claude" : "gateway-disable", null, timeoutMs: 20000);
-            if (!result.Success) throw new InvalidOperationException(result.Detail);
+            if (!result.Success)
+            {
+                await RunCheckAsync(true);
+                throw new InvalidOperationException(result.Detail);
+            }
             if (!enable)
             {
-                if (!_configStore.IsCurrent(_configFingerprint)) throw new InvalidOperationException("配置已改变，请重试。");
-                _configStore.Save(_config with { IndependentGatewayEnabled = false }, true);
+                CheckConfig();
+                _configStore.Save(candidate, true);
                 SyncExternalConfigIfChanged();
             }
             await RunCheckAsync(true);
+            return true;
         }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        { _prompt.Alert("已取消管理员授权", "未切换独立网关。"); }
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or OperationCanceledException)
+        { _prompt.Alert("独立网关未完成切换", "请检查代理是否运行、端口是否支持免认证 SOCKS5，或点击「配置上游」重新识别。"); }
         catch (Exception ex) { _prompt.Alert("独立网关未完成切换", ex.Message); }
-    });
+        return false;
+    }
 
     public Task<bool> EnableWfpAsync() => RunExclusiveAsync("正在启用/刷新 WFP 内核出站锁…", async () =>
     {
@@ -608,8 +664,13 @@ internal sealed partial class ProtectionCoordinator
             var previousWfpStrict = latestDisk.WfpStrictEnabled;
             var previousWfpLoopback = latestDisk.WfpAllowLoopback;
 
+            // Restoring a settings snapshot must not enter or leave a running gateway.
             var candidate = fromDraft
-                ? ClaudeDamnConfigStore.SanitizeAndValidate(uiCandidate, throwOnError: true)
+                ? ClaudeDamnConfigStore.SanitizeAndValidate(uiCandidate with
+                {
+                    IndependentGatewayEnabled = latestDisk.IndependentGatewayEnabled,
+                    ManagedGatewayEnabled = latestDisk.ManagedGatewayEnabled
+                }, throwOnError: true)
                 : SettingsService.MergeUiEditsOverLatestConfig(uiBaseline, latestDisk, uiCandidate);
 
             TelemetryChangePlan? telemetry = null;

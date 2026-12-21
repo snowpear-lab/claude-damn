@@ -17,6 +17,11 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args is [GatewaySetup.Configure, ..])
+        {
+            Shutdown(GatewaySetup.ConfigureElevated(e.Args));
+            return;
+        }
         _instanceMutex = new Mutex(initiallyOwned: true, name: SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {

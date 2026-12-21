@@ -15,32 +15,36 @@ internal sealed class IndependentGateway : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(128);
     private readonly Queue<GatewayEvent> _events = new();
+    private readonly HashSet<int> _clientPorts = new();
     private readonly Task _accept;
-    private readonly Guid _session = Guid.NewGuid();
+    private Guid _session = Guid.NewGuid();
+    private readonly SemaphoreSlim _probing = new(1);
+    private readonly Func<CancellationToken, Task<GatewayHealth>>? _testProbe;
+    private GatewayHealth _health;
+    private CancellationTokenSource? _traffic;
+    private int _reconnects;
     private WfpNetworkPolicy? _permit;
     private long _attempts, _connected, _errors, _upload, _download;
-    private int _active;
     private long? _latency;
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
     public bool Online => !_stop.IsCancellationRequested && !_accept.IsCompleted;
 
-    internal IndependentGateway(GatewayProfile upstream, Func<IPEndPoint, bool> authorize, int port)
+    internal IndependentGateway(GatewayProfile upstream, Func<IPEndPoint, bool> authorize, int port,
+        Func<CancellationToken, Task<GatewayHealth>>? testProbe = null)
     {
         _upstream = upstream;
         _authorize = authorize;
+        _testProbe = testProbe;
+        _health = new(false, "正在验证上游出口", Session: _session);
         _listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
         _listener.Start(128);
         _accept = AcceptAsync(_stop.Token);
     }
 
-    public static async Task<IndependentGateway> OpenAsync()
+    public static IndependentGateway Open()
     {
         var profile = ManagedGateway.ReadProfile();
-        profile.Validate();
-        if (profile.Server == "127.0.0.1" && profile.Port == ClaudeDamnConfig.IndependentPort)
-            throw new InvalidOperationException("上游端口与独立网关冲突");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-        await profile.CheckUpstreamAsync(timeout.Token);
+        profile.ValidateIndependent();
         var install = ClaudeInstallDiscovery.Discover(true);
         var paths = install.ExecutablePaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
         using var identity = WindowsIdentity.GetCurrent();
@@ -60,6 +64,7 @@ internal sealed class IndependentGateway : IDisposable
             if (new WindowsProcessInspector().FindClaudeProcessTree().Count != 0)
                 throw new InvalidOperationException("Claude 已重新启动，请退出后重试");
             relay._permit = WfpNetworkPolicy.OpenGatewayPermit(install);
+            relay.StartMonitoring(TimeSpan.FromSeconds(5));
             return relay;
         }
         catch { relay.Dispose(); throw; }
@@ -67,11 +72,20 @@ internal sealed class IndependentGateway : IDisposable
 
     public bool Verified()
     {
+        Guid session;
         lock (_events)
-            return Online && _permit?.GatewayVerified(ClaudeInstallDiscovery.Discover()) == true;
+        {
+            if (!Online) return false;
+            if (_permit?.GatewayVerified(ClaudeInstallDiscovery.Discover()) == true) return true;
+            if (_traffic == null) return false;
+            session = _session;
+        }
+        // A status request can observe a broken binding before the next heartbeat.
+        UpdateHealth(session, new(false, "独立网关的 WFP 绑定未通过复核", CheckedAt: DateTimeOffset.UtcNow));
+        return false;
     }
 
-    public async Task<GatewayHealth> ProbeAsync()
+    private async Task<GatewayHealth> CheckExitAsync(CancellationToken token)
     {
         if (!Verified()) return new(false, "独立网关的 WFP 绑定未通过复核");
         using var proxy = new HttpClient(new SocketsHttpHandler
@@ -79,21 +93,127 @@ internal sealed class IndependentGateway : IDisposable
             Proxy = new WebProxy($"socks5://{_upstream.Server}:{_upstream.Port}"),
             UseProxy = true, AllowAutoRedirect = false
         }) { Timeout = TimeSpan.FromSeconds(6), MaxResponseContentBufferSize = 16384 };
-        var trace = await proxy.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace");
+        var trace = await proxy.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace", token);
         string Value(string name) => trace.Split('\n').FirstOrDefault(s => s.StartsWith(name + "="))?.Split('=')[1].Trim() ?? "";
         var ip = Value("ip");
         var country = Value("loc");
-        return Verified() && IPAddress.TryParse(ip, out var address) && address.AddressFamily == AddressFamily.InterNetwork &&
-            country.Length == 2 && country.All(char.IsAsciiLetterUpper)
-            ? new(true, "仅允许 Claude 访问本机专用 TCP 端口", ip, country, _session)
-            : new(false, "独立网关上游未返回有效 IPv4 出口");
+        var config = new ClaudeDamnConfigStore().Load();
+        var result = new GatewayHealth(true, "仅允许 Claude 访问本机专用 TCP 端口", ip, country);
+        if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
+            config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || config.BlockDesktopTelemetry || !Verified())
+            return new(false, "独立网关配置或 WFP 绑定未通过复核");
+        return result.MatchesPolicy(config) ? result : new(false, "上游未返回符合出口策略的公网 IPv4", ip, country);
+    }
+
+    internal void StartMonitoring(TimeSpan interval)
+    {
+        _ = MonitorAsync(interval);
+    }
+
+    private async Task MonitorAsync(TimeSpan interval)
+    {
+        var token = _stop.Token;
+        var failures = 0;
+        try
+        {
+            while (true)
+            {
+                // A manual check can restore the relay during backoff. Resume the normal
+                // heartbeat on the next tick without issuing extra probes while offline.
+                for (var ticks = 1 << Math.Min(failures, 3); ticks > 0; ticks--)
+                {
+                    await Task.Delay(interval, token);
+                    lock (_events) { if (_health.Ready) break; }
+                }
+                var health = await ProbeAsync(heartbeat: true);
+                failures = health.Ready ? 0 : failures + 1;
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    public async Task<GatewayHealth> ProbeAsync(bool heartbeat = false)
+    {
+        var token = _stop.Token;
+        await _probing.WaitAsync(token);
+        try
+        {
+            GatewayHealth result;
+            GatewayHealth current;
+            lock (_events) current = _health;
+            var started = Stopwatch.GetTimestamp();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(7));
+            try
+            {
+                // Leave time for the next heartbeat and HTTPS timeout before evidence expires at 45s.
+                var now = DateTimeOffset.UtcNow;
+                if (heartbeat && current is { Ready: true, CheckedAt: { } at } &&
+                    now >= at && now - at < TimeSpan.FromSeconds(30))
+                {
+                    timeout.CancelAfter(TimeSpan.FromSeconds(2));
+                    await _upstream.CheckUpstreamAsync(timeout.Token);
+                    if (_testProbe != null || Verified())
+                    {
+                        lock (_events) return _health;
+                    }
+                    result = new(false, "独立网关的 WFP 绑定未通过复核");
+                }
+                else result = await (_testProbe ?? CheckExitAsync)(timeout.Token);
+            }
+            catch (Exception)
+            {
+                token.ThrowIfCancellationRequested();
+                result = new(false, "上游连接或出口探测失败，正在重试");
+            }
+            return UpdateHealth(current.Session, result with
+            {
+                CheckedAt = DateTimeOffset.UtcNow,
+                ProbeMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
+            });
+        }
+        finally { _probing.Release(); }
+    }
+
+    private GatewayHealth UpdateHealth(Guid expectedSession, GatewayHealth result)
+    {
+        CancellationTokenSource? previous = null;
+        lock (_events)
+        {
+            _stop.Token.ThrowIfCancellationRequested();
+            // A live connection may have detected a newer outage while an HTTPS probe was in flight.
+            if (_session != expectedSession) return _health;
+            if (!result.Ready && _traffic != null)
+            {
+                previous = _traffic;
+                _traffic = null;
+                _clientPorts.Clear();
+                _session = Guid.NewGuid();
+            }
+            if (result.Ready && _traffic == null)
+            {
+                if (_health.CheckedAt != null)
+                {
+                    _reconnects++;
+                    _events.Clear();
+                    _latency = null;
+                }
+                _traffic = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            }
+            _health = result with { Session = _session };
+            result = _health;
+        }
+        previous?.Cancel();
+        previous?.Dispose();
+        return result;
     }
 
     public GatewayFlow Snapshot()
     {
         lock (_events)
-            return new(_session, DateTimeOffset.UtcNow, _attempts, _active, _connected, _errors,
-                Interlocked.Read(ref _upload), Interlocked.Read(ref _download), _latency, _events.Reverse().ToArray());
+            return new(_session, DateTimeOffset.UtcNow, _attempts, _clientPorts.Count, _connected, _errors,
+                Interlocked.Read(ref _upload), Interlocked.Read(ref _download), _latency, _events.Reverse().ToArray(),
+                $"{_upstream.Server}:{_upstream.Port}", _health, _reconnects, _clientPorts.ToArray());
     }
 
     private void Record(long id, string stage, string target, long? ms = null)
@@ -113,13 +233,24 @@ internal sealed class IndependentGateway : IDisposable
             {
                 await _slots.WaitAsync(token);
                 var client = await _listener.AcceptTcpClientAsync(token);
+                CancellationToken permit;
+                lock (_events)
+                {
+                    if (_traffic == null)
+                    {
+                        client.Dispose();
+                        _slots.Release();
+                        continue;
+                    }
+                    permit = _traffic.Token;
+                }
                 _ = Task.Run(async () =>
                 {
                     using (client)
                     try
                     {
                         if (_authorize((IPEndPoint)client.Client.RemoteEndPoint!))
-                            await RelayAsync(client, token);
+                            await RelayAsync(client, permit);
                     }
                     catch (Exception) { /* Reject clients whose ownership could not be established. */ }
                     finally { _slots.Release(); }
@@ -151,11 +282,19 @@ internal sealed class IndependentGateway : IDisposable
     private async Task RelayAsync(TcpClient local, CancellationToken shutdown)
     {
         long id;
-        lock (_events) id = ++_attempts;
+        var sourcePort = ((IPEndPoint)local.Client.RemoteEndPoint!).Port;
+        Guid session;
+        lock (_events)
+        {
+            if (_traffic?.Token != shutdown) return;
+            session = _session;
+            id = ++_attempts;
+        }
         var target = "TCP";
         var stage = "协商失败";
         var started = Stopwatch.GetTimestamp();
         var established = false;
+        var negotiatingUpstream = false;
         using var remote = new TcpClient(AddressFamily.InterNetwork);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
@@ -178,10 +317,11 @@ internal sealed class IndependentGateway : IDisposable
             target = (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + (address[^2] * 256 + address[^1]);
             Record(id, "连接上游", target);
             stage = "上游失败";
-            await remote.ConnectAsync(IPAddress.Parse(_upstream.Server), _upstream.Port, token);
+            negotiatingUpstream = true;
+            await _upstream.ConnectAsync(remote, token);
+            // A failed CONNECT to an individual target must not tear down unrelated streams.
+            negotiatingUpstream = false;
             var back = remote.GetStream();
-            await back.WriteAsync(new byte[] { 5, 1, 0 }, token);
-            if (await ReadAsync(back, 2, token) is not [5, 0]) throw new InvalidDataException();
             await back.WriteAsync(head, token);
             await back.WriteAsync(address, token);
             var reply = await ReadAsync(back, 4, token);
@@ -191,7 +331,13 @@ internal sealed class IndependentGateway : IDisposable
             await front.WriteAsync(bound, token);
             if (reply[1] != 0) throw new IOException();
             var ms = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            lock (_events) { _connected++; _active++; _latency = ms; }
+            lock (_events)
+            {
+                if (_session != session) return;
+                _connected++;
+                _latency = ms;
+                _clientPorts.Add(sourcePort);
+            }
             established = true;
             Record(id, "已连接", target, ms);
             stage = "传输中断";
@@ -218,11 +364,13 @@ internal sealed class IndependentGateway : IDisposable
             {
                 lock (_events) _errors++;
                 Record(id, stage, target);
+                if (negotiatingUpstream)
+                    UpdateHealth(session, new(false, "上游建连或 SOCKS5 握手失败", CheckedAt: DateTimeOffset.UtcNow));
             }
         }
         finally
         {
-            if (established) lock (_events) _active--;
+            if (established) lock (_events) { if (_session == session) _clientPorts.Remove(sourcePort); }
         }
     }
 

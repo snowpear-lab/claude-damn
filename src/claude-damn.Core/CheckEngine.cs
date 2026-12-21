@@ -532,7 +532,7 @@ public sealed class ClaudeDamnCheckEngine
         }
 
         var sourceSuffix = string.IsNullOrWhiteSpace(network.ExitIpSource) ? string.Empty : $"（源：{network.ExitIpSource}）";
-        if (!IsExpectedExit(network, config))
+        if (!IsExpectedExit(network.ExitIp, network.ExitCountry, config))
         {
             return Result(
                 ClaudeDamnCheckIds.EgressIp,
@@ -1536,22 +1536,22 @@ public sealed class ClaudeDamnCheckEngine
         return $"{browserDetail}；原生 STUN {nativeDetail}";
     }
 
-    private static bool IsExpectedExit(NetworkSnapshot network, ClaudeDamnConfig config)
+    internal static bool IsExpectedExit(string ip, string country, ClaudeDamnConfig config)
     {
-        if (string.Equals(network.ExitCountry, "CN", StringComparison.OrdinalIgnoreCase) &&
+        if (string.Equals(country, "CN", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(config.ExpectedExitCountry, "CN", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
         if (!string.IsNullOrWhiteSpace(config.ExpectedExitIp) &&
-            !string.Equals(config.ExpectedExitIp, network.ExitIp, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(config.ExpectedExitIp, ip, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
         return string.IsNullOrWhiteSpace(config.ExpectedExitCountry) ||
-               string.Equals(config.ExpectedExitCountry, network.ExitCountry, StringComparison.OrdinalIgnoreCase);
+               string.Equals(config.ExpectedExitCountry, country, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsExpectedIpv6(NetworkSnapshot network, ClaudeDamnConfig config)

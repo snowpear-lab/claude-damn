@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,32 +13,13 @@ namespace ClaudeDamn.Helper;
 // Only the administrator-installed profile is trusted. No executable, arguments,
 // routing rules or upstream addresses are accepted over the user pipe.
 internal sealed record GatewayProfile(string Server, int Port, bool ForwardIpv6 = false)
+    : GatewayUpstream(Server, Port, ForwardIpv6)
 {
-    internal async Task CheckUpstreamAsync(CancellationToken token)
-    {
-        using var client = new TcpClient(AddressFamily.InterNetwork);
-        await client.ConnectAsync(IPAddress.Parse(Server), Port, token);
-        var stream = client.GetStream();
-        await stream.WriteAsync(new byte[] { 5, 1, 0 }, token);
-        var reply = new byte[2];
-        await stream.ReadExactlyAsync(reply, token);
-        if (reply is not [5, 0]) throw new IOException("上游未接受免认证 SOCKS5 握手");
-    }
-
     internal string Build()
     {
         Validate();
         var ip = IPAddress.Parse(Server);
         return BuildTun(ip);
-    }
-
-    internal void Validate()
-    {
-        if (!IPAddress.TryParse(Server, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
-            ip.ToString() != Server || Port is < 1 or > 65535 ||
-            ip.GetAddressBytes() is not ([10, ..] or [172, >= 16 and <= 31, ..] or [192, 168, ..] or [127, 0, 0, 1]))
-            throw new ArgumentException("网关上游必须是可信内网 IPv4 或 127.0.0.1 和有效的 SOCKS5 端口");
-
     }
 
     private string BuildTun(IPAddress ip)
@@ -98,13 +78,14 @@ internal sealed class ManagedGateway : IManagedGateway
     private volatile IndependentGateway? _independent;
     public IndependentGateway? Independent => _independent;
     internal static GatewayProfile ReadProfile() =>
-        JsonSerializer.Deserialize<GatewayProfile>(File.ReadAllText(Path.Combine(Folder, "gateway.json")))
+        JsonSerializer.Deserialize<GatewayProfile>(File.ReadAllText(GatewayUpstream.ProfilePath))
         ?? throw new InvalidDataException("网关配置为空");
 
-    public async Task StartIndependentAsync()
+    public Task StartIndependentAsync()
     {
         if (_session != null || Requested) throw new InvalidOperationException("请先停用系统 TUN");
-        _independent = await IndependentGateway.OpenAsync();
+        _independent = IndependentGateway.Open();
+        return Task.CompletedTask;
     }
     public bool Requested => new ClaudeDamnConfigStore().Load().ManagedGatewayEnabled;
     internal const string EngineHash = "60B7336156E510111D69EBE58A82D3CEF4F96450EE1C4AA65927BD2C4BF4F663";

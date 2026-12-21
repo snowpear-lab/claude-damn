@@ -210,8 +210,9 @@ internal sealed class HelperCommandDispatcher
                 if (_gateway?.Independent is { } relay)
                 {
                     var verified = relay.Verified();
-                    return new { ok = verified, mode = "claude-only", online = relay.Online,
-                        wfpState = verified ? "active" : "unavailable", flow = relay.Snapshot() };
+                    var snapshot = relay.Snapshot();
+                    return new { ok = verified && snapshot.Health?.Ready == true, mode = "claude-only", online = relay.Online,
+                        wfpState = verified ? "active" : "unavailable", flow = snapshot };
                 }
                 if (_gateway?.IndependentRequested == true)
                     return new { ok = false, mode = "claude-only", online = false, detail = "独立网关未启动，请重新启用" };
@@ -236,6 +237,7 @@ internal sealed class HelperCommandDispatcher
                     timezoneId = await _executor.ReadTimezoneAsync(),
                     wfpState = wfp.State,
                     wfpDetail = wfp.Detail,
+                    supportsGatewayMonitoring = true,
                     gatewayReady = _gateway?.Matches(request.AdapterGuid, request.AllowLoopback) == true,
                     firewallApiOk = fw.ApiOk,
                     firewallActiveRuleCount = fw.ActiveRuleCount,
@@ -539,7 +541,7 @@ internal sealed class HelperCommandDispatcher
             if (command == "gateway-start-claude")
             {
                 await _gateway.StartIndependentAsync();
-                return new { ok = true, mode = "claude-only", detail = "Claude 独立网关已开启，直连及 UDP 已阻断" };
+                return new { ok = true, mode = "claude-only", detail = "独立网关已启动，出口复核通过前暂停转发" };
             }
             var id = (await _gateway.StartAsync()).ToString();
             if (!_gateway.Matches(id, false)) throw new InvalidOperationException("托管接口未就绪");

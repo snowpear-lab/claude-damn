@@ -184,9 +184,11 @@ internal static class ProtectionCoordinatorTests
     }
 
     /// <summary>Coordinator services that touch nothing outside <paramref name="folder"/>.</summary>
-    internal static CoordinatorServices FakeServices(string folder, FakeHelper helper, FakeChecks checks, ClaudeDamnStateStore? stateStore = null) => new()
+    internal static CoordinatorServices FakeServices(string folder, FakeHelper helper, FakeChecks checks,
+        ClaudeDamnStateStore? stateStore = null, IGatewaySetup? gateway = null) => new()
     {
         Helper = helper,
+        Gateway = gateway ?? new IndependentGatewayTests.FakeSetup(),
         CreateCheckRunner = _ => checks,
         ConfigStore = new ClaudeDamnConfigStore(Path.Combine(folder, "config.json")),
         StateStore = stateStore ?? new ClaudeDamnStateStore(Path.Combine(folder, "state.json")),
@@ -239,7 +241,8 @@ internal static class ProtectionCoordinatorTests
             return Task.FromResult(new HelperCallResult(true, "ok", "off"));
         }
 
-        public Task<(bool Ready, string Error)> EnsureStartedAsync() => Task.FromResult((true, string.Empty));
+        public HelperCallResult Status { get; set; } = new(true, "ok", "off", SupportsGatewayMonitoring: true);
+        public Task<HelperCallResult> EnsureStartedAsync() => Task.FromResult(Status);
     }
 
     internal sealed class FakeChecks : ICheckRunner

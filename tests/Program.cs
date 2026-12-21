@@ -11,6 +11,14 @@ using ClaudeDamn.App;
 using ClaudeDamn.Core;
 using ClaudeDamn.Helper;
 
+if (args is ["--detect-gateway"])
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(9));
+    var detected = await ClashInspector.DetectGatewayAsync(new ClaudeDamnConfig(), timeout.Token);
+    Console.WriteLine(detected == null ? "No SOCKS5 detected" : $"SOCKS5 handshake OK: {detected.Server}:{detected.Port}");
+    return detected == null ? 1 : 0;
+}
+
 if (args is ["--gateway-check", var gatewayEngine])
 {
     await GatewayTests.CheckEngineAsync(gatewayEngine);

@@ -16,7 +16,7 @@ internal interface IHelperChannel
         int? timeoutMs = null,
         CancellationToken cancellationToken = default);
 
-    Task<(bool Ready, string Error)> EnsureStartedAsync();
+    Task<HelperCallResult> EnsureStartedAsync();
 }
 
 /// <summary>Runs environment checks.</summary>
@@ -38,6 +38,8 @@ internal sealed class CoordinatorServices
     public required IHelperChannel Helper { get; init; }
 
     public required Func<HelperStatusQuery, ICheckRunner> CreateCheckRunner { get; init; }
+
+    public IGatewaySetup Gateway { get; init; } = new GatewaySetup();
 
     public ClaudeDamnConfigStore ConfigStore { get; init; } = new();
 
@@ -79,7 +81,7 @@ internal sealed class PipeHelperChannel : IHelperChannel
             ? HelperPipeClient.SendAsync(command, report, timezoneId, adapterGuid, allowLoopback, adapterNames, timeout, cancellationToken)
             : HelperPipeClient.SendAsync(command, report, timezoneId, adapterGuid, allowLoopback, adapterNames, cancellationToken: cancellationToken);
 
-    public Task<(bool Ready, string Error)> EnsureStartedAsync() => HelperPipeClient.EnsureStartedAsync();
+    public Task<HelperCallResult> EnsureStartedAsync() => HelperPipeClient.EnsureStartedAsync();
 }
 
 internal sealed class EngineCheckRunner : ICheckRunner

@@ -130,6 +130,14 @@ public static class ClaudeDamnCliRunner
                             : "已选择系统 TUN，失败时保留启动门禁。退出托管模式请用 gateway-disable。");
                     }
                     var helperCommand = command == "gateway-start" && args[1] == "--claude-only" ? "gateway-start-claude" : command;
+                    if (helperCommand == "gateway-start-claude")
+                    {
+                        var status = await ctx.SendHelper("status", cancellationToken);
+                        if (!status.TryGetProperty("ok", out var connected) || connected.ValueKind != JsonValueKind.True)
+                            throw new InvalidOperationException("管理员助手未就绪，请重连后重试。");
+                        if (!status.TryGetProperty("supportsGatewayMonitoring", out var support) || support.ValueKind != JsonValueKind.True)
+                            throw new InvalidOperationException(GatewayHealth.UpdateHelper);
+                    }
                     var response = await ctx.SendHelper(helperCommand, cancellationToken);
                     var ok = response.TryGetProperty("ok", out var result) && result.ValueKind == JsonValueKind.True;
                     if (ok && command == "gateway-disable")

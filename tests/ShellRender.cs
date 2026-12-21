@@ -1,6 +1,7 @@
 using ClaudeDamn.App.Runtime;
 using System.IO;
 using System.Windows;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -44,8 +45,23 @@ internal static class ShellRender
                             var flow = new GatewayFlow(Guid.NewGuid(), now, 19, 3, 18, 1, 102401, 850006, 82,
                                 [new(now, 19, "已连接", "域名 · TCP 443", 82), new(now, 19, "连接上游", "域名 · TCP 443", null),
                                  new(now.AddSeconds(-1), 18, "上游失败", "IPv4 · TCP 443", null)]);
-                            var report = healthy with { ProtectedProcesses = new FakeInspector().FindClaudeProcessTree(),
-                                Network = healthy.Network with { IndependentGateway = new(true, "测试", Session: flow.Session) } };
+                            var processes = new FakeInspector().FindClaudeProcessTree();
+                            var health = new GatewayHealth(true, "测试", "203.0.113.10", "US", flow.Session, 146, now);
+                            flow = flow with { Upstream = "127.0.0.1:7897", Health = health, ClientPorts = [50128] };
+                            var report = healthy with { ProtectedProcesses = processes,
+                                Checks = healthy.Checks.Select(check => check.Id == ClaudeDamnCheckIds.WfpPolicy
+                                    ? check with { Status = CheckStatus.Ok, Evidence = new Dictionary<string, string>() } : check).ToArray(),
+                                Network = healthy.Network with { WfpPolicyState = "active", IndependentGateway = health,
+                                    TcpEndpoints = [new(processes[0].ProcessId, "TCP", "127.0.0.1", 50128, "127.0.0.1", ClaudeDamnConfig.IndependentPort)],
+                                    Observations = new Dictionary<string, CollectionObservation>
+                                    {
+                                        [ClaudeDamnCheckIds.ActiveConnections] = new(true, now)
+                                    } } };
+                            var state = window.Coordinator.State;
+                            state.Config = state.Config with { IndependentGatewayEnabled = true, WfpStrictEnabled = true };
+                            state.Presented = report;
+                            state.Monitor = new(report, state.Config);
+                            state.RenderRevision++;
                             panel.ShowSample(FlowView.Compose(new(IndependentGatewayEnabled: true), report, flow,
                                 flow with { At = now.AddSeconds(-1), Upload = 60000, Download = 280000 }, false) with
                             {
@@ -63,6 +79,40 @@ internal static class ShellRender
                         }
 
                         await RenderAsync(Path.Combine(outputFolder, "gateway-active.png"), (_, _, _) => Task.FromResult(healthy), false, ShowFlow);
+                        await RenderAsync(Path.Combine(outputFolder, "gateway-setup.png"), (_, _, _) => Task.FromResult(healthy),
+                            false, verify: VerifyGatewaySetupAsync);
+                        var selfChecks = 0;
+                        var session = Guid.NewGuid();
+                        var outage = new GatewayHealth(false, "上游建连或 SOCKS5 握手失败", Session: session, CheckedAt: DateTimeOffset.UtcNow);
+                        var offlineReport = healthy with
+                        {
+                            Network = healthy.Network with { ExitIp = "", ExitCountry = "", AsnOrg = "", AsnType = "",
+                                WfpPolicyState = "active", IndependentGateway = outage },
+                            Checks = [new(ClaudeDamnCheckIds.DefaultRoute, "Claude 独立网关", CheckStatus.Fail, true,
+                                outage.Detail, new Dictionary<string, string>()),
+                                new(ClaudeDamnCheckIds.WfpPolicy, "WFP 出站锁", CheckStatus.Ok, true,
+                                    "仅放行独立网关端口", new Dictionary<string, string>())]
+                        };
+                        await RenderAsync(Path.Combine(outputFolder, "gateway-retry.png"), (config, full, _) =>
+                        {
+                            if (config.IndependentGatewayEnabled && full) selfChecks++;
+                            return Task.FromResult(config.IndependentGatewayEnabled ? offlineReport : healthy);
+                        }, false, verify: async window =>
+                        {
+                            ShowFlow(window);
+                            var panel = Descendants<GatewayPanel>(window).Single();
+                            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                            if (!panel.CheckGateway.IsVisible || !panel.CheckGateway.IsEnabled)
+                                throw new InvalidOperationException("网关自检入口不可用");
+                            panel.CheckGateway.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                            var state = window.Coordinator.State;
+                            if (selfChecks != 1 || state.Badge?.Label == "正常" || state.Presented?.Network.IndependentGateway != outage)
+                                throw new InvalidOperationException("网关自检必须发起一次完整检查，并更新首页状态");
+                            panel.ShowSample(FlowView.Compose(state.Config, state.Presented, new GatewayFlow(session, DateTimeOffset.UtcNow,
+                                19, 0, 18, 1, 102401, 850006, null, [], "127.0.0.1:7897", outage), null, false));
+                            Console.WriteLine("[render] gateway self-check verified");
+                        });
                         await RenderAsync(Path.Combine(outputFolder, "gateway-light.png"), (_, _, _) => Task.FromResult(healthy), false, window =>
                         {
                             ToggleTheme(window);
@@ -247,6 +297,28 @@ internal static class ShellRender
 
         File.WriteAllText(Path.Combine(home, "current-account.txt"), "A");
         accounts.SaveKeepPathsText("# 切换账号时保留\nclaude_desktop_config.json\nextensions-installations.json\n");
+    }
+
+    private static async Task VerifyGatewaySetupAsync(ShellWindow window)
+    {
+        var panel = Descendants<GatewayPanel>(window).Single();
+        var setup = (IndependentGatewayTests.FakeSetup)window.Coordinator.Gateway;
+        panel.Configure.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (!panel.Setup.IsVisible || panel.Switch.IsEnabled) throw new InvalidOperationException("配置上游时应使用保存并启用");
+        panel.Port.Text = "37429";
+        panel.ApplyPort.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (!panel.Setup.IsVisible || !panel.SetupNote.Text.Contains("不能作为上游"))
+            throw new InvalidOperationException("端口校验失败时应保留配置栏");
+        panel.Detect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if (!panel.SetupNote.Text.Contains("未找到")) throw new InvalidOperationException("自动识别失败时应允许手动配置");
+        setup.Detected = GatewaySetup.Local("7897");
+        panel.Detect.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (panel.Port.Text != "7897" || !panel.SetupNote.Text.Contains("握手通过") || !panel.ApplyPort.IsEnabled ||
+            setup.Writes != 0 || window.Coordinator.State.Config.IndependentGatewayEnabled)
+            throw new InvalidOperationException("识别上游应回填端口，待用户确认后再保存");
+        Console.WriteLine("[render] gateway setup controls verified");
     }
 
     // Drive the same visible ring through a reversal and a missing result, then restore the report.

@@ -981,13 +981,13 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     private async Task<bool> EnsureHelperAvailableAsync()
     {
-        var (ready, error) = await _helper.EnsureStartedAsync();
-        if (!ready)
+        var status = await _helper.EnsureStartedAsync();
+        if (!status.Success)
         {
-            _timezoneOperationError = error;
+            _timezoneOperationError = status.Detail;
         }
 
-        return ready;
+        return status.Success;
     }
 
     private async Task EnsureExitTimezoneAsync(ClaudeDamnReport report)

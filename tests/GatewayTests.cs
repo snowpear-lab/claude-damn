@@ -54,6 +54,9 @@ internal static class GatewayTests
         var executor = new FakeHelperExecutor();
         using var gateway = new FakeGateway();
         var dispatcher = new HelperCommandDispatcher(executor, gateway);
+        var status = await dispatcher.HandleLineAsync(JsonSerializer.Serialize(new { token = executor.Token, command = "status" }));
+        Check(JsonSerializer.SerializeToElement(status).GetProperty("supportsGatewayMonitoring").GetBoolean(),
+            "status advertises independent monitoring support");
         async Task<bool> Send(string command, Guid? adapterGuid = null, bool allowLoopback = false)
         {
             var request = JsonSerializer.Serialize(new { token = executor.Token, command, adapterGuid, allowLoopback });
@@ -77,11 +80,20 @@ internal static class GatewayTests
         {
             var store = new ClaudeDamnConfigStore(Path.Combine(folder.FullName, "config.json"));
             store.Save(new(WfpAllowLoopback: true, VpnAdapterPattern: "previous-vpn"));
+            bool? monitoring = null;
+            var commands = new List<string>();
             var context = new ClaudeDamnCliContext
             {
                 ConfigStore = store, Logger = new ClaudeDamnLogger(Path.Combine(folder.FullName, "cli.log")),
                 Out = TextWriter.Null, Error = TextWriter.Null, ProcessInspector = new NoClaude(),
-                SendHelper = (cmd, _) => Task.FromResult(JsonSerializer.SerializeToElement(new { ok = cmd == "gateway-disable" }))
+                SendHelper = (cmd, _) =>
+                {
+                    commands.Add(cmd);
+                    return Task.FromResult(cmd == "status" && monitoring == true
+                        ? JsonSerializer.SerializeToElement(new { ok = true, supportsGatewayMonitoring = true })
+                        : JsonSerializer.SerializeToElement(new { ok = cmd == "gateway-disable" ||
+                            monitoring.HasValue && cmd is "status" or "gateway-start-claude" }));
+                }
             };
             Check(await ClaudeDamnCliRunner.RunAsync(["gateway-start"], context) != 0 &&
                 !store.Load().ManagedGatewayEnabled, "requires explicit system route selection");
@@ -94,6 +106,12 @@ internal static class GatewayTests
             Check(await ClaudeDamnCliRunner.RunAsync(["gateway-start", "--claude-only"], context) != 0 &&
                 store.Load() is { IndependentGatewayEnabled: true, ManagedGatewayEnabled: false, WfpStrictEnabled: true, WfpAllowLoopback: false },
                 "independent mode keeps strict gate if offline");
+            monitoring = false;
+            Check(await ClaudeDamnCliRunner.RunAsync(["gateway-start", "--claude-only"], context) != 0 &&
+                !commands.Contains("gateway-start-claude"), "legacy helper cannot start an unmonitored gateway");
+            monitoring = true;
+            Check(await ClaudeDamnCliRunner.RunAsync(["gateway-start", "--claude-only"], context) == 0 &&
+                commands[^1] == "gateway-start-claude", "CLI can start a monitored gateway");
             Check(await ClaudeDamnCliRunner.RunAsync(["gateway-start", "--system-tun"], context) != 0 &&
                 store.Load().IndependentGatewayEnabled, "no cross-mode launch");
             Check(await ClaudeDamnCliRunner.RunAsync(["gateway-disable"], context) == 0 &&

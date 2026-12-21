@@ -45,6 +45,12 @@
                 </Button>
                 <Button x:Name="Switch" DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}"
                         Content="{Binding Action}" Padding="12,6" Click="ChangeMode" Visibility="{Binding CanSwitch, Converter={StaticResource BoolToVisibility}}"/>
+                <Button x:Name="Configure" DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}"
+                        Content="配置上游" Padding="10,6" Margin="0,0,6,0" Click="ToggleSetup"
+                        Visibility="{Binding CanSwitch, Converter={StaticResource BoolToVisibility}}"/>
+                <Button x:Name="CheckGateway" DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}"
+                        Content="网关自检" Padding="10,6" Click="SelfCheck" ToolTip="重新检查 WFP、上游出口和 Claude 进程连接"
+                        Visibility="{Binding Independent, Converter={StaticResource BoolToVisibility}}"/>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="流量路径" FontSize="16" FontWeight="SemiBold"/>
                     <Border Style="{StaticResource ShellChip}" Margin="11,0,0,0" Background="{Binding Tone, Converter={StaticResource ToneSoftBrush}}">
@@ -55,6 +61,20 @@
                     </Border>
                 </StackPanel>
             </DockPanel>
+            <StackPanel x:Name="Setup" Visibility="Collapsed" Margin="22,0,22,18">
+                <DockPanel LastChildFill="False">
+                    <TextBlock Text="本机 SOCKS5" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    <TextBlock Text="127.0.0.1 :" VerticalAlignment="Center" Margin="18,0,6,0" Style="{StaticResource ShellMonoText}"/>
+                    <TextBox x:Name="Port" Width="84" MaxLength="5" VerticalContentAlignment="Center"
+                             AutomationProperties.Name="本机 SOCKS5 端口"/>
+                    <Button x:Name="Detect" Content="自动识别" Style="{StaticResource ShellSecondaryButton}" Margin="12,0,0,0"
+                            Click="DetectPort" Padding="12,6"/>
+                    <Button x:Name="ApplyPort" Content="保存并启用" Style="{StaticResource ShellPrimaryButton}" Margin="10,0,0,0"
+                            Click="ApplyUpstream" Padding="12,6"/>
+                </DockPanel>
+                <TextBlock x:Name="SetupNote" Margin="0,8,0,0" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
             <Grid Margin="28,3,28,17">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="132"/>
@@ -117,6 +137,23 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
             </Border>
+            <Grid Margin="22,0,22,12" Visibility="{Binding Independent, Converter={StaticResource BoolToVisibility}}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1*"/><ColumnDefinition Width="1.5*"/><ColumnDefinition Width="1.1*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="SOCKS5 上游" Style="{StaticResource ShellCaption}"/>
+                    <TextBlock Text="{Binding Upstream}" Style="{StaticResource ShellMonoText}" Margin="0,4,0,0"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1">
+                    <TextBlock Text="出口 IP · 探测耗时" Style="{StaticResource ShellCaption}"/>
+                    <TextBlock Text="{Binding HealthText}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="进程与网关端点" Style="{StaticResource ShellCaption}"/>
+                    <TextBlock Text="{Binding PathCheck}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Grid>
             <TextBlock Text="{Binding Note}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap" Margin="22,0,22,15"/>
             <StackPanel x:Name="Details" Visibility="Collapsed" Margin="18,0,18,18">
                 <Border Background="{StaticResource ShellInsetBrush}" CornerRadius="8" Padding="14,10">

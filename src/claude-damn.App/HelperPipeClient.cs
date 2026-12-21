@@ -20,7 +20,8 @@ internal sealed record HelperCallResult(
     string? TcpOnlyState = null,
     string? TcpOnlyDetail = null,
     bool GatewayReady = false,
-    GatewayFlow? Flow = null);
+    GatewayFlow? Flow = null,
+    bool SupportsGatewayMonitoring = false);
 
 /// <summary>
 /// Isolated named-pipe client for claude-damn.Helper with explicit connect/read/write
@@ -93,19 +94,19 @@ internal static class HelperPipeClient
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    public static async Task<(bool Ready, string Error)> EnsureStartedAsync(
+    public static async Task<HelperCallResult> EnsureStartedAsync(
         CancellationToken cancellationToken = default)
     {
         var status = await SendAsync("status", null, timeoutMs: 5_000, cancellationToken: cancellationToken);
         if (status.Success)
         {
-            return (true, string.Empty);
+            return status;
         }
 
         var helperPath = FindHelperPath();
         if (string.IsNullOrWhiteSpace(helperPath))
         {
-            return (false, $"找不到管理员助手程序 {InstallationIdentity.HelperFile}");
+            return new(false, $"找不到管理员助手程序 {InstallationIdentity.HelperFile}", null);
         }
 
         try
@@ -120,7 +121,7 @@ internal static class HelperPipeClient
         }
         catch (Exception exception)
         {
-            return (false, $"管理员助手启动失败：{exception.Message}");
+            return new(false, $"管理员助手启动失败：{exception.Message}", null);
         }
 
         for (var attempt = 0; attempt < 12; attempt++)
@@ -129,11 +130,11 @@ internal static class HelperPipeClient
             status = await SendAsync("status", null, timeoutMs: 5_000, cancellationToken: cancellationToken);
             if (status.Success)
             {
-                return (true, string.Empty);
+                return status;
             }
         }
 
-        return (false, $"管理员助手未响应：{status.Detail}");
+        return new(false, $"管理员助手未响应：{status.Detail}", null);
     }
 
     private static async Task<HelperCallResult> SendOnceAsync(
@@ -231,7 +232,8 @@ internal static class HelperPipeClient
                 effective, tcpState, tcpDetail,
                 root.TryGetProperty("gatewayReady", out var ready) && ready.ValueKind == JsonValueKind.True,
                 command == "gateway-flow" && success && root.TryGetProperty("flow", out var flow)
-                    ? flow.Deserialize<GatewayFlow>() : null);
+                    ? flow.Deserialize<GatewayFlow>() : null,
+                root.TryGetProperty("supportsGatewayMonitoring", out var monitoring) && monitoring.ValueKind == JsonValueKind.True);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
