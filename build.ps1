@@ -24,7 +24,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         $Version = $Matches[1]
     }
     else {
-        $Version = '1.0.13'
+        $Version = '1.0.14'
     }
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
@@ -128,6 +128,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Copy-Item -LiteralPath (Join-Path $root 'apply-update.ps1') -Destination $publish
+Copy-Item -LiteralPath (Join-Path $root 'install-gateway.ps1') -Destination $publish
 Set-Content -LiteralPath (Join-Path $publish 'VERSION') -Value $Version -Encoding ascii
 
 foreach ($rel in @(
@@ -135,6 +136,7 @@ foreach ($rel in @(
     'claude-damn.Helper.exe',
     'claude-damn.Cli.exe',
     'apply-update.ps1',
+    'install-gateway.ps1',
     'VERSION',
     'Microsoft.Web.WebView2.Wpf.dll',
     'Microsoft.Web.WebView2.Core.dll',
