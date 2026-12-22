@@ -17,16 +17,20 @@ public static class ClaudeCliLauncher
         new("NO_PROXY", "localhost,127.0.0.1,::1,.local")
     ];
 
-    public static string ProxyText => string.Join(Environment.NewLine, ProxyVariables.Select(v => $"{v.Key}={v.Value}"));
+    public static IReadOnlyList<KeyValuePair<string, string>> Variables(bool disableTelemetry) =>
+        disableTelemetry ? [.. ProxyVariables, new("DISABLE_TELEMETRY", "1"), new("DISABLE_ERROR_REPORTING", "1")] : ProxyVariables;
+
+    public static string VariableText(bool disableTelemetry) =>
+        string.Join(Environment.NewLine, Variables(disableTelemetry).Select(v => $"{v.Key}={v.Value}"));
 
     public static IReadOnlyList<string> InstalledPaths() => IsolationAudit.StandaloneCliPaths(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
 
-    public static string EnableNotice(bool localApi) =>
+    public static string EnableNotice(bool localApi, bool disableTelemetry = false) =>
         "启用后，独立安装的 Claude CLI 只能通过独立网关联网。未设置代理时，直接运行 claude 会断网，正在运行的会话需要重启。\n\n" +
         "命令行请用 claude-damn.Cli.exe claude 启动。在 T3 Code 等工具里使用时，请在其 Claude 环境变量中填写：\n" +
-        ProxyText + "\n\nCLI 访问其他本机端口也会被阻断，包括本机 MCP 和 IDE 连接。" +
+        VariableText(disableTelemetry) + "\n\nCLI 访问其他本机端口也会被阻断，包括本机 MCP 和 IDE 连接。" +
         (localApi ? "\n\n注意：Claude 用户设置中的 ANTHROPIC_BASE_URL 指向本机地址。启用后 CLI 无法连接该地址，请先改回官方地址或移除此项。" : "");
 
     // A CLI pointed at a relay on this machine never reaches the gateway, and WFP blocks that port.
@@ -49,12 +53,12 @@ public static class ClaudeCliLauncher
             Uri.TryCreate(url.GetString(), UriKind.Absolute, out var uri) && uri.IsLoopback;
     }
 
-    public static ProcessStartInfo CreateStartInfo(string executable, IEnumerable<string> arguments)
+    public static ProcessStartInfo CreateStartInfo(string executable, IEnumerable<string> arguments, bool disableTelemetry = false)
     {
         var start = new ProcessStartInfo(executable) { UseShellExecute = false };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         start.Environment.Remove("ALL_PROXY");
-        foreach (var (name, value) in ProxyVariables) start.Environment[name] = value;
+        foreach (var (name, value) in Variables(disableTelemetry)) start.Environment[name] = value;
         ClaudeGit.UseGateway(start.Environment);
         return start;
     }

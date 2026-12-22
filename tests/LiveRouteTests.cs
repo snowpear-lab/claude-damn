@@ -43,6 +43,10 @@ internal static class LiveRouteTests
             "复用端口要求唯一目的地");
         Check(Audit([Flow("node", host: "sentry.io.example.org")]).Sentry == 0, "后缀边界");
         Check(Audit([Flow("node", host: "api.segment.io")]).Analytics == 1, "分析服务");
+        Check(Audit([Flow("node", "api.datadoghq.com")]).Services == new AnalyticsCounts(1, 0, 0) &&
+            Audit([Flow("node", "segment.io")]).Services == new AnalyticsCounts(0, 1, 0) &&
+            Audit([Flow("node", "api.statsig.com.")]).Services == new AnalyticsCounts(0, 0, 1) &&
+            Audit([Flow("node", "statsig.com.invalid")]).Analytics == 0, "三类分析服务独立计数及后缀边界");
         var scoped = Audit([Flow("node", "CDN.Claude.Ai."), Flow("DIRECT", "other.claude.ai", ip: "192.0.2.1")]);
         Check(scoped.HttpsRoutes is { Count: 1 } && scoped.HttpsRoutes["cdn.claude.ai"] == ClientRoute.Proxy &&
             !JsonSerializer.Serialize(scoped).Contains("cdn.claude.ai"), "仅关联本进程的精确域名，不序列化线路表");

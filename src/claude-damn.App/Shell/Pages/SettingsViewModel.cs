@@ -55,6 +55,8 @@ internal sealed partial class SettingsForm : ObservableObject
     [ObservableProperty] private bool _wfpLoopback;
     [ObservableProperty] private bool _tcpOnly;
     [ObservableProperty] private bool _blockTelemetry;
+    [ObservableProperty] private bool _blockGatewayAnalytics;
+    [ObservableProperty] private bool _disableCliTelemetry;
     [ObservableProperty] private bool _routing;
     [ObservableProperty] private string _routingKey = string.Empty;
     [ObservableProperty] private bool _allowOptionalFailures;
@@ -103,6 +105,8 @@ internal sealed partial class SettingsForm : ObservableObject
         WfpLoopback = config.WfpAllowLoopback;
         TcpOnly = config.TcpOnlyEnabled;
         BlockTelemetry = config.BlockDesktopTelemetry;
+        BlockGatewayAnalytics = config.BlockGatewayAnalytics;
+        DisableCliTelemetry = config.DisableCliTelemetry;
         Routing = config.ClaudeRoutingEnabled;
         RoutingKey = config.RoutingGatewayPublicKey ?? string.Empty;
         AllowOptionalFailures = config.AllowOptionalFailures;
@@ -140,6 +144,8 @@ internal sealed partial class SettingsForm : ObservableObject
         WfpAllowLoopback = WfpLoopback,
         TcpOnlyEnabled = TcpOnly,
         BlockDesktopTelemetry = BlockTelemetry,
+        BlockGatewayAnalytics = BlockGatewayAnalytics,
+        DisableCliTelemetry = DisableCliTelemetry,
         ClaudeRoutingEnabled = Routing,
         RoutingGatewayPublicKey = RoutingKey.Trim()
     };
@@ -203,6 +209,8 @@ internal sealed partial class SettingsForm : ObservableObject
         Flag("WFP 出站锁", WfpStrict, b.WfpStrictEnabled);
         Flag("WFP 本机回环", WfpLoopback, b.WfpAllowLoopback);
         Flag("桌面遥测", BlockTelemetry, b.BlockDesktopTelemetry);
+        Flag("网关分析服务", BlockGatewayAnalytics, b.BlockGatewayAnalytics);
+        Flag("CLI 遥测", DisableCliTelemetry, b.DisableCliTelemetry);
         Flag("TCP-only", TcpOnly, b.TcpOnlyEnabled);
         Flag("指定出口验证", Routing, b.ClaudeRoutingEnabled);
         Text("网关公钥", RoutingKey, b.RoutingGatewayPublicKey);
@@ -259,16 +267,19 @@ internal sealed partial class SettingsForm : ObservableObject
     public (string Text, Tone Tone) TelemetryState(ClaudeDamnConfig saved, LiveRouteAudit? audit)
     {
         var enabled = BlockTelemetry;
+        if (BlockGatewayAnalytics != saved.BlockGatewayAnalytics || DisableCliTelemetry != saved.DisableCliTelemetry)
+            return ("遥测设置待保存。网关策略保存后复检，CLI 启动设置适用于新会话。", Tone.Neutral);
         var pending = enabled != saved.BlockDesktopTelemetry;
-        var current = audit?.TelemetryEnabled == saved.BlockDesktopTelemetry ? audit : null;
+        var current = audit?.MatchesTelemetryMode(saved) == true ? audit : null;
         var text = pending
-            ? enabled && audit?.ControllerMode == "global"
+            ? enabled && !saved.IndependentGatewayEnabled && audit?.ControllerMode == "global"
                 ? "待开启。保存后将通过 Clash Verge 的 DNS 和 hosts 阻断上报域名，保留全局模式。"
                 : $"待{(enabled ? "开启" : "关闭")}。保存设置后应用更改。"
+            : current?.ControllerMode == "gateway" ? current.Summary
             : current?.TelemetryState ?? (enabled ? "已开启，规则待核验。" : "已关闭，规则待核验。");
         var tone = pending || current is not { Collected: true } ? Tone.Neutral
-            : enabled && current.MatchesTelemetrySetting(true) ? Tone.Ok
-            : enabled || current.RejectPresent || current.GlobalDnsScriptPresent ? Tone.Warn : Tone.Neutral;
+            : current.BlockingEnabled && current.MatchesTelemetrySetting(enabled) ? Tone.Ok
+            : current.BlockingEnabled || current.RejectPresent || current.GlobalDnsScriptPresent ? Tone.Warn : Tone.Neutral;
         return (text, tone);
     }
 }

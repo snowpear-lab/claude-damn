@@ -235,7 +235,7 @@ public partial class MainWindow : Window, IUserPrompt, IMainWindowHost
             else btn.IsEnabled = false;
         }
 
-        TelemetryCheckBox.IsEnabled = enabled;
+        TelemetryCheckBox.IsEnabled = AnalyticsCheckBox.IsEnabled = CliTelemetryCheckBox.IsEnabled = enabled;
         IgnoreWebRtcCheckBox.IsEnabled = enabled;
     }
 
@@ -599,7 +599,7 @@ public partial class MainWindow : Window, IUserPrompt, IMainWindowHost
             : string.Join(Environment.NewLine, report.Network.ActiveConnections.Prepend(_monitor.Connections));
         var audit = SettingsService.CurrentTelemetryAudit(report);
         ShowTelemetryState(audit);
-        if (audit is not null && audit.TelemetryEnabled == _config.BlockDesktopTelemetry)
+        if (audit?.MatchesTelemetryMode(_config) == true)
             ConnectionsText.Text = audit.Summary + Environment.NewLine + ConnectionsText.Text;
         UpdateCompactWindow();
     }

@@ -3,6 +3,8 @@ using System.Text.Json;
 
 namespace ClaudeDamn.Core;
 
+public enum TelemetryTarget { Other, DesktopIngest, Sentry, Datadog, Segment, Statsig }
+
 [Flags]
 public enum ClientRoute { None = 0, Proxy = 1, Direct = 2, Rejected = 4, Unknown = 8 }
 
@@ -12,6 +14,45 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
     bool UnsafeRoute = false, bool Required = false, bool Collected = true, bool TelemetryEnabled = false)
 {
     internal const string DesktopIngest = "o1158394.ingest.us.sentry.io";
+    public static TelemetryTarget ClassifyTarget(string name) => ClassifyHost(ClaudeDomainCatalog.Normalize(name));
+
+    private static TelemetryTarget ClassifyHost(string host)
+    {
+        if (host == DesktopIngest) return TelemetryTarget.DesktopIngest;
+        if (ClaudeDomainCatalog.BelongsTo(host, "sentry.io")) return TelemetryTarget.Sentry;
+        if (ClaudeDomainCatalog.BelongsTo(host, "datadoghq.com")) return TelemetryTarget.Datadog;
+        if (ClaudeDomainCatalog.BelongsTo(host, "segment.io")) return TelemetryTarget.Segment;
+        if (ClaudeDomainCatalog.BelongsTo(host, "statsig.com")) return TelemetryTarget.Statsig;
+        return TelemetryTarget.Other;
+    }
+
+    public GatewayTelemetry? GatewaySample { get; init; }
+    public AnalyticsCounts? Services { get; init; }
+    public bool AnalyticsEnabled { get; init; }
+    public long? GatewayBlocked => GatewaySample?.Blocked;
+    public bool BlockingEnabled => TelemetryEnabled || AnalyticsEnabled;
+
+    public static LiveRouteAudit ForGateway(ClaudeDamnConfig config, GatewayHealth? health, DateTimeOffset now)
+    {
+        var enabled = config.BlockDesktopTelemetry;
+        var current = health is { Ready: true } && health.Session != Guid.Empty && health.IsFresh(now);
+        var sample = current ? health!.Telemetry : null;
+        var issue = !current ? "独立网关未就绪，请执行网关自检" :
+            sample == null ? "助手未提供遥测记录，请更新并重启管理员助手" :
+            config.BlockGatewayAnalytics && (sample.BlockAnalytics == null || sample.Services == null)
+                ? "助手不支持分析服务阻断，请更新并重启管理员助手" :
+            sample.Enabled != enabled || (sample.BlockAnalytics ?? false) != config.BlockGatewayAnalytics
+                ? "助手的阻断开关与设置不一致，请复检" :
+            !sample.Matches(config) ? "网关仍有上报连接或计数异常，请复检" : "";
+        return new(0, 0, 0, 0, sample?.Sentry ?? 0, sample?.DesktopIngest ?? 0, sample?.Analytics ?? 0,
+            enabled && issue.Length == 0, issue, UnsafeRoute: current && config.RequiresGatewayTelemetry && issue.Length > 0,
+            Collected: sample != null, TelemetryEnabled: enabled)
+        {
+            ControllerMode = "gateway", GatewaySample = sample, Services = sample?.Services,
+            AnalyticsEnabled = config.BlockGatewayAnalytics, RejectPresent = sample?.Enabled == true
+        };
+    }
+
     public string ControllerMode { get; init; } = "";
     public bool RejectPresent { get; init; } = RejectVerified;
     public bool GlobalDnsVerified { get; init; }
@@ -22,6 +63,7 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
         Collected && TelemetryEnabled == enabled && (!enabled || DesktopIngestCount == 0) &&
         (ControllerMode switch
         {
+            "gateway" => Issue.Length == 0 && RejectVerified == enabled,
             "rule" => enabled ? RejectVerified : !RejectPresent && !GlobalDnsScriptPresent,
             "global" => enabled ? GlobalDnsVerified && !GlobalProxyConflict && ConnectVerified != false : !GlobalDnsScriptPresent,
             _ => false
@@ -29,6 +71,14 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
     internal IReadOnlyDictionary<string, ClientRoute>? HttpsRoutes { get; init; }
     public string TelemetryState => (TelemetryEnabled, Collected, RejectVerified, DesktopIngestCount) switch
     {
+        _ when ControllerMode == "gateway" => Issue.Length > 0 ? Issue :
+            ((TelemetryEnabled, AnalyticsEnabled) switch
+            {
+                (true, true) => "独立网关已核验桌面上报和分析服务阻断",
+                (true, false) => "独立网关已核验桌面 Sentry 阻断",
+                (false, true) => "独立网关已核验分析服务阻断",
+                _ => "独立网关仅审计"
+            }) + $"，本次会话已拦截 {GatewayBlocked} 次",
         (false, _, _, _) when GlobalDnsScriptPresent => "已关闭，仍有托管 DNS 脚本。请在维护工具中修复 Clash 置顶规则",
         (false, true, true, _) => "开关已关闭，仍有置顶 REJECT 规则",
         (false, true, _, _) when RejectPresent => "开关已关闭，规则列表中仍有该域名的 REJECT 规则",
@@ -51,8 +101,9 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
     public bool MustBlock => Direct > 0 || UnsafeRoute || Required && (!Collected || Issue.Length > 0 || Unknown > 0);
     public CheckStatus Status => MustBlock ? CheckStatus.Fail : !Collected ? CheckStatus.Unknown :
         Unknown > 0 || Issue.Length > 0 ? CheckStatus.Warn : CheckStatus.Ok;
-    public string Summary =>
-        (Total == 0 ? "无可核验的非回环 TCP 连接" : $"代理 {Proxied} · DIRECT {Direct} · 拒绝 {Rejected} · 未核实 {Unknown}（TCP）") +
+    public string Summary => ControllerMode == "gateway"
+        ? TelemetryState + (Collected ? $" · 当前 Sentry {Sentry}（桌面上报域名 {DesktopIngestCount}）· 分析服务 {Analytics}" : "")
+        : (Total == 0 ? "无可核验的非回环 TCP 连接" : $"代理 {Proxied} · DIRECT {Direct} · 拒绝 {Rejected} · 未核实 {Unknown}（TCP）") +
         $" · 桌面遥测阻断{TelemetryState}" +
         (Collected ? $" · Sentry 连接 {Sentry}（桌面上报域名 {DesktopIngestCount}）· 分析服务 {Analytics}" : "") +
         (Issue.Length > 0 ? "；" + Issue : "");
@@ -98,7 +149,7 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
         var sentry = 0;
         var desktop = 0;
         var proxyConflict = false;
-        var analytics = 0;
+        int datadog = 0, segment = 0, statsig = 0;
         var sockets = tcp.ToLookup(e => (Address(e.LocalAddress), e.LocalPort, e.RemotePort));
         var matches = new Dictionary<TransportEndpoint, List<JsonElement>>();
         foreach (var entry in connections.EnumerateArray())
@@ -133,11 +184,13 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
             var entry = list[0];
             var metadata = entry.GetProperty("metadata");
             var host = metadata.TryGetProperty("host", out var h) ? ClaudeDomainCatalog.Normalize(h.GetString()) : "";
-            if (host == DesktopIngest && !(mode == "global" && Address(socket.RemoteAddress) == ClashInspector.TelemetryDiscard))
+            var category = ClassifyHost(host);
+            if (category == TelemetryTarget.DesktopIngest && !(mode == "global" && Address(socket.RemoteAddress) == ClashInspector.TelemetryDiscard))
                 desktop++;
-            if (ClaudeDomainCatalog.BelongsTo(host, "sentry.io")) sentry++;
-            if (ClaudeDomainCatalog.BelongsTo(host, "datadoghq.com") || ClaudeDomainCatalog.BelongsTo(host, "segment.io") ||
-                ClaudeDomainCatalog.BelongsTo(host, "statsig.com")) analytics++;
+            if (category is TelemetryTarget.Sentry or TelemetryTarget.DesktopIngest) sentry++;
+            if (category == TelemetryTarget.Datadog) datadog++;
+            if (category == TelemetryTarget.Segment) segment++;
+            if (category == TelemetryTarget.Statsig) statsig++;
             var route = ClientRoute.Unknown;
             if (entry.TryGetProperty("chains", out var chains) && chains.ValueKind == JsonValueKind.Array &&
                 chains.GetArrayLength() > 0)
@@ -162,9 +215,9 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
                 mode == "global" ? "未核验全局遥测 DNS，请修复 Clash 置顶规则并复检" :
                 "未验证首条桌面遥测 REJECT，请修复 Clash 置顶规则";
         }
-        return new(tcp.Length, proxied, direct, rejected, sentry, desktop, analytics, reject, issue,
+        return new(tcp.Length, proxied, direct, rejected, sentry, desktop, datadog + segment + statsig, reject, issue,
             unsafeRoute, config.ClaudeRoutingEnabled, TelemetryEnabled: config.BlockDesktopTelemetry)
-            { HttpsRoutes = routes, ControllerMode = mode, RejectPresent = mode == "rule" && rules.Any(IsDesktopReject),
+            { Services = new(datadog, segment, statsig), HttpsRoutes = routes, ControllerMode = mode, RejectPresent = mode == "rule" && rules.Any(IsDesktopReject),
                 GlobalDnsVerified = dnsVerified, GlobalDnsScriptPresent = globalDnsScriptPresent, GlobalProxyConflict = proxyConflict };
     }
 }
@@ -195,6 +248,7 @@ public sealed partial class ClashInspector
 {
     public static async Task<TelemetryChangePlan> PlanTelemetryChangeAsync(ClaudeDamnConfig config, CancellationToken token)
     {
+        if (config.IndependentGatewayEnabled) return new(true, false, "");
         var client = WindowsEnvironmentProbe.DetectProxyClient(config.ProxyClientMode);
         var audit = client.Alive ? await AuditLiveAsync(config, [], token, client.ClientName) : null;
         return TelemetryChangePlan.Create(config.BlockDesktopTelemetry, client.ClientName, audit);

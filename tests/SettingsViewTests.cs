@@ -91,6 +91,15 @@ internal static class SettingsViewTests
         if (form.IsDirty || !form.ExitIpAllowlistEnabled || !form.ExitIpAllowlist.Contains("8.8.8.8"))
             failures.Add("白名单载入应保留开关和地址");
         form.Load(saved, asBaseline: true);
+        form.BlockGatewayAnalytics = form.DisableCliTelemetry = true;
+        var telemetry = SettingsService.MergeUiEditsOverLatestConfig(saved, saved, form.Read());
+        if (!form.IsDirty || form.Changes().Count != 2 || !telemetry.BlockGatewayAnalytics ||
+            !telemetry.DisableCliTelemetry || telemetry.BlockDesktopTelemetry)
+            failures.Add("分析服务与 CLI 开关应独立保存，不改动桌面规则");
+        form.Load(telemetry, asBaseline: true);
+        if (form.IsDirty || !form.DisableCliTelemetry || !form.BlockGatewayAnalytics)
+            failures.Add("遥测开关应完整载入");
+        form.Load(saved, asBaseline: true);
 
         if (form.Changes().Count != 0 || form.IsDirty)
             failures.Add($"设置页刚载入时不应有改动：{string.Join("、", form.Changes())}");

@@ -311,7 +311,7 @@ internal static class ProtectionCoordinatorTests
         FindCliProcesses = findCliProcesses ?? (() => []),
         FindClaudeCli = () => [@"C:\Test\bin\claude.exe"],
         FindT3Code = () => @"C:\Test\T3 Code (Beta).exe",
-        MissingT3Proxies = missingT3Proxies ?? (() => []),
+        MissingT3Proxies = _ => missingT3Proxies?.Invoke() ?? [],
         StartT3Code = startT3 ?? (_ => throw new InvalidOperationException("Unexpected T3 launch")),
         TerminateOwned = terminate ?? (_ => false),
         WatchSystem = false,

@@ -148,6 +148,34 @@
                 </StackPanel>
                 <local:RateGraph Grid.Column="3" Margin="12,2,0,2" Samples="{Binding DownloadHistory}" Foreground="{StaticResource ShellDownloadBrush}"/>
             </Grid>
+            <Border x:Name="TelemetryPanel" BorderThickness="0,1,0,0" BorderBrush="{StaticResource ShellDividerBrush}"
+                    Padding="22,12,22,14" DataContext="{Binding Telemetry}">
+                <StackPanel>
+                    <DockPanel>
+                        <Button x:Name="CheckTelemetry" DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}"
+                                Padding="10,5" Click="RetestTelemetry" Content="复检遥测" AutomationProperties.Name="复检线路与遥测"/>
+                        <TextBlock Text="遥测连接" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Border Style="{StaticResource ShellChip}" Margin="10,0,12,0" Background="{Binding Tone, Converter={StaticResource ToneSoftBrush}}">
+                            <TextBlock Text="{Binding Status}" Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}" FontSize="12"/>
+                        </Border>
+                        <TextBlock Text="{Binding Source}" VerticalAlignment="Center" Style="{StaticResource ShellCaption}"/>
+                    </DockPanel>
+                    <ItemsControl ItemsSource="{Binding Metrics}" Margin="0,9,0,8"
+                                  ToolTip="服务列为当前识别的连接数，桌面上报域名已计入 Sentry。会话拦截只统计网关拒绝的新请求。">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel HorizontalAlignment="Center">
+                                    <TextBlock Text="{Binding Label}" Style="{StaticResource NodeDetail}"/>
+                                    <TextBlock Text="{Binding Value}" Style="{StaticResource ShellMonoText}" FontSize="18"
+                                               FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="{Binding Note}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
             <StackPanel x:Name="Details" Visibility="Collapsed" Margin="0,0,0,18">
                 <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource ShellDividerBrush}" Padding="8,15,8,13">
                     <ItemsControl ItemsSource="{Binding Metrics}">

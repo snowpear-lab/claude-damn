@@ -13,6 +13,46 @@ internal sealed record FlowSegment(string Up, string Down, FlowPulse? Pulse, boo
     public string SubLabel => RatesShownBelow ? "" : Down;
 }
 internal sealed record FlowMetric(string Label, string Value, Tone Tone = Tone.Default);
+internal sealed record TelemetryView(string Status, Tone Tone, string Source, FlowMetric[] Metrics, string Note)
+{
+    internal static TelemetryView Compose(ClaudeDamnConfig config, ClaudeDamnReport? report, GatewayFlow? flow)
+    {
+        var gateway = config.IndependentGatewayEnabled;
+        var audit = gateway
+            ? LiveRouteAudit.ForGateway(config, flow?.Session == flow?.Health?.Session ? flow?.Health : null,
+                flow?.At ?? DateTimeOffset.UtcNow)
+            : SettingsService.CurrentTelemetryAudit(report);
+        if (audit?.MatchesTelemetryMode(config) != true) audit = null;
+        var sample = audit?.Collected == true ? audit : null;
+        var time = gateway ? flow?.At : report?.Checks.FirstOrDefault(c => c.Id == ClaudeDamnCheckIds.LiveRoutes)?.ObservedAt;
+        var source = gateway ? "独立网关" : audit?.ControllerMode switch
+        {
+            "rule" => "Mihomo 规则", "global" => "Mihomo 全局", _ => "Mihomo"
+        };
+        if (time.HasValue && sample != null) source += $" · {time.Value.ToLocalTime():HH:mm:ss}";
+        var verified = sample?.MatchesTelemetrySetting(config.BlockDesktopTelemetry) == true;
+        var status = !verified ? "未核验" : sample!.BlockingEnabled ? "阻断已核验" : "仅审计";
+        var tone = !verified ? audit?.MustBlock == true ? Tone.Error : Tone.Warn :
+            sample!.BlockingEnabled ? Tone.Ok : Tone.Neutral;
+        string Count(int? value) => value?.ToString() ?? "—";
+        var metrics = new List<FlowMetric>
+        {
+            new("Sentry", Count(sample?.Sentry)), new("其中桌面", Count(sample?.DesktopIngestCount)),
+            new("Datadog", Count(sample?.Services?.Datadog)), new("Segment", Count(sample?.Services?.Segment)),
+            new("Statsig", Count(sample?.Services?.Statsig))
+        };
+        if (gateway) metrics.Add(new("会话拦截", sample?.GatewayBlocked?.ToString() ?? "—"));
+        var note = !verified ? audit?.TelemetryState ?? "暂无有效采样，请复检线路与遥测。" :
+            gateway ? $"桌面上报{(config.BlockDesktopTelemetry ? "阻断" : "审计")} · 分析服务{(config.BlockGatewayAnalytics ? "阻断" : "审计")}"
+            : sample!.TelemetryState;
+        if (sample?.GatewaySample is { Services: not null } counts)
+            note += $"   |   Desktop 活跃 {counts.Sentry + counts.Analytics - counts.CliActive} · 拦截 {counts.Blocked - counts.CliBlocked}" +
+                $"   |   CLI 活跃 {counts.CliActive} · 拦截 {counts.CliBlocked}";
+        else if (sample is { Services: null }) note += $" · 分析服务共 {sample.Analytics} 条，助手未提供明细";
+        return new(status, tone, source, metrics.ToArray(), note);
+    }
+}
+
 internal sealed record FlowRow(string Time, string Id, string Target, string Stage, string Delay, Tone Tone, string Reason)
 {
     public bool HasReason => Reason.Length > 0;
@@ -21,6 +61,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
     string Destination, string Exit, FlowSegment Ingress, FlowSegment Egress, FlowMetric[] Metrics,
     string HistoryTitle, FlowRow[] History, string Hint, string Action, bool CanSwitch, bool Retry)
 {
+    public TelemetryView? Telemetry { get; init; }
     public Tone NoticeTone { get; init; }
     public bool ShowNotice => NoticeTone is Tone.Error or Tone.Warn || Independent && NoticeTone == Tone.Neutral;
     public bool Independent { get; init; }
@@ -128,7 +169,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             flow?.ConnectMs is { } ms ? $"{ms} ms" : "", pulse, dimmed);
         var history = flow?.Events.Select(e => new FlowRow(e.At.ToLocalTime().ToString("HH:mm:ss"), $"#{e.Id}", e.Target,
             e.Stage, e.Milliseconds is { } elapsed ? $"{elapsed} ms" : "—",
-            e.Stage == "已连接" ? Tone.Ok : e.Stage is "已结束" or "连接上游" ? Tone.Default :
+            e.Stage is "已连接" or "遥测已拦截" ? Tone.Ok : e.Stage is "已结束" or "连接上游" ? Tone.Default :
                 e.Stage == "上游策略阻断" ? Tone.Error : Tone.Warn, Reason(e))).ToArray() ?? [];
         var observed = network?.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.ActiveConnections);
         var endpoints = observed?.Succeeded == true;
@@ -150,8 +191,8 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             if (evidence.TcpEndpoints.Any(t => t.RemoteAddress != "127.0.0.1" || t.RemotePort != ClaudeDamnConfig.IndependentPort))
                 return "发现非网关连接";
             if (dual && flow.CliPorts == null) return "缺少分端数据";
-            var matched = evidence.TcpEndpoints.Any(t => t.LocalAddress == "127.0.0.1" && flow.ClientPorts?.Contains(t.LocalPort) == true &&
-                (flow.CliPorts?.Contains(t.LocalPort) == true) == cli && side.ProtectedProcesses.Any(p => p.ProcessId == t.ProcessId));
+            var matched = evidence.TcpEndpoints.Any(t => flow.MatchesClient(t, cli) &&
+                side.ProtectedProcesses.Any(p => p.ProcessId == t.ProcessId));
             if (dual) return matched ? "已核对" : "尚未匹配";
             return matched ? "已核对 Claude 连接" : "尚未匹配 Claude 连接";
         }
@@ -179,6 +220,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             !independent ? "启用独立网关" : flow == null ? "重启独立网关" : "停用独立网关",
             !config.ManagedGatewayEnabled, independent && flow == null)
         {
+            Telemetry = TelemetryView.Compose(config, report, flow),
             Independent = independent,
             AllBlocked = blocked,
             ClientName = dual ? "Desktop + CLI" : "Claude",
@@ -203,7 +245,6 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
     {
         InitializeComponent();
         GatewayIcon.Source = TrayHost.BrandImage;
-        CliVariables.Text = ClaudeCliLauncher.ProxyText;
         Port.TextChanged += (_, _) => SetupNote.Text = "";
         IsVisibleChanged += (_, _) => Refresh();
         DataContextChanged += (_, _) => Refresh();
@@ -314,8 +355,8 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
     {
         try
         {
-            System.Windows.Clipboard.SetText(ClaudeCliLauncher.ProxyText);
-            SetupNote.Text = "已复制 3 个代理变量，请在 T3 Code 的 Claude 提供方中逐项填写。";
+            System.Windows.Clipboard.SetText(CliVariables.Text);
+            SetupNote.Text = "已复制 Claude 环境变量，请在 T3 Code 的 Claude 提供方中逐项填写。";
         }
         catch (System.Runtime.InteropServices.COMException)
         {
@@ -328,9 +369,11 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         var idle = !_detecting && !state.IsBusy && !state.Exiting;
         Configure.Content = Setup.IsVisible ? "收起配置" : "配置上游";
         Switch.IsEnabled = idle && !Setup.IsVisible;
-        Disable.IsEnabled = Configure.IsEnabled = CheckGateway.IsEnabled = idle;
+        Disable.IsEnabled = Configure.IsEnabled = CheckGateway.IsEnabled = CheckTelemetry.IsEnabled = idle;
         ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = CliSwitch.IsEnabled = idle;
         CliSwitch.IsChecked = state.Config.GatewayCliEnabled;
+        var variables = ClaudeCliLauncher.VariableText(state.Config.DisableCliTelemetry);
+        if (CliVariables.Text != variables) CliVariables.Text = variables;
         CliProxy.Visibility = state.Config.GatewayCliEnabled ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -378,6 +421,14 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         UpdateActions(vm.Coordinator.State);
         if (await apply) Setup.Visibility = Visibility.Collapsed;
         UpdateActions(vm.Coordinator.State);
+    }
+
+    private async void RetestTelemetry(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is not StatusViewModel vm) return;
+        CheckTelemetry.Content = "复检中…";
+        try { await vm.Coordinator.RetestAsync(ClaudeDamnCheckIds.LiveRoutes); }
+        finally { CheckTelemetry.Content = "复检遥测"; }
     }
 
     private async void SelfCheck(object sender, RoutedEventArgs args)

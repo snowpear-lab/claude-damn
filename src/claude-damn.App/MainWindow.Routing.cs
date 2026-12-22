@@ -26,6 +26,8 @@ public partial class MainWindow
         WfpAllowLoopback = WfpLoopbackCheckBox.IsChecked == true,
         TcpOnlyEnabled = TcpOnlyCheckBox.IsChecked == true,
         BlockDesktopTelemetry = TelemetryCheckBox.IsChecked == true,
+        BlockGatewayAnalytics = AnalyticsCheckBox.IsChecked == true,
+        DisableCliTelemetry = CliTelemetryCheckBox.IsChecked == true,
         ClaudeRoutingEnabled = RoutingCheckBox.IsChecked == true,
         RoutingGatewayPublicKey = RoutingKeyBox.Text.Trim()
     };

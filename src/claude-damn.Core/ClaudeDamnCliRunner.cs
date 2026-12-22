@@ -187,7 +187,7 @@ public static class ClaudeDamnCliRunner
                     if (ctx.StateStore.Load().CliBlocked) ctx.Out.WriteLine("Claude CLI 已阻断，请在首页检查并恢复 CLI。");
                     foreach (var path in installed) ctx.Out.WriteLine(path);
                     if (installed.Count == 0) ctx.Out.WriteLine(ClaudeCliLauncher.NotFound);
-                    if (config.GatewayCliEnabled) ctx.Out.WriteLine(ClaudeCliLauncher.EnableNotice(ctx.UsesLocalApi()));
+                    if (config.GatewayCliEnabled) ctx.Out.WriteLine(ClaudeCliLauncher.EnableNotice(ctx.UsesLocalApi(), config.DisableCliTelemetry));
                     break;
                 }
                 case "claude":
@@ -205,10 +205,11 @@ public static class ClaudeDamnCliRunner
                     if (!GatewayHealth.SupportsRouteGuard(gateway) || !gateway.TryGetProperty("flow", out var value) ||
                         value.Deserialize<GatewayFlow>() is not { CliBlocked: false, Health: { Ready: true } health } flow ||
                         flow.Session == Guid.Empty || flow.Session != health.Session || !health.IsFresh(DateTimeOffset.UtcNow) ||
+                        config.RequiresGatewayTelemetry && health.Telemetry?.Matches(config) != true ||
                         !health.MatchesPolicy(config) || config.ExitIpAllowlistEnabled && !health.SupportsExitIpAllowlist ||
                         ctx.StateStore.Load().CliBlocked || !ctx.ConfigStore.IsCurrent(configFingerprint))
                         throw new InvalidOperationException("CLI 已阻断，或网关出口与设置未通过复核。请在首页检查后再启动。");
-                    exitCode = await ctx.RunClaude(ClaudeCliLauncher.CreateStartInfo(executable, args[1..]), cancellationToken);
+                    exitCode = await ctx.RunClaude(ClaudeCliLauncher.CreateStartInfo(executable, args[1..], config.DisableCliTelemetry), cancellationToken);
                     break;
                 }
                 case "wfp-loopback-test":
@@ -224,6 +225,43 @@ public static class ClaudeDamnCliRunner
                     var test = await DisconnectTest.RunAsync(cancellationToken);
                     ctx.Out.WriteLine(test.Text);
                     exitCode = test.Success ? 0 : 1;
+                    break;
+                }
+                case "live-audit" when config.IndependentGatewayEnabled:
+                {
+                    var reply = await ctx.SendHelper("gateway-status", cancellationToken);
+                    if (!reply.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
+                        !GatewayHealth.SupportsRouteGuard(reply) || !reply.TryGetProperty("flow", out var value) ||
+                        value.Deserialize<GatewayFlow>() is not { Health: { } health } flow || flow.Session != health.Session)
+                    {
+                        ctx.Error.WriteLine("未核验独立网关会话，请执行网关自检");
+                        return 1;
+                    }
+                    if (config.ProtectCli && (GatewayHealth.CliIssue(reply) != null || flow.CliPorts == null))
+                    {
+                        ctx.Error.WriteLine("助手未提供双端连接核验所需的信息，请更新并重启管理员助手。");
+                        return 1;
+                    }
+                    var desktop = ctx.ProcessInspector.FindClaudeProcessTree();
+                    IReadOnlyList<ProcessInfo> cli = config.ProtectCli ? ctx.ProcessInspector.FindCliProcessTree() : [];
+                    IReadOnlyList<ProcessInfo> processes = [.. desktop, .. cli];
+                    var (table, _) = ctx.Probe.CaptureConnections(processes, DateTimeOffset.UtcNow);
+                    var audit = LiveRouteAudit.ForGateway(config, health, DateTimeOffset.UtcNow);
+                    ctx.Out.WriteLine(audit.Summary);
+                    if (audit.GatewaySample is { Services: not null } counts)
+                        ctx.Out.WriteLine($"Desktop 活跃 {counts.Sentry + counts.Analytics - counts.CliActive} · 拦截 {counts.Blocked - counts.CliBlocked}，CLI 活跃 {counts.CliActive} · 拦截 {counts.CliBlocked}");
+                    ctx.Out.WriteLine(config.DisableCliTelemetry ? "CLI 启动器将关闭用量统计和错误上报，外部启动需单独配置" : "CLI 启动器沿用原遥测设置");
+                    if (!table.Observation.Succeeded)
+                    {
+                        ctx.Error.WriteLine("进程端点表未采集");
+                        return 1;
+                    }
+                    var matched = table.Tcp.Count(t =>
+                        desktop.Any(p => p.ProcessId == t.ProcessId) && flow.MatchesClient(t, false) ||
+                        cli.Any(p => p.ProcessId == t.ProcessId) && flow.MatchesClient(t, true));
+                    ctx.Out.WriteLine($"受保护进程 {processes.Count} · 网关已匹配 {matched}/{table.Tcp.Count} 条 TCP");
+                    exitCode = audit.Status == CheckStatus.Ok && matched > 0 && matched == table.Tcp.Count &&
+                        health.MatchesPolicy(config) && (!config.ExitIpAllowlistEnabled || health.SupportsExitIpAllowlist) ? 0 : 1;
                     break;
                 }
                 case "live-audit":
@@ -548,6 +586,8 @@ public static class ClaudeDamnCliRunner
                         ["wfpAllowLoopback"] = config.WfpAllowLoopback,
                         ["tcpOnlyEnabled"] = config.TcpOnlyEnabled,
                         ["blockDesktopTelemetry"] = config.BlockDesktopTelemetry,
+                        ["blockGatewayAnalytics"] = config.BlockGatewayAnalytics,
+                        ["disableCliTelemetry"] = config.DisableCliTelemetry,
                         ["claudeRoutingEnabled"] = config.ClaudeRoutingEnabled,
                         ["claudeDomains"] = config.ClaudeDomains ?? [],
                         ["routingGatewayKeyConfigured"] = !string.IsNullOrWhiteSpace(config.RoutingGatewayPublicKey),
@@ -596,8 +636,14 @@ public static class ClaudeDamnCliRunner
                                 throw new InvalidOperationException("设置已保存，但 TCP-only 策略未确认生效；请启动助手并显式修复");
                         }
                     }
+                    if (config.DisableCliTelemetry != updated.DisableCliTelemetry)
+                        ctx.Out.WriteLine("CLI 遥测设置适用于新启动的会话。T3 Code 请同步更新 Claude 提供方的环境变量。");
+                    if (config.BlockGatewayAnalytics != updated.BlockGatewayAnalytics)
+                        ctx.Out.WriteLine("分析服务阻断仅适用于独立网关，请用 live-audit 核验。");
                     ctx.Out.WriteLine(config.BlockDesktopTelemetry == updated.BlockDesktopTelemetry
-                        ? "OK:检查设置已保存" : "OK:检查设置已保存，请在工具中修复 Clash 置顶规则以应用遥测设置");
+                        ? "OK:检查设置已保存" : updated.IndependentGatewayEnabled
+                        ? "OK:检查设置已保存，请用 live-audit 核验独立网关遥测阻断"
+                        : "OK:检查设置已保存，请在工具中修复 Clash 置顶规则以应用遥测设置");
                     break;
                 }
                 case "tcp-only-enable":
@@ -744,12 +790,19 @@ public static class ClaudeDamnCliRunner
             updated = updated with { ProxyClientMode = clientModeProp.GetString() ?? ProxyClientModes.Auto };
         }
 
-        if (root.TryGetProperty("blockDesktopTelemetry", out var telemetry))
+        bool Flag(string key, bool fallback)
         {
-            if (telemetry.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                throw new ArgumentException("blockDesktopTelemetry 必须为布尔值");
-            updated = updated with { BlockDesktopTelemetry = telemetry.GetBoolean() };
+            if (!root.TryGetProperty(key, out var value)) return fallback;
+            if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new ArgumentException($"{key} 必须为布尔值");
+            return value.GetBoolean();
         }
+        updated = updated with
+        {
+            BlockDesktopTelemetry = Flag("blockDesktopTelemetry", current.BlockDesktopTelemetry),
+            BlockGatewayAnalytics = Flag("blockGatewayAnalytics", current.BlockGatewayAnalytics),
+            DisableCliTelemetry = Flag("disableCliTelemetry", current.DisableCliTelemetry)
+        };
 
         if (root.TryGetProperty("wfpStrictEnabled", out var wfpStrictProp))
         {

@@ -812,15 +812,21 @@
                                             <Button x:Name="BtnVerifyTelemetry" DockPanel.Dock="Right" Content="复检规则" Style="{StaticResource MiniRowButtonStyle}"
                                                     Click="RetestCheckButton_Click" Tag="{x:Static core:ClaudeDamnCheckIds.LiveRoutes}"
                                                     ToolTip="按已保存的设置检查全局模式 DNS 或规则模式的拒绝规则，同时检查现有上报连接。"/>
-                                            <TextBlock Text="桌面遥测" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Text="遥测与上报" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         </DockPanel>
                                         <CheckBox x:Name="TelemetryCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}"
                                                   Content="阻断 Claude Desktop 崩溃上报（Sentry）" Click="TelemetryCheckBox_Click"
-                                                  ToolTip="仅阻断 o1158394.ingest.us.sentry.io，影响经该代理访问此域名的所有应用。其他遥测仍可能发送。"/>
+                                                  ToolTip="仅阻断 o1158394.ingest.us.sentry.io。独立网关只处理经网关的连接，普通模式影响共用 Clash 的应用。其他遥测仍可能发送。"/>
+                                        <CheckBox x:Name="AnalyticsCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}"
+                                                  Content="独立网关阻断 Datadog、Segment 和 Statsig" Click="TelemetryCheckBox_Click"
+                                                  ToolTip="仅对经过独立网关的已知分析域名生效，可能影响部分功能。"/>
+                                        <CheckBox x:Name="CliTelemetryCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}"
+                                                  Content="关闭 CLI 用量统计和错误上报" Click="TelemetryCheckBox_Click"
+                                                  ToolTip="仅对本工具启动的新 CLI 会话生效，可能影响远程控制。T3 Code 请单独配置 Claude 提供方。"/>
                                         <TextBlock x:Name="TelemetryStatusText" Text="等待核验遥测规则" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                                                    Foreground="{StaticResource MutedBrush}" FontSize="12.5" Margin="0,7,0,4"/>
                                         <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource MutedBrush}"
-                                                   Text="仅覆盖已知的 Sentry 上报域名。Clash Verge 全局模式使用 DNS 和 hosts，规则模式使用置顶拒绝规则。请先退出 Claude 再保存，确认后可能重启代理。开启后核验失败会阻止 Claude 启动或终止现有会话。"/>
+                                                   Text="普通模式仅阻断桌面 Sentry，修改前请退出 Claude，确认后可能重启代理。独立网关按域名阻断，无需修改 Clash。阻断核验失败时禁止启动或终止已有会话。"/>
                                     </StackPanel>
                                 </Border>
                                 <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">

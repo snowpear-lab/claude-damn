@@ -484,8 +484,11 @@ public sealed record ClaudeDamnConfig(
     bool IndependentGatewayEnabled = false,
     bool GatewayCliEnabled = false,
     bool ExitIpAllowlistEnabled = false,
-    IReadOnlyList<string>? ExitIpAllowlist = null)
+    IReadOnlyList<string>? ExitIpAllowlist = null,
+    bool BlockGatewayAnalytics = false,
+    bool DisableCliTelemetry = false)
 {
+    [JsonIgnore] public bool RequiresGatewayTelemetry => BlockDesktopTelemetry || BlockGatewayAnalytics;
     public const int IndependentPort = 37429;
     [JsonIgnore] public bool ProtectCli => IndependentGatewayEnabled && GatewayCliEnabled;
     public const string GatewayAdapter = "claude-damn-tun";

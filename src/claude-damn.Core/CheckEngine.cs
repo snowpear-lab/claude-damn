@@ -29,11 +29,12 @@ public static class ProtectionPolicyEvaluator
         (!config.ExitIpAllowlistEnabled || health.SupportsExitIpAllowlist) &&
         health.Ip == network.ExitIp && health.Country == network.ExitCountry &&
         config.WfpStrictEnabled && !config.WfpAllowLoopback && !config.ManagedGatewayEnabled &&
-        !config.BlockDesktopTelemetry && !config.ClaudeRoutingEnabled && network.WfpPolicyState == "active";
+        !config.ClaudeRoutingEnabled && network.WfpPolicyState == "active";
 
     public static bool RoutingEvidenceCurrent(ClaudeDamnConfig config, ClaudeDamnReport? report, DateTimeOffset now) =>
         config.IndependentGatewayEnabled
             ? report is not null && GatewayEvidenceCurrent(config, report.Network, now) &&
+              (!config.RequiresGatewayTelemetry || report.Network.IndependentGateway?.Telemetry?.Matches(config) == true) &&
               !report.Network.ProxyPathSkipped && GetEffectiveBlockingFailures(report).Count == 0
             : !config.ClaudeRoutingEnabled || (report is not null &&
             report.Checks.Any(item => item.Id == ClaudeDamnCheckIds.ClaudeRouting && item.Status == CheckStatus.Ok &&
@@ -338,6 +339,20 @@ public sealed class ClaudeDamnCheckEngine
     private async Task<ClaudeDamnReport> BuildReportAsync(ClaudeDamnConfig config, NetworkSnapshot network,
         IReadOnlyList<ProcessInfo> processes, bool includeFullChecks, CancellationToken cancellationToken)
     {
+        if (config.IndependentGatewayEnabled)
+        {
+            var now = _clock.UtcNow;
+            var audit = LiveRouteAudit.ForGateway(config, network.IndependentGateway, now);
+            network = network with
+            {
+                LiveRoutes = audit,
+                Observations = new Dictionary<string, CollectionObservation>(
+                    network.Observations ?? new Dictionary<string, CollectionObservation>())
+                {
+                    [ClaudeDamnCheckIds.LiveRoutes] = new(audit.Collected, now, audit.Issue)
+                }
+            };
+        }
         // A transient, unidentified peer on one side must not delay sampling the other.
         var desktopTask = ConfirmConnectionsAsync(config, network, processes,
             _processInspector.FindClaudeProcessTree, cancellationToken);
@@ -473,7 +488,7 @@ public sealed class ClaudeDamnCheckEngine
     private async Task<NetworkSnapshot> CheckGlobalTelemetryAsync(ClaudeDamnConfig config, NetworkSnapshot network,
         bool retest, CancellationToken token)
     {
-        if (!config.BlockDesktopTelemetry || network.LiveRoutes?.ControllerMode == "rule")
+        if (config.IndependentGatewayEnabled || !config.BlockDesktopTelemetry || network.LiveRoutes?.ControllerMode == "rule")
             _connectNeedsRecheck = false;
         if (_probe is not WindowsEnvironmentProbe || !config.BlockDesktopTelemetry ||
             network.LiveRoutes is not { GlobalDnsVerified: true, MustBlock: false } live) return network;
@@ -494,6 +509,7 @@ public sealed class ClaudeDamnCheckEngine
     private async Task<NetworkSnapshot> RecheckRoutingAsync(ClaudeDamnConfig config, NetworkSnapshot network,
         CancellationToken cancellationToken)
     {
+        if (config.IndependentGatewayEnabled) return network;
         // A full check can spend many seconds on HTTPS and ICE. Re-read local routing before release.
         if (_probe is WindowsEnvironmentProbe && !network.ProxyPathSkipped &&
             network.LiveRoutes is { MustBlock: false } && network.Observations is { } observations &&
@@ -579,6 +595,8 @@ public sealed class ClaudeDamnCheckEngine
             checks.Add(EvaluateWebRtc(config, network) with { Blocking = false });
             checks.Add(EvaluateGatewayConnections(network, processes));
             checks.Add(EvaluateGatewayDomain(config, network, ready));
+            if (network.LiveRoutes is { } telemetry)
+                checks.Add(Result(ClaudeDamnCheckIds.LiveRoutes, "独立网关遥测", telemetry.Status, telemetry.MustBlock, telemetry.Summary));
             if (includeFullChecks)
             {
                 checks.Add(EvaluateClashRules(config, network) with { Blocking = false });
@@ -1978,14 +1996,35 @@ public sealed class ClaudeDamnCheckEngine
                             ?? Array.Empty<string>());
                         break;
                     case ClaudeDamnCheckIds.LiveRoutes when network.LiveRoutes is { } live:
+                        ev["telemetry_enabled"] = live.TelemetryEnabled.ToString();
+                        ev["controller_mode"] = live.ControllerMode;
+                        if (live.Collected)
+                        {
+                            ev["sentry"] = live.Sentry.ToString();
+                            ev["desktop_ingest"] = live.DesktopIngestCount.ToString();
+                            ev["analytics"] = live.Analytics.ToString();
+                            if (live.Services is { } services)
+                            {
+                                ev["datadog"] = services.Datadog.ToString();
+                                ev["segment"] = services.Segment.ToString();
+                                ev["statsig"] = services.Statsig.ToString();
+                            }
+                        }
+                        if (live.ControllerMode == "gateway")
+                        {
+                            ev["analytics_enabled"] = live.AnalyticsEnabled.ToString();
+                            if (live.GatewayBlocked is { } blocked) ev["gateway_blocked"] = blocked.ToString();
+                            if (live.GatewaySample is { Services: not null } sample)
+                            {
+                                ev["analytics_blocked"] = sample.AnalyticsBlocked.ToString();
+                                ev["cli_active"] = sample.CliActive.ToString();
+                                ev["cli_blocked"] = sample.CliBlocked.ToString();
+                            }
+                            break;
+                        }
                         ev["proxied"] = live.Proxied.ToString();
                         ev["direct"] = live.Direct.ToString();
                         ev["unverified"] = live.Unknown.ToString();
-                        ev["sentry"] = live.Sentry.ToString();
-                        ev["desktop_ingest"] = live.DesktopIngestCount.ToString();
-                        ev["analytics"] = live.Analytics.ToString();
-                        ev["telemetry_enabled"] = live.TelemetryEnabled.ToString();
-                        ev["controller_mode"] = live.ControllerMode;
                         ev["reject_present"] = live.RejectPresent.ToString();
                         ev["reject_verified"] = live.RejectVerified.ToString();
                         ev["global_dns_verified"] = live.GlobalDnsVerified.ToString();

@@ -9,12 +9,41 @@ public sealed record GatewayEvent(DateTimeOffset At, long Id, string Stage, stri
 public sealed record GatewayFlow(Guid Session, DateTimeOffset At, long Attempts, int Active, long Connected,
     long Errors, long Upload, long Download, long? ConnectMs, IReadOnlyList<GatewayEvent> Events,
     string Upstream = "", GatewayHealth? Health = null, int Reconnects = 0, int[]? ClientPorts = null,
-    GatewayEvent? LastFailure = null, int[]? CliPorts = null, bool CliBlocked = false);
+    GatewayEvent? LastFailure = null, int[]? CliPorts = null, bool CliBlocked = false)
+{
+    public bool MatchesClient(TransportEndpoint endpoint, bool cli) =>
+        endpoint.UsesGateway && endpoint.LocalAddress == "127.0.0.1" &&
+        ClientPorts?.Contains(endpoint.LocalPort) == true && (CliPorts?.Contains(endpoint.LocalPort) == true) == cli;
+}
 
 public sealed record GatewayDomainProbe(DateTimeOffset CheckedAt, int? HttpStatus, string Error = "")
 {
     public const string Host = "claude.ai";
     public bool Responded => HttpStatus is >= 100 and <= 599;
+}
+
+public sealed record AnalyticsCounts(int Datadog, int Segment, int Statsig)
+{
+    [System.Text.Json.Serialization.JsonIgnore] public int Total => Datadog + Segment + Statsig;
+}
+
+public sealed record GatewayTelemetry(bool Enabled, int Sentry, int DesktopIngest, int Analytics, long Blocked)
+{
+    // Absent on assistants that only support the desktop Sentry rule.
+    public bool? BlockAnalytics { get; init; }
+    public AnalyticsCounts? Services { get; init; }
+    public long AnalyticsBlocked { get; init; }
+    public int CliActive { get; init; }
+    public long CliBlocked { get; init; }
+
+    public bool Matches(ClaudeDamnConfig config) =>
+        Enabled == config.BlockDesktopTelemetry && (!Enabled || DesktopIngest == 0) &&
+        (BlockAnalytics ?? false) == config.BlockGatewayAnalytics &&
+        (!config.BlockGatewayAnalytics || Services != null && Analytics == 0) &&
+        (Services == null || Services is { Datadog: >= 0, Segment: >= 0, Statsig: >= 0 } && Services.Total == Analytics) &&
+        DesktopIngest >= 0 && Sentry >= DesktopIngest && Analytics >= 0 && Blocked >= 0 &&
+        CliActive >= 0 && CliActive <= Sentry + Analytics && CliBlocked >= 0 && CliBlocked <= Blocked &&
+        AnalyticsBlocked >= 0 && AnalyticsBlocked <= Blocked;
 }
 
 public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", string Country = "", Guid Session = default,
@@ -25,6 +54,7 @@ public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", st
     public bool Rechecking { get; init; }
     // Forwarding is paused only because the upstream dropped or timed out. Policy failures never set this.
     public bool Recoverable { get; init; }
+    public GatewayTelemetry? Telemetry { get; init; }
     public bool SupportsExitIpAllowlist { get; init; }
 
     public string ExitPolicyError(ClaudeDamnConfig config) =>

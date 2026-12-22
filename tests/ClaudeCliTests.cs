@@ -16,6 +16,23 @@ internal static class ClaudeCliTests
         public IReadOnlyList<ProcessInfo> FindClaudeProcessTree() => [];
     }
 
+    private sealed class LiveInspector : IProcessInspector
+    {
+        public bool CliOnly { get; set; }
+        public IReadOnlyList<ProcessInfo> FindClaudeProcessTree() => CliOnly ? [] : new FakeInspector().FindClaudeProcessTree();
+        public IReadOnlyList<ProcessInfo> FindCliProcessTree() => CliOnly ? [new(10, 1, "claude", Cli, "sid")] : [];
+    }
+
+    private sealed class LiveProbe : IEnvironmentProbe
+    {
+        public Task<NetworkSnapshot> CaptureNetworkAsync(ClaudeDamnConfig config, IReadOnlyList<ProcessInfo> processes,
+            bool full, CancellationToken token) => throw new InvalidOperationException("live-audit 只读取已有证据");
+
+        public (ConnectionTableEvidence Table, int InternalPairs) CaptureConnections(
+            IReadOnlyList<ProcessInfo> processes, DateTimeOffset now) =>
+            (new([new(10, "TCP", "127.0.0.1", 53721, "127.0.0.1", ClaudeDamnConfig.IndependentPort)], [], new(true, now)), 0);
+    }
+
     private sealed class Prompt : IUserPrompt
     {
         public Func<bool> Accept { get; set; } = () => true;
@@ -142,6 +159,11 @@ internal static class ClaudeCliTests
               "work":{"driver":"claudeAgent","displayName":"Work"},
               "other":{"driver":"codex"},"off":{"driver":"claudeAgent","enabled":false}}}
             """;
+        var optOut = settings.Replace(".local\"}", ".local\"},{\"name\":\"DISABLE_TELEMETRY\",\"value\":\"1\"},{\"name\":\"DISABLE_ERROR_REPORTING\",\"value\":\"1\"}");
+        check(T3CodeLauncher.ProvidersWithoutGateway(settings, true).Count == 2 &&
+            T3CodeLauncher.ProvidersWithoutGateway(optOut, true).SequenceEqual(["Work"]) &&
+            ClaudeCliLauncher.VariableText(true).Contains("DISABLE_ERROR_REPORTING=1") &&
+            !ClaudeCliLauncher.VariableText(false).Contains("DISABLE_"), "按开关核验 Claude 提供方的遥测变量");
         check(T3CodeLauncher.ProvidersWithoutGateway(settings).SequenceEqual(["Work"]) &&
             T3CodeLauncher.ProvidersWithoutGateway("{}").SequenceEqual(["Claude"]) &&
             T3CodeLauncher.ProvidersWithoutGateway(settings.Replace("37429", "7897")).Count == 2 &&
@@ -179,6 +201,7 @@ internal static class ClaudeCliTests
         var output = new StringWriter();
         var error = new StringWriter();
         ProcessStartInfo? launched = null;
+        GatewayTelemetry? telemetry = null;
         var context = new ClaudeDamnCliContext
         {
             ConfigStore = store, StateStore = stateStore, Logger = new ClaudeDamnLogger(Path.Combine(root.FullName, "cli.log")),
@@ -189,7 +212,8 @@ internal static class ClaudeCliTests
             {
                 ok = command == "status" || ready, supportsGatewayRouteGuard = true, supportsGatewayCli = supported,
                 supportsCliBlock = supportsBlock, flow = new GatewayFlow(session, DateTimeOffset.UtcNow, 0, 0, 0, 0, 0, 0, null, [],
-                    Health: new(true, "ok", "1.1.1.1", "US", session, CheckedAt: DateTimeOffset.UtcNow), CliBlocked: relayBlocked)
+                    Health: new GatewayHealth(true, "ok", "1.1.1.1", "US", session, CheckedAt: DateTimeOffset.UtcNow)
+                        { Telemetry = telemetry }, CliBlocked: relayBlocked)
             }))
         };
         Task<int> Run(params string[] args)
@@ -221,8 +245,53 @@ internal static class ClaudeCliTests
         stateStore.Save(new(false, "", null, null, CliBlocked: true));
         check(await Run("claude") == 1 && launched == null, "a persistent CLI lock must gate the command line");
         stateStore.Save(stateStore.Load().WithoutCliBlock());
+        store.Save(store.Load() with { BlockDesktopTelemetry = true });
+        check(await Run("claude") == 1 && launched == null, "旧助手缺少遥测核验证据时不能启动 CLI");
+        telemetry = new(true, 1, 0, 2, 3);
+        var port = 53721;
+        int[]? cliPorts = [];
+        var supportsGroups = true;
+        var inspector = new LiveInspector();
+        var live = new ClaudeDamnCliContext
+        {
+            ConfigStore = store, StateStore = stateStore, Logger = context.Logger, Out = output, Error = error,
+            ProcessInspector = inspector, Probe = new LiveProbe(),
+            SendHelper = (command, _) => Task.FromResult(JsonSerializer.SerializeToElement(new
+            {
+                ok = command == "gateway-status", supportsGatewayRouteGuard = true,
+                supportsGatewayCli = supportsGroups, supportsCliBlock = supportsGroups,
+                flow = new GatewayFlow(session, DateTimeOffset.UtcNow, 1, 1, 1, 0, 0, 0, null, [],
+                    Health: new GatewayHealth(true, "ok", "1.1.1.1", "US", session, CheckedAt: DateTimeOffset.UtcNow)
+                        { Telemetry = telemetry }, ClientPorts: [port], CliPorts: cliPorts)
+            }))
+        };
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit"], live) == 0 &&
+            output.ToString().Contains("已拦截 3 次") && output.ToString().Contains("已匹配 1/1"),
+            "live-audit 核对助手计数与进程端点");
+        supportsGroups = false;
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit"], live) == 1, "旧助手不能核验双端连接");
+        supportsGroups = true;
+        cliPorts = null;
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit"], live) == 1, "双端保护需要分端证据");
+        cliPorts = [port];
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit"], live) == 1, "CLI 端口不能作为 Desktop 连接通过核验");
+        inspector.CliOnly = true;
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit"], live) == 0, "仅运行独立 CLI 时可核对其活跃端口");
+        cliPorts = [];
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit"], live) == 1, "Desktop 端口不能作为 CLI 连接通过核验");
+        inspector.CliOnly = false;
+        port++;
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit"], live) == 1, "端口不匹配不能仅凭遥测核验通过");
+        check(await Run("set-check-config", """{"blockGatewayAnalytics":true,"disableCliTelemetry":true}""") == 0 &&
+            store.Load() is { BlockGatewayAnalytics: true, DisableCliTelemetry: true } &&
+            await Run("get-check-config") == 0 && output.ToString().Contains("disableCliTelemetry"),
+            "CLI 两个遥测开关可以独立保存和读取");
+        check(await Run("claude") == 1 && launched == null, "只有桌面遥测证据不能通过分析服务核验");
+        telemetry = telemetry with { BlockAnalytics = true, Analytics = 0, Services = new(0, 0, 0) };
         check(await Run("claude", "-p", "Hello World") == 5 && launched!.FileName == Cli &&
+            launched.Environment["DISABLE_TELEMETRY"] == "1" && launched.Environment["DISABLE_ERROR_REPORTING"] == "1" &&
             launched.ArgumentList.SequenceEqual(["-p", "Hello World"]), "launch the covered CLI and keep its exit code");
+        store.Save(store.Load() with { BlockDesktopTelemetry = false });
         supported = false;
         check(await Run("gateway-start", "--claude-only") == 1 && error.ToString().Contains(GatewayHealth.UpdateHelperForCli),
             "an old helper must not start a gateway that leaves the selected CLI unrestricted");

@@ -75,7 +75,7 @@ if (args is ["--gateway-check", var gatewayEngine])
 
 if (args is ["--render-shell", var renderFolder, ..])
 {
-    return ShellRender.Run(renderFolder);
+    return ShellRender.Run(renderFolder, telemetryOnly: args.Contains("--telemetry"));
 }
 if (args is ["--render-prompts", var promptFolder])
 {

@@ -16,7 +16,7 @@ using ClaudeDamn.Core;
 /// </summary>
 internal static class ShellRender
 {
-    internal static int Run(string outputFolder, bool promptsOnly = false)
+    internal static int Run(string outputFolder, bool promptsOnly = false, bool telemetryOnly = false)
     {
         Directory.CreateDirectory(outputFolder);
         var errors = new List<string>();
@@ -120,6 +120,68 @@ internal static class ShellRender
                             if (brush.Color == before) throw new InvalidOperationException("缓存页面未切换主题");
                         }
 
+                        if (telemetryOnly)
+                        {
+                            foreach (var theme in new[] { "dark", "light" })
+                            {
+                                ClaudeDamnLogger? log = null;
+                                await RenderAsync(Path.Combine(outputFolder, $"telemetry-{theme}.png"), (_, _, _) => Task.FromResult(healthy), false, window =>
+                                {
+                                    if (theme == "light")
+                                    {
+                                        ToggleTheme(window);
+                                        window.Width = window.MinWidth;
+                                        window.Height = window.MinHeight;
+                                    }
+                                    var panel = Descendants<GatewayPanel>(window).Single();
+                                    panel.CheckTelemetry.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                                }, prepare: services => log = services.Logger, verify: async window =>
+                                {
+                                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                                    if (log?.ReadSanitizedTail().Any(line => line.Contains("action=retest-live-routes ")) != true)
+                                        throw new InvalidOperationException("复检遥测按钮未执行线路与遥测检查");
+                                    ArrangeFlow(window, true);
+                                    var panel = Descendants<GatewayPanel>(window).Single();
+                                    var health = gatewayReport.Network.IndependentGateway! with
+                                    {
+                                        Telemetry = new(true, 1, 0, 3, 12)
+                                        {
+                                            Services = new(2, 1, 0), BlockAnalytics = false, CliActive = 1, CliBlocked = 4
+                                        }
+                                    };
+                                    var sample = new GatewayFlow(health.Session, health.CheckedAt!.Value, 24, 4, 12, 0, 0, 0, 19, [], Health: health);
+                                    panel.ShowSample(FlowView.Compose(gatewayConfig with { BlockDesktopTelemetry = true, GatewayCliEnabled = true },
+                                        window.Coordinator.State.Presented, sample, null));
+                                    panel.UpdateLayout();
+                                    panel.TelemetryPanel.BringIntoView();
+                                    if (panel.TelemetryPanel.DataContext is not TelemetryView { Status: "阻断已核验", Metrics.Length: 6 } ||
+                                        !panel.CheckTelemetry.IsEnabled) throw new InvalidOperationException("遥测面板未接通");
+                                });
+                                await RenderAsync(Path.Combine(outputFolder, $"telemetry-settings-{theme}.png"), (_, _, _) => Task.FromResult(healthy), false, window =>
+                                {
+                                    if (theme == "light")
+                                    {
+                                        window.Width = window.MinWidth;
+                                        window.Height = window.MinHeight;
+                                    }
+                                    window.Navigate("Settings");
+                                    window.UpdateLayout();
+                                    var section = Descendants<SettingsPage>(window).Single().TelemetrySettings;
+                                    var switches = Descendants<Wpf.Ui.Controls.ToggleSwitch>(section).ToArray();
+                                    var click = typeof(ToggleButton).GetMethod("OnClick", System.Reflection.BindingFlags.Instance |
+                                        System.Reflection.BindingFlags.NonPublic)!;
+                                    foreach (var toggle in switches) click.Invoke(toggle, null);
+                                    if (window.Settings.Form is not { BlockTelemetry: true, BlockGatewayAnalytics: true, DisableCliTelemetry: true })
+                                        throw new InvalidOperationException("三个遥测开关未独立绑定");
+                                    click.Invoke(switches[0], null);
+                                    if (window.Settings.Form is not { BlockTelemetry: false, BlockGatewayAnalytics: true, DisableCliTelemetry: true })
+                                        throw new InvalidOperationException("切换桌面上报不应改动其他设置");
+                                    section.UpdateLayout();
+                                    section.BringIntoView();
+                                });
+                            }
+                            return;
+                        }
                         await RenderAsync(Path.Combine(outputFolder, "gateway-active.png"), (_, _, _) => Task.FromResult(healthy), false, ShowFlow);
                         foreach (var side in new string?[] { null, "Desktop", "CLI" })
                         {

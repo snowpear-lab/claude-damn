@@ -46,7 +46,7 @@ public static class EvidenceFreshness
             Checks = previous.Checks.Select(check =>
                 string.Equals(check.Id, id, StringComparison.OrdinalIgnoreCase) ||
                 (reputation && ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id)) ||
-                (gatewayPolicy && (check.Id == ClaudeDamnCheckIds.Dns ||
+                (gatewayPolicy && (check.Id is ClaudeDamnCheckIds.Dns or ClaudeDamnCheckIds.LiveRoutes ||
                     check.Evidence.GetValueOrDefault("udp_source") == "gateway-wfp"))
                     ? MarkStale(check, timedOut)
                     : check).ToArray(),
@@ -67,7 +67,9 @@ public static class EvidenceFreshness
             // These checks set Blocking only on failure. Losing their evidence
             // must have the same effect as a failed read during a normal check.
             Blocking = check.Blocking || check.Id is ClaudeDamnCheckIds.ActiveConnections
-                or ClaudeDamnCheckIds.HelperService or ClaudeDamnCheckIds.FirewallReadiness,
+                or ClaudeDamnCheckIds.HelperService or ClaudeDamnCheckIds.FirewallReadiness ||
+                check.Id == ClaudeDamnCheckIds.LiveRoutes && (check.Evidence.GetValueOrDefault("telemetry_enabled") == "True" ||
+                    check.Evidence.GetValueOrDefault("analytics_enabled") == "True"),
             Detail = prefix + StripStalePrefix(check.Detail),
             IsCached = true,
             Evidence = new Dictionary<string, string>(check.Evidence)

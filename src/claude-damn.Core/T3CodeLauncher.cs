@@ -35,17 +35,17 @@ public static class T3CodeLauncher
     }
 
     /// <summary>Claude providers in T3 Code whose own environment variables do not point at the gateway.</summary>
-    public static IReadOnlyList<string> ProvidersWithoutGateway()
+    public static IReadOnlyList<string> ProvidersWithoutGateway(bool disableTelemetry = false)
     {
         var home = Environment.GetEnvironmentVariable("T3CODE_HOME");
         if (string.IsNullOrWhiteSpace(home))
             home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3");
-        try { return ProvidersWithoutGateway(File.ReadAllText(Path.Combine(home, "userdata", "settings.json"))); }
+        try { return ProvidersWithoutGateway(File.ReadAllText(Path.Combine(home, "userdata", "settings.json")), disableTelemetry); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         { return ["Claude"]; }
     }
 
-    internal static IReadOnlyList<string> ProvidersWithoutGateway(string settings)
+    internal static IReadOnlyList<string> ProvidersWithoutGateway(string settings, bool disableTelemetry = false)
     {
         using var doc = JsonDocument.Parse(settings);
         var missing = new List<string>();
@@ -58,7 +58,7 @@ public static class T3CodeLauncher
                 if (item.Value.ValueKind != JsonValueKind.Object ||
                     item.Name != "claudeAgent" && Text(item.Value, "driver") != "claudeAgent" ||
                     item.Value.TryGetProperty("enabled", out var enabled) && enabled.ValueKind == JsonValueKind.False ||
-                    UsesGateway(item.Value)) continue;
+                    UsesGateway(item.Value, disableTelemetry)) continue;
                 missing.Add(Text(item.Value, "displayName") is { Length: > 0 } name ? name : item.Name);
             }
         // T3 Code offers its built-in Claude provider even when the file does not list it.
@@ -67,12 +67,12 @@ public static class T3CodeLauncher
     }
 
     // A value marked as sensitive is stored elsewhere and reads as empty here, so it counts as not set.
-    private static bool UsesGateway(JsonElement provider)
+    private static bool UsesGateway(JsonElement provider, bool disableTelemetry)
     {
         if (!provider.TryGetProperty("environment", out var variables) || variables.ValueKind != JsonValueKind.Array)
             return false;
         var entries = variables.EnumerateArray().ToArray();
-        foreach (var (key, expected) in ClaudeCliLauncher.ProxyVariables)
+        foreach (var (key, expected) in ClaudeCliLauncher.Variables(disableTelemetry))
         {
             var found = entries.Where(v => Text(v, "name").Equals(key, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (found.Length != 1) return false;
@@ -81,6 +81,10 @@ public static class T3CodeLauncher
             {
                 var exclusions = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
                 if (!new HashSet<string>(expected.Split(','), StringComparer.OrdinalIgnoreCase).SetEquals(exclusions)) return false;
+            }
+            else if (key.StartsWith("DISABLE_", StringComparison.Ordinal))
+            {
+                if (value != expected) return false;
             }
             else if (!value.TrimEnd('/').Equals(expected, StringComparison.OrdinalIgnoreCase)) return false;
         }

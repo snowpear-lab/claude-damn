@@ -16,7 +16,7 @@ public partial class MainWindow
         RoutingCheckBox.Unchecked += (_, _) => RefreshDomainList();
         foreach (var field in new[] { ClaudeDomainsBox, RoutingKeyBox, ExpectedIpBox, VpnPatternBox, FlClashControllerBox, ClashProxyGroupBox })
             field.TextChanged += (_, _) => InvalidateDraft();
-        foreach (var field in new[] { RoutingCheckBox, WfpStrictCheckBox, WfpLoopbackCheckBox, TcpOnlyCheckBox, TelemetryCheckBox })
+        foreach (var field in new[] { RoutingCheckBox, WfpStrictCheckBox, WfpLoopbackCheckBox, TcpOnlyCheckBox, TelemetryCheckBox, AnalyticsCheckBox, CliTelemetryCheckBox })
         {
             field.Checked += (_, _) => InvalidateDraft();
             field.Unchecked += (_, _) => InvalidateDraft();
@@ -85,6 +85,8 @@ public partial class MainWindow
         WfpLoopbackCheckBox.IsChecked = cfg.WfpAllowLoopback;
         TcpOnlyCheckBox.IsChecked = cfg.TcpOnlyEnabled;
         TelemetryCheckBox.IsChecked = cfg.BlockDesktopTelemetry;
+        AnalyticsCheckBox.IsChecked = cfg.BlockGatewayAnalytics;
+        CliTelemetryCheckBox.IsChecked = cfg.DisableCliTelemetry;
         ShowTelemetryState(SettingsService.CurrentTelemetryAudit(_lastReport));
         RoutingCheckBox.IsChecked = cfg.ClaudeRoutingEnabled;
         RoutingKeyBox.Text = cfg.RoutingGatewayPublicKey ?? "";
@@ -153,6 +155,8 @@ public partial class MainWindow
             (WfpStrictCheckBox.IsChecked == true) != baseline.WfpStrictEnabled ||
             (WfpLoopbackCheckBox.IsChecked == true) != baseline.WfpAllowLoopback ||
             (TelemetryCheckBox.IsChecked == true) != baseline.BlockDesktopTelemetry ||
+            (AnalyticsCheckBox.IsChecked == true) != baseline.BlockGatewayAnalytics ||
+            (CliTelemetryCheckBox.IsChecked == true) != baseline.DisableCliTelemetry ||
             (TcpOnlyCheckBox.IsChecked == true) != baseline.TcpOnlyEnabled ||
             (RoutingCheckBox.IsChecked == true) != baseline.ClaudeRoutingEnabled ||
             RoutingKeyBox.Text != (baseline.RoutingGatewayPublicKey ?? "") ||
@@ -193,16 +197,19 @@ public partial class MainWindow
     private void ShowTelemetryState(LiveRouteAudit? audit)
     {
         var enabled = TelemetryCheckBox.IsChecked == true;
-        var pending = enabled != _config.BlockDesktopTelemetry;
-        var current = audit?.TelemetryEnabled == _config.BlockDesktopTelemetry ? audit : null;
+        var pending = enabled != _config.BlockDesktopTelemetry ||
+            (AnalyticsCheckBox.IsChecked == true) != _config.BlockGatewayAnalytics ||
+            (CliTelemetryCheckBox.IsChecked == true) != _config.DisableCliTelemetry;
+        var current = audit?.MatchesTelemetryMode(_config) == true ? audit : null;
         TelemetryStatusText.Text = pending
-            ? enabled && audit?.ControllerMode == "global"
+            ? enabled && !_config.IndependentGatewayEnabled && audit?.ControllerMode == "global"
                 ? "待开启。保存后将通过 Clash Verge 的 DNS 和 hosts 阻断上报域名，保留全局模式。"
-                : $"待{(enabled ? "开启" : "关闭")}。点击“保存设置并重新检查”应用更改。"
+                : "遥测设置待保存。点击“保存设置并重新检查”应用更改。"
+            : current?.ControllerMode == "gateway" ? current.Summary
             : current?.TelemetryState ?? (enabled ? "已开启，规则待核验。" : "已关闭，规则待核验。");
         var tone = pending || current is not { Collected: true } ? "MutedBrush"
-            : enabled && current.MatchesTelemetrySetting(true) ? "StatusOkBrush"
-            : enabled || current.RejectPresent || current.GlobalDnsScriptPresent ? "StatusWarnBrush" : "MutedBrush";
+            : current.BlockingEnabled && current.MatchesTelemetrySetting(enabled) ? "StatusOkBrush"
+            : current.BlockingEnabled || current.RejectPresent || current.GlobalDnsScriptPresent ? "StatusWarnBrush" : "MutedBrush";
         TelemetryStatusText.Foreground = (WpfBrush)FindResource(tone);
     }
 

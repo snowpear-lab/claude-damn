@@ -136,7 +136,7 @@ public sealed partial class WindowsEnvironmentProbe
         GatewayHealth health = new(false, "独立网关未就绪，请检查 gateway-status");
         if (helper is { HelperAlive: true, WfpState: "active", FirewallApiOk: true, FirewallPolicyEffective: true } &&
             !config.ManagedGatewayEnabled && config.WfpStrictEnabled && !config.WfpAllowLoopback &&
-            !config.ClaudeRoutingEnabled && !config.BlockDesktopTelemetry)
+            !config.ClaudeRoutingEnabled)
         {
             try
             {

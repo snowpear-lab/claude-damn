@@ -175,7 +175,7 @@ internal sealed partial class ProtectionCoordinator
             if (enable && _services.FindClaudeCli().Count == 0)
                 throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
             if (!_prompt.Confirm(enable ? "让 Claude CLI 走独立网关" : "取消 Claude CLI 走独立网关",
-                enable ? ClaudeCliLauncher.EnableNotice(ClaudeCliLauncher.UsesLocalApi())
+                enable ? ClaudeCliLauncher.EnableNotice(ClaudeCliLauncher.UsesLocalApi(), _config.DisableCliTelemetry)
                     : "关闭后，独立网关不再限制独立安装的 Claude CLI，也不再为它转发。CLI 将按自己的代理设置联网，请同时移除 T3 Code 等工具里填写的代理变量。是否继续？",
                 action: enable ? "启用" : "关闭")) return;
             if (enable && _config.IndependentGatewayEnabled)
@@ -225,11 +225,11 @@ internal sealed partial class ProtectionCoordinator
                 throw new InvalidOperationException("请先启用独立网关，再开启 Claude CLI 防护。");
             if (_services.FindClaudeCli().Count == 0) throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
             var executable = _services.FindT3Code() ?? throw new InvalidOperationException(T3CodeLauncher.NotFound);
-            var missing = _services.MissingT3Proxies();
+            var missing = _services.MissingT3Proxies(_config.DisableCliTelemetry);
             if (missing.Count > 0 && !_prompt.Confirm("检查 T3 Code 的 Claude 代理",
-                $"以下提供方的代理变量缺失或无法核实：{string.Join("、", missing)}。\n\n" +
+                $"以下提供方的 Claude 环境变量缺失或无法核实：{string.Join("、", missing)}。\n\n" +
                 "打开 T3 Code 后，请在对应的 Claude 提供方设置中填写以下环境变量，保存后再新建会话。\n" +
-                ClaudeCliLauncher.ProxyText + "\n\n仅打开 T3 Code，不会修改其他提供方或发送消息。",
+                ClaudeCliLauncher.VariableText(_config.DisableCliTelemetry) + "\n\n仅打开 T3 Code，不会修改其他提供方或发送消息。",
                 action: "打开 T3 Code")) return;
 
             // A modal prompt can outlive the gateway proof. Always take the sample after confirmation.
@@ -246,7 +246,7 @@ internal sealed partial class ProtectionCoordinator
                 !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, cli, DateTimeOffset.UtcNow))
                 throw new InvalidOperationException("网关、配置或检查结果发生变化，请重新检查后启动。");
             _services.StartT3Code(executable);
-            State.StatusLine = missing.Count > 0 ? "已打开 T3 Code，请先配置 Claude 提供方的代理变量"
+            State.StatusLine = missing.Count > 0 ? "已打开 T3 Code，请先配置 Claude 提供方的环境变量"
                 : "已打开 T3 Code，在项目中选择 Claude 即可开始会话";
             _logger.LogAction("launch-t3", "ok", 0, cli!.Checks, _config.LoggingEnabled);
         }
@@ -790,9 +790,10 @@ internal sealed partial class ProtectionCoordinator
                 : SettingsService.MergeUiEditsOverLatestConfig(uiBaseline, latestDisk, uiCandidate);
 
             TelemetryChangePlan? telemetry = null;
-            if (candidate.BlockDesktopTelemetry != latestDisk.BlockDesktopTelemetry)
+            if (candidate.BlockDesktopTelemetry != latestDisk.BlockDesktopTelemetry ||
+                candidate.IndependentGatewayEnabled && candidate.BlockGatewayAnalytics != latestDisk.BlockGatewayAnalytics)
             {
-                report(new SettingsMessage("正在核对代理客户端和当前运行模式…", null, SettingsMessageTarget.Telemetry));
+                report(new SettingsMessage(candidate.IndependentGatewayEnabled ? "正在核对独立网关遥测设置…" : "正在核对代理客户端和当前运行模式…", null, SettingsMessageTarget.Telemetry));
                 telemetry = await Task.Run(() => ClashInspector.PlanTelemetryChangeAsync(candidate, _checkCancellation.Token));
                 if (!telemetry.CanSave)
                 {

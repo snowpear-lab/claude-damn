@@ -191,8 +191,8 @@ public sealed class ClaudeDamnConfigStore
 
     public static ClaudeDamnConfig SanitizeAndValidate(ClaudeDamnConfig input, bool throwOnError)
     {
-        if (input.IndependentGatewayEnabled && (input.ManagedGatewayEnabled || input.ClaudeRoutingEnabled || input.BlockDesktopTelemetry) && throwOnError)
-            throw new ArgumentException("独立网关不能与系统 TUN、指定出口证明或 Clash 遥测阻断同时启用。");
+        if (input.IndependentGatewayEnabled && (input.ManagedGatewayEnabled || input.ClaudeRoutingEnabled) && throwOnError)
+            throw new ArgumentException("独立网关不能与系统 TUN 或指定出口证明同时启用。");
         if (input.ManagedGatewayEnabled || input.IndependentGatewayEnabled)
         {
             if (throwOnError && (!input.WfpStrictEnabled || input.WfpAllowLoopback))
@@ -544,6 +544,7 @@ public sealed class ClaudeDamnLogger
         @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z action=[a-z0-9-]+ status=[a-z0-9-]+ duration_ms=\d+" +
         @"(?: (?!https-)[a-z0-9-]+=(?:ok|warn|fail|unknown|skip)| https-state=(?:blocked|cached|stale|not-collected|truncated)" +
         @"| (?:proxied|direct|unverified|sentry|desktop-ingest|analytics|tcp-unexpected|tcp-local|tcp-nonlocal|tcp-pairs)=[0-9]{1,7}" +
+        @"| gateway-telemetry-blocked=[0-9]{1,19}" +
         @"| tcp-source=" + TcpSources +
         @"| https-blocked-by=" + HttpsBlocker + @"| https-(?:api|platform|web|claude|anthropic|custom-[1-9][0-9]?)=" + HttpsCode + @")*\z",
         RegexOptions.Compiled);
@@ -622,6 +623,7 @@ public sealed class ClaudeDamnLogger
 
         if (audit is not null)
         {
+            if (audit.GatewayBlocked is { } blocked) builder.Append(" gateway-telemetry-blocked=").Append(blocked);
             builder.Append(" proxied=").Append(audit.Proxied).Append(" direct=").Append(audit.Direct)
                 .Append(" unverified=").Append(audit.Unknown).Append(" sentry=").Append(audit.Sentry)
                 .Append(" desktop-ingest=").Append(audit.DesktopIngestCount).Append(" analytics=").Append(audit.Analytics)
@@ -806,6 +808,8 @@ public static class DiagnosticsExporter
                 wfp_allow_loopback = config.WfpAllowLoopback,
                 tcp_only_enabled = config.TcpOnlyEnabled,
                 block_desktop_telemetry = config.BlockDesktopTelemetry,
+                block_gateway_analytics = config.BlockGatewayAnalytics,
+                disable_cli_telemetry = config.DisableCliTelemetry,
                 webrtc_policy = WebRtcPolicies.Normalize(config.WebRtcPolicy),
                 allow_optional_failures = config.AllowOptionalFailures,
                 logging_enabled = config.LoggingEnabled,

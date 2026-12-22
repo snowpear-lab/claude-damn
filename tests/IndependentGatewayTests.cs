@@ -168,6 +168,117 @@ internal static class IndependentGatewayTests
         check((await Query(true)).Ready && commands[^1] == "gateway-probe", "self-check requests fresh exit");
     }
 
+    private static async Task VerifyTelemetryAsync(Action<bool, string> check, ClaudeDamnConfig config)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var token = timeout.Token;
+        using var upstream = new TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        var endpoint = new GatewayProfile("127.0.0.1", ((IPEndPoint)upstream.LocalEndpoint).Port);
+        var healthy = true;
+        var cli = false;
+        using var gateway = new IndependentGateway(endpoint, _ => cli ? IndependentGateway.ClientKind.Cli : IndependentGateway.ClientKind.Claude, 0, _ =>
+            Task.FromResult(new GatewayHealth(healthy, "test", "1.1.1.1", "US"))) { ReadExitPolicy = () => config };
+        var first = await gateway.ProbeAsync();
+        const string ingest = LiveRouteAudit.DesktopIngest;
+        async Task<TcpClient> Connect(string host)
+        {
+            var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, gateway.Port, token);
+            await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes($"CONNECT {host}:443 HTTP/1.1\r\n\r\n"), token);
+            return client;
+        }
+        async Task<TcpClient> Accept(string host, TcpClient client)
+        {
+            var peer = await upstream.AcceptTcpClientAsync(token);
+            var stream = peer.GetStream();
+            await stream.ReadExactlyAsync(new byte[3], token);
+            await stream.WriteAsync(new byte[] { 5, 0 }, token);
+            await stream.ReadExactlyAsync(new byte[host.Length + 7], token);
+            await stream.WriteAsync(new byte[] { 5, 0, 0, 1, 127, 0, 0, 1, 0, 1 }, token);
+            await client.GetStream().ReadExactlyAsync(new byte["HTTP/1.1 200 Connection Established\r\n\r\n".Length], token);
+            return peer;
+        }
+        using var old = await Connect(ingest);
+        using var oldPeer = await Accept(ingest, old);
+        cli = true;
+        using var analytics = await Connect("api.segment.io");
+        using var analyticsPeer = await Accept("api.segment.io", analytics);
+        check(gateway.Snapshot().Health?.Telemetry == new GatewayTelemetry(false, 1, 1, 1, 0) { BlockAnalytics = false, Services = new(0, 1, 0), CliActive = 1 }, "关闭时仍审计上报和分析服务");
+        config = ClaudeDamnConfigStore.SanitizeAndValidate(config with { BlockDesktopTelemetry = true }, true);
+        check(await ClashInspector.PlanTelemetryChangeAsync(config, token) is { CanSave: true, RepairVerge: false },
+            "独立网关不修改 Clash");
+        check((await gateway.ProbeAsync()).Telemetry?.Matches(config) == true,
+            "启用时首次复检不能把已撤销的上报连接误报为泄漏");
+        check(await old.GetStream().ReadAsync(new byte[1], token) == 0,
+            "开启时断开现有上报连接");
+        cli = false;
+        using var http = await Connect(ingest.ToUpperInvariant() + ".");
+        var status = new byte[12];
+        await http.GetStream().ReadExactlyAsync(status, token);
+        check(Encoding.ASCII.GetString(status) == "HTTP/1.1 403", "HTTP 拒绝大小写和末尾点变体");
+        using var socks = new TcpClient();
+        await socks.ConnectAsync(IPAddress.Loopback, gateway.Port, token);
+        var front = socks.GetStream();
+        await front.WriteAsync(new byte[] { 5, 1, 0 }, token);
+        await front.ReadExactlyAsync(new byte[2], token);
+        byte[] request = [5, 1, 0, 3, (byte)ingest.Length, .. Encoding.ASCII.GetBytes(ingest), 0, 80];
+        await front.WriteAsync(request, token);
+        var reply = new byte[10];
+        await front.ReadExactlyAsync(reply, token);
+        check(reply is [5, 2, ..] && !upstream.Pending(), "SOCKS5 和 HTTP 都在上游握手前拒绝");
+        using var other = await Connect("other.sentry.io");
+        using var otherPeer = await Accept("other.sentry.io", other);
+        var flow = gateway.Snapshot();
+        check(flow.Session == first.Session && flow.Errors == 0 && flow.Health?.Telemetry == new GatewayTelemetry(true, 1, 0, 1, 2)
+            { BlockAnalytics = false, Services = new(0, 1, 0), CliActive = 1 }
+            && !JsonSerializer.Serialize(flow).Contains("sentry.io"), "保留其他连接，不记录域名或误报网关异常");
+        check((await gateway.ProbeAsync()).Telemetry == flow.Health?.Telemetry, "完整复检与轻量采样计数一致");
+        config = config with { BlockDesktopTelemetry = false, BlockGatewayAnalytics = true };
+        check(gateway.RevalidateExit() && gateway.Snapshot().Health?.Telemetry?.Matches(config) == true,
+            "切换分析策略后立即采样应反映已关闭的上游连接");
+        check(await analytics.GetStream().ReadAsync(new byte[1], token) == 0,
+            "独立切换分析策略后应撤销 CLI 旧连接");
+        cli = true;
+        foreach (var host in new[] { "api.segment.io", "api.datadoghq.com", "STATSIG.COM." })
+        {
+            using var rejected = await Connect(host);
+            await rejected.GetStream().ReadExactlyAsync(status, token);
+            check(Encoding.ASCII.GetString(status) == "HTTP/1.1 403" && !upstream.Pending(), "分析服务在上游握手前拒绝");
+        }
+        var current = gateway.Snapshot();
+        var view = TelemetryView.Compose(config, null, current);
+        check(current.Errors == 0 && current.Health?.Telemetry is
+            { BlockAnalytics: true, Blocked: 5, CliBlocked: 3, AnalyticsBlocked: 3, Sentry: 1, Analytics: 0 } &&
+            view.Status == "阻断已核验" && view.Note.Contains("CLI 活跃 0 · 拦截 3") && view.Metrics.Last().Value == "5",
+            "独立核验分析策略、分端统计和累计拦截");
+        check(TelemetryView.Compose(config, null, current with { Session = Guid.NewGuid() }).Metrics.All(m => m.Value == "—") &&
+            TelemetryView.Compose(config, null, null).Status == "未核验", "换会话与无样本不能显示旧计数");
+        check(LiveRouteAudit.ForGateway(config, current.Health! with { Telemetry = new(false, 0, 0, 0, 0) }, current.At).MustBlock,
+            "仅支持 Sentry 的旧助手不能通过分析服务阻断核验");
+        var logger = new ClaudeDamnLogger(Path.GetTempFileName());
+        try
+        {
+            var audit = LiveRouteAudit.ForGateway(config, current.Health, current.At);
+            logger.LogRouteAudit(audit, enabled: true);
+            logger.LogRouteAudit(audit with { GatewaySample = audit.GatewaySample! with { Blocked = long.MaxValue } }, enabled: true);
+            var lines = logger.ReadSanitizedTail();
+            check(lines.Count == 2 && lines[0].Contains("gateway-telemetry-blocked=5 ") &&
+                lines[1].Contains($"gateway-telemetry-blocked={long.MaxValue} ") && lines.All(l => !l.Contains("sentry.io")),
+                "网关审计日志应保留长整型计数，不写入域名");
+        }
+        finally { File.Delete(logger.LogPath); }
+        using var lookalike = await Connect("api.segment.io.invalid");
+        using var lookalikePeer = await Accept("api.segment.io.invalid", lookalike);
+        using var reopened = await Connect(ingest);
+        using var reopenedPeer = await Accept(ingest, reopened);
+        check(gateway.Snapshot().Health?.Telemetry is { Enabled: false, DesktopIngest: 1 }, "关闭后允许新上报连接");
+        healthy = false;
+        await gateway.ProbeAsync();
+        healthy = true;
+        check((await gateway.ProbeAsync()).Telemetry == new GatewayTelemetry(false, 0, 0, 0, 0) { BlockAnalytics = true, Services = new(0, 0, 0) }, "新会话清除历史计数");
+    }
+
     private static async Task VerifyHeartbeatAsync(Action<bool, string> check)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -505,6 +616,7 @@ internal static class IndependentGatewayTests
         await GatewayRouteTests.RunAsync(Check);
         var cfg = new ClaudeDamnConfig(IndependentGatewayEnabled: true, WfpStrictEnabled: true);
         await VerifyRelayFailuresAsync(Check, cfg);
+        await VerifyTelemetryAsync(Check, cfg);
         var network = new NetworkSnapshot("", "", "127.0.0.1", "", "1.1.1.1", "US", "", "", [], [], [],
             false, new Dictionary<string, string>(), FirewallPolicyEffective: true, WfpPolicyState: "active",
             TcpEndpoints: [new(10, "TCP", "127.0.0.1", 63412, "127.0.0.1", ClaudeDamnConfig.IndependentPort)],
@@ -519,6 +631,26 @@ internal static class IndependentGatewayTests
         async Task<bool> Gate(NetworkSnapshot snapshot) =>
             ProtectionPolicyEvaluator.EvaluateLaunchGate(await Report(snapshot), false, false).Allowed;
 
+        var telemetryConfig = cfg with { BlockDesktopTelemetry = true };
+        async Task<ClaudeDamnReport> Audit(GatewayTelemetry? value) =>
+            await new ClaudeDamnCheckEngine(new Probe(network with
+            {
+                IndependentGateway = network.IndependentGateway! with { Telemetry = value }
+            }), new FakeInspector(), new FakeClock()).RunAsync(telemetryConfig, false, default);
+        foreach (var telemetrySample in new GatewayTelemetry?[] { null, new(false, 0, 0, 0, 0), new(true, 1, 1, 0, 0) })
+            Check((await Audit(telemetrySample)).BlockingFailures.Any(c => c.Id == ClaudeDamnCheckIds.LiveRoutes),
+                "已开启时旧助手、策略不一致或残留连接不能通过网关核验");
+        var verified = await Audit(new(true, 2, 0, 1, 4));
+        Check(verified.BlockingFailures.Count == 0 &&
+            SettingsService.CurrentTelemetryAudit(verified)?.MatchesTelemetrySetting(true) == true &&
+            SettingsService.DescribeTelemetryResult(new(true, false, ""), null, telemetryConfig, verified) is
+                { Verified: true, Text: var detail } && detail.Contains("已拦截 4 次") && !detail.Contains("Clash"),
+            "已核验的网关计数传递到设置页面");
+        var stale = EvidenceFreshness.AfterSingleCheckFailure(verified, ClaudeDamnCheckIds.HelperService, 1000, true);
+        Check(SettingsService.CurrentTelemetryAudit(stale) == null &&
+            stale.BlockingFailures.Any(c => c.Id == ClaudeDamnCheckIds.LiveRoutes) &&
+            !verified.Network.LiveRoutes!.MatchesTelemetryMode(telemetryConfig with { IndependentGatewayEnabled = false }),
+            "助手复检失败或切换模式时不得沿用网关阻断结论");
         var allowedEndpoint = network.TcpEndpoints!.Single();
         var mixed = network with { TcpEndpoints = [allowedEndpoint, allowedEndpoint with { RemotePort = 7890 },
             allowedEndpoint with { RemoteAddress = "203.0.113.10" }] };

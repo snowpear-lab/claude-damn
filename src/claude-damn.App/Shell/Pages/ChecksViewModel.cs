@@ -102,6 +102,7 @@ internal static class ChecksComposer
         var order = CheckCatalog.Sections
             .SelectMany((section, sectionIndex) => section.Checks.Select((check, index) => (check.Id, section.Title, Rank: sectionIndex * 100 + index)))
             .ToDictionary(entry => entry.Id, entry => (entry.Title, entry.Rank), StringComparer.OrdinalIgnoreCase);
+        order[ClaudeDamnCheckIds.LiveRoutes] = ("应用与防护", 149);
         order[ClaudeDamnCheckIds.CliProcess] = ("T3 Code · Claude CLI", 150);
         order[ClaudeDamnCheckIds.CliConnections] = ("T3 Code · Claude CLI", 151);
         var items = rows
@@ -174,6 +175,25 @@ internal static class ChecksComposer
             Field("previous_ip", "上次使用");
             Field("drift_48h", "48 小时出口数");
             Add("统计范围", "仅在 Claude 运行时记录");
+        }
+        else if (check.Id == ClaudeDamnCheckIds.LiveRoutes)
+        {
+            Add("核验来源", check.Evidence.GetValueOrDefault("controller_mode") switch
+            {
+                "gateway" => "独立网关", "rule" => "Mihomo 规则模式", "global" => "Mihomo 全局模式", _ => null
+            });
+            Field("telemetry_enabled", "阻断桌面上报");
+            Field("analytics_enabled", "阻断分析服务");
+            Field("analytics_blocked", "分析服务拦截次数");
+            Field("cli_active", "CLI 遥测连接");
+            Field("cli_blocked", "CLI 遥测拦截次数");
+            Field("gateway_blocked", "本次会话拦截次数");
+            Field("sentry", "Sentry 连接");
+            Field("desktop_ingest", "其中桌面上报域名");
+            Field("analytics", "分析服务连接");
+            Field("datadog", "Datadog");
+            Field("segment", "Segment");
+            Field("statsig", "Statsig");
         }
         else if (check.Id == ClaudeDamnCheckIds.TcpOnlyPolicy)
         {
@@ -274,7 +294,7 @@ internal static class ChecksComposer
             connections = $"Desktop  ·  {connections}\n\nClaude CLI  ·  {cliConnections}";
         }
         var audit = SettingsService.CurrentTelemetryAudit(report);
-        if (audit is not null && audit.TelemetryEnabled == state.Config.BlockDesktopTelemetry)
+        if (audit?.MatchesTelemetryMode(state.Config) == true)
             connections = audit.Summary + Environment.NewLine + connections;
 
         var timezone = string.IsNullOrWhiteSpace(network.ExitWindowsTimezone)

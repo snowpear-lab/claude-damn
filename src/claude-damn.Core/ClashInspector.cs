@@ -338,6 +338,8 @@ public sealed partial class ClashInspector
         CancellationToken cancellationToken,
         string? expectedMode = null)
     {
+        if (config.IndependentGatewayEnabled && config.BlockDesktopTelemetry)
+            return new(false, false, "独立网关直接阻断桌面上报，未修改共享的 Clash 规则。请使用「复检规则」核验网关。");
         var dir = FindClashVergeDir();
         if (!Directory.Exists(dir))
         {
@@ -602,6 +604,7 @@ public sealed partial class ClashInspector
         ClaudeDamnConfig config,
         CancellationToken cancellationToken)
     {
+        if (config.IndependentGatewayEnabled) config = config with { BlockDesktopTelemetry = false };
         var modeKey = ProxyClientModes.Normalize(config.ProxyClientMode);
         var webrtcPolicy = WebRtcPolicies.Normalize(config.WebRtcPolicy);
         var isFlClash = IsFlClashActive(modeKey);

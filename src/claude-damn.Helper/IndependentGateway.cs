@@ -21,6 +21,36 @@ internal sealed class IndependentGateway : IDisposable
     private GatewayEvent? _lastFailure;
     private readonly HashSet<int> _clientPorts = new();
     private readonly HashSet<int> _cliPorts = new();
+    // Track pending and open tunnels by category without retaining the destination name.
+    private readonly Dictionary<CancellationTokenSource, (TelemetryTarget Target, bool Cli, TcpClient Upstream)> _telemetry = new();
+    private readonly object _policyGate = new();
+    private bool _blockTelemetry, _blockAnalytics;
+    private long _telemetryBlocked, _analyticsBlocked, _cliTelemetryBlocked;
+
+    private bool Denies(TelemetryTarget target) => target switch
+    {
+        TelemetryTarget.DesktopIngest => _blockTelemetry,
+        TelemetryTarget.Datadog or TelemetryTarget.Segment or TelemetryTarget.Statsig => _blockAnalytics,
+        _ => false
+    };
+    private readonly HashSet<CancellationTokenSource> _revoked = new();
+
+    // Called with _events held, so the session and its counts always agree.
+    private GatewayHealth HealthSnapshot()
+    {
+        if (!_health.Ready) return _health;
+        int Count(TelemetryTarget category) => _telemetry.Values.Count(t => t.Target == category);
+        var ingest = Count(TelemetryTarget.DesktopIngest);
+        var services = new AnalyticsCounts(Count(TelemetryTarget.Datadog), Count(TelemetryTarget.Segment), Count(TelemetryTarget.Statsig));
+        return _health with
+        {
+            Telemetry = new(_blockTelemetry, ingest + Count(TelemetryTarget.Sentry), ingest, services.Total, _telemetryBlocked)
+            {
+                BlockAnalytics = _blockAnalytics, Services = services, AnalyticsBlocked = _analyticsBlocked,
+                CliActive = _telemetry.Values.Count(t => t.Cli), CliBlocked = _cliTelemetryBlocked
+            }
+        };
+    }
     // Ends the CLI's streams only. Desktop streams, the session and its health stay as they are.
     private CancellationTokenSource _cliTraffic = new();
     private bool _cliBlocked;
@@ -218,7 +248,7 @@ internal sealed class IndependentGateway : IDisposable
         TimeSpan budget, CancellationToken token)
     {
         if (!Verified()) return new(false, "独立网关的 WFP 绑定未通过复核");
-        lock (_events) if (current.Session != _session) return _health;
+        lock (_events) if (current.Session != _session) return HealthSnapshot();
         using var proxy = _upstream.CreateProbeClient(_checkRoute);
         var trace = await proxy.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace", token);
         var checkedAt = DateTimeOffset.UtcNow;
@@ -228,7 +258,7 @@ internal sealed class IndependentGateway : IDisposable
         var config = ReadExitPolicy!();
         var result = new GatewayHealth(true, "仅允许 Claude 访问本机专用 TCP 端口", ip, country, CheckedAt: checkedAt);
         if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
-            config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || config.BlockDesktopTelemetry || !Verified())
+            config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || !Verified())
             return new(false, "独立网关配置或 WFP 绑定未通过复核");
         if (!result.MatchesPolicy(config)) return new(false, result.ExitPolicyError(config), ip, country);
         if (config.IsCheckDisabled(ClaudeDamnCheckIds.Dns)) return result;
@@ -254,9 +284,31 @@ internal sealed class IndependentGateway : IDisposable
     private GatewayHealth ApplyExitPolicy(GatewayHealth health)
     {
         if (!health.Ready || ReadExitPolicy == null) return health;
-        var config = ReadExitPolicy();
+        ClaudeDamnConfig config;
+        lock (_policyGate)
+        {
+            config = ReadExitPolicy();
+            lock (_events)
+            {
+                if (_blockTelemetry != config.BlockDesktopTelemetry || _blockAnalytics != config.BlockGatewayAnalytics)
+                {
+                    _blockTelemetry = config.BlockDesktopTelemetry;
+                    _blockAnalytics = config.BlockGatewayAnalytics;
+                    foreach (var (connection, entry) in _telemetry)
+                    {
+                        if (!Denies(entry.Target)) continue;
+                        // Stop forwarding before publishing the new policy. The relay's async
+                        // cleanup may run after the first probe or flow snapshot has returned.
+                        _revoked.Add(connection);
+                        _ = connection.CancelAsync();
+                        entry.Upstream.Dispose();
+                        _telemetry.Remove(connection);
+                    }
+                }
+            }
+        }
         if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
-            config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || config.BlockDesktopTelemetry)
+            config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled)
             return new(false, "独立网关配置未通过复核，已暂停转发");
         if (!health.MatchesPolicy(config))
             return new(false, health.ExitPolicyError(config), health.Ip, health.Country);
@@ -345,7 +397,7 @@ internal sealed class IndependentGateway : IDisposable
             {
                 // A monitor that joined our recovery must not start another
                 // request after either success or failure.
-                lock (_events) if (!_health.Rechecking) return _health;
+                lock (_events) if (!_health.Rechecking) return HealthSnapshot();
                 return await ProbeOnceAsync(heartbeat: true, started, retry: true, token);
             }
             var health = await ProbeOnceAsync(heartbeat, started, retry: false, token);
@@ -369,7 +421,7 @@ internal sealed class IndependentGateway : IDisposable
         {
             // Check on every attempt, including retries of a probe that started
             // before the status request invalidated its session.
-            if (_statusPending) return _health;
+            if (_statusPending) return HealthSnapshot();
             current = _health;
         }
         var started = Stopwatch.GetTimestamp();
@@ -391,7 +443,7 @@ internal sealed class IndependentGateway : IDisposable
                 timeout.Token.ThrowIfCancellationRequested();
                 if (_testProbe != null || Verified())
                 {
-                    lock (_events) return _health;
+                    lock (_events) return HealthSnapshot();
                 }
                 result = new(false, "独立网关的 WFP 绑定未通过复核");
             }
@@ -474,7 +526,7 @@ internal sealed class IndependentGateway : IDisposable
             _stop.Token.ThrowIfCancellationRequested();
             // A live connection may have detected a newer outage while an HTTPS probe was in flight.
             if (expectedSession == null) _statusPending = true;
-            else if (_session != expectedSession || _statusPending) return _health;
+            else if (_session != expectedSession || _statusPending) return HealthSnapshot();
             if (failure != null) Record(failure);
             if (!result.Ready && (_traffic != null || result.Rechecking))
             {
@@ -482,6 +534,9 @@ internal sealed class IndependentGateway : IDisposable
                 _traffic = null;
                 _clientPorts.Clear();
                 _cliPorts.Clear();
+                _telemetry.Clear();
+                _revoked.Clear();
+                _telemetryBlocked = _analyticsBlocked = _cliTelemetryBlocked = 0;
                 _session = Guid.NewGuid();
             }
             if (result.Ready && _traffic == null)
@@ -496,7 +551,7 @@ internal sealed class IndependentGateway : IDisposable
                 _traffic = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
             }
             _health = result with { Session = _session };
-            result = _health;
+            result = HealthSnapshot();
         }
         previous?.Cancel();
         previous?.Dispose();
@@ -526,7 +581,7 @@ internal sealed class IndependentGateway : IDisposable
         lock (_events)
             return new(_session, DateTimeOffset.UtcNow, _attempts, _clientPorts.Count, _connected, _errors,
                 Interlocked.Read(ref _upload), Interlocked.Read(ref _download), _latency, _events.Reverse().ToArray(),
-                $"{_upstream.Server}:{_upstream.Port}", _health, _reconnects, _clientPorts.ToArray(), _lastFailure,
+                $"{_upstream.Server}:{_upstream.Port}", HealthSnapshot(), _reconnects, _clientPorts.ToArray(), _lastFailure,
                 _cliPorts.ToArray(), _cliBlocked);
     }
 
@@ -714,10 +769,12 @@ internal sealed class IndependentGateway : IDisposable
         var side = "Claude 端";
         var established = false;
         var negotiatingUpstream = false;
+        var denied = false;
         using var remote = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown, cut);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
+        bool TelemetryCancelled() { lock (_events) return _revoked.Contains(deadline); }
         try
         {
             local.NoDelay = true;
@@ -768,10 +825,36 @@ internal sealed class IndependentGateway : IDisposable
             }
             target = (git ? "Git · " : "") +
                 (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + (address[^2] * 256 + address[^1]);
+            var host = head[3] == 3
+                ? System.Text.Encoding.ASCII.GetString(address, 1, address[0])
+                : new IPAddress(address.AsSpan(0, address.Length - 2)).ToString();
+            var category = head[3] == 3 ? LiveRouteAudit.ClassifyTarget(host) : TelemetryTarget.Other;
+            // The client may have opened its socket before the user changed the setting.
+            if (category is not (TelemetryTarget.Other or TelemetryTarget.Sentry) && !RevalidateExit()) return;
             lock (_events)
             {
                 if (_session != session) return;
-                Record(Event("连接上游"));
+                denied = Denies(category);
+                if (denied)
+                {
+                    _telemetryBlocked++;
+                    if (cli) _cliTelemetryBlocked++;
+                    if (category != TelemetryTarget.DesktopIngest) _analyticsBlocked++;
+                    target = (cli ? "CLI · " : "Desktop · ") + (category == TelemetryTarget.DesktopIngest ? "Sentry" : category.ToString());
+                    Record(Event("遥测已拦截"));
+                }
+                else
+                {
+                    if (category != TelemetryTarget.Other) _telemetry.Add(deadline, (category, cli, remote));
+                    Record(Event("连接上游"));
+                }
+            }
+            if (denied)
+            {
+                // Expected policy decisions must never count as upstream failures.
+                await front.WriteAsync(http ? "HTTP/1.1 403 Forbidden\r\n\r\n"u8.ToArray()
+                    : new byte[] { 5, 2, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
+                return;
             }
             stage = "上游失败";
             side = "上游端";
@@ -780,9 +863,6 @@ internal sealed class IndependentGateway : IDisposable
             // A failed CONNECT to an individual target must not tear down unrelated streams.
             negotiatingUpstream = false;
             var back = remote.GetStream();
-            var host = head[3] == 3
-                ? System.Text.Encoding.ASCII.GetString(address, 1, address[0])
-                : new IPAddress(address.AsSpan(0, address.Length - 2)).ToString();
             if (_checkRoute != null) await _checkRoute(host, token);
             await back.WriteAsync((byte[])[.. head, .. address], token);
             var reply = await ReadAsync(back, 4, token);
@@ -802,7 +882,7 @@ internal sealed class IndependentGateway : IDisposable
             var ms = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             lock (_events)
             {
-                if (_session != session || cli && _cliTraffic.Token != cut) return;
+                if (_session != session || _revoked.Contains(deadline) || cli && _cliTraffic.Token != cut) return;
                 _connected++;
                 _latency = ms;
                 _clientPorts.Add(sourcePort);
@@ -832,12 +912,12 @@ internal sealed class IndependentGateway : IDisposable
         // A cut CLI stream says nothing about the upstream, so it must not pause Desktop.
         catch (GatewayRouteException ex)
         {
-            if (shutdown.IsCancellationRequested || cut.IsCancellationRequested) return;
+            if (shutdown.IsCancellationRequested || cut.IsCancellationRequested || TelemetryCancelled()) return;
             BlockRoute(session, ex, Event("上游策略阻断", reason: ex.Message));
         }
         catch (Exception error)
         {
-            if (!shutdown.IsCancellationRequested && !cut.IsCancellationRequested)
+            if (!denied && !shutdown.IsCancellationRequested && !cut.IsCancellationRequested && !TelemetryCancelled())
             {
                 if (reason.Length == 0)
                     reason = error is TransferException transfer ? transfer.Message : ConnectionError(error, side);
@@ -853,6 +933,8 @@ internal sealed class IndependentGateway : IDisposable
             {
                 if (_session == session)
                 {
+                    _telemetry.Remove(deadline);
+                    _revoked.Remove(deadline);
                     if (established)
                     {
                         _clientPorts.Remove(sourcePort);

@@ -71,6 +71,10 @@ internal static class SettingsService
             WfpAllowLoopback = candidate.WfpAllowLoopback != baseline.WfpAllowLoopback
                 ? candidate.WfpAllowLoopback
                 : disk.WfpAllowLoopback,
+            BlockGatewayAnalytics = candidate.BlockGatewayAnalytics != baseline.BlockGatewayAnalytics
+                ? candidate.BlockGatewayAnalytics : disk.BlockGatewayAnalytics,
+            DisableCliTelemetry = candidate.DisableCliTelemetry != baseline.DisableCliTelemetry
+                ? candidate.DisableCliTelemetry : disk.DisableCliTelemetry,
             BlockDesktopTelemetry = candidate.BlockDesktopTelemetry != baseline.BlockDesktopTelemetry
                 ? candidate.BlockDesktopTelemetry : disk.BlockDesktopTelemetry,
             TcpOnlyEnabled = candidate.TcpOnlyEnabled != baseline.TcpOnlyEnabled
@@ -158,6 +162,11 @@ internal static class SettingsService
         return (saved, string.Empty);
     }
 
+    internal static bool MatchesTelemetryMode(this LiveRouteAudit audit, ClaudeDamnConfig config) =>
+        audit.TelemetryEnabled == config.BlockDesktopTelemetry &&
+        (audit.ControllerMode == "gateway") == config.IndependentGatewayEnabled &&
+        (!config.IndependentGatewayEnabled || audit.AnalyticsEnabled == config.BlockGatewayAnalytics);
+
     internal static LiveRouteAudit? CurrentTelemetryAudit(ClaudeDamnReport? report)
     {
         var check = report?.Checks.FirstOrDefault(item => item.Id == ClaudeDamnCheckIds.LiveRoutes);
@@ -177,6 +186,12 @@ internal static class SettingsService
         ClaudeDamnReport? fresh)
     {
         var audit = CurrentTelemetryAudit(fresh);
+        if (savedConfig.IndependentGatewayEnabled)
+        {
+            var gateway = audit?.MatchesTelemetryMode(savedConfig) == true ? audit : null;
+            return (gateway?.Summary ?? "未取得独立网关遥测结果，请执行网关自检。",
+                gateway?.MatchesTelemetrySetting(savedConfig.BlockDesktopTelemetry) == true);
+        }
         var verified = repair?.Success != false && audit?.MatchesTelemetrySetting(savedConfig.BlockDesktopTelemetry) == true &&
             (!telemetry.RepairVerge || audit.ControllerMode == (telemetry.Global ? "global" : "rule"));
         var result = verified

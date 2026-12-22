@@ -274,19 +274,33 @@
                 </Border>
 
                 <!-- Telemetry -->
-                <Border Style="{StaticResource ShellCard}" Padding="22,18" Margin="0,0,0,24">
+                <Border x:Name="TelemetrySettings" Style="{StaticResource ShellCard}" Padding="22,18" Margin="0,0,0,24">
                     <StackPanel>
                         <DockPanel>
                             <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.BlockTelemetry}" AutomationProperties.Name="阻断 Claude Desktop 崩溃上报"/>
                             <StackPanel>
                                 <TextBlock Text="阻断 Claude Desktop 崩溃上报" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Text="仅覆盖已知的 Sentry 上报域名，影响经该代理访问此域名的所有应用。全局模式用 DNS 和 hosts，规则模式用置顶拒绝规则。请先退出 Claude 再保存，确认后可能重启代理。" Style="{StaticResource RowHint}"/>
+                                <TextBlock Text="仅覆盖已知的 Sentry 上报域名。独立网关直接拒绝该域名的连接，不改动 Clash。普通模式通过 Clash 规则或 DNS 阻断，影响共用代理的应用，请先退出 Claude，保存后可能重启代理。" Style="{StaticResource RowHint}"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <DockPanel Margin="0,16,0,0">
+                            <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.BlockGatewayAnalytics}" AutomationProperties.Name="独立网关阻断分析服务"/>
+                            <StackPanel>
+                                <TextBlock Text="独立网关阻断分析服务" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock Text="仅在独立网关生效。拒绝 Desktop 和 CLI 连接 Datadog、Segment、Statsig 的已知域名，并断开已有连接。可能影响功能开关和诊断。" Style="{StaticResource RowHint}"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <DockPanel Margin="0,16,0,0">
+                            <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.DisableCliTelemetry}" AutomationProperties.Name="关闭 Claude CLI 用量统计和错误上报"/>
+                            <StackPanel>
+                                <TextBlock Text="关闭 Claude CLI 用量统计和错误上报" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock Text="仅对通过本工具新启动的 CLI 设置环境变量，可能影响远程控制。T3 Code 需在「配置上游」复制变量并更新 Claude 提供方，关闭时请手动移除两个 DISABLE_ 变量。" Style="{StaticResource RowHint}"/>
                             </StackPanel>
                         </DockPanel>
                         <Border Background="{Binding TelemetryTone, Converter={StaticResource ToneSoftBrush}}" CornerRadius="8" Padding="12,9" Margin="0,14,0,0">
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}" Command="{Binding VerifyTelemetryCommand}" Margin="12,-4,-6,-4"
-                                        ToolTip="按已保存的设置检查拒绝规则或全局 DNS，同时检查现有上报连接">
+                                        ToolTip="按已保存的设置核验网关阻断、拒绝规则或全局 DNS，并检查现有上报连接">
                                     <StackPanel Orientation="Horizontal">
                                         <ui:SymbolIcon Symbol="ArrowClockwise20" FontSize="14" Margin="0,0,5,0"/>
                                         <TextBlock Text="复检规则"/>
