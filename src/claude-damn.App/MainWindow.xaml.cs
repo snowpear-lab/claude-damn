@@ -7,7 +7,7 @@ using ClaudeDamn.Core;
 using WpfBrush = System.Windows.Media.Brush;
 using WpfButton = System.Windows.Controls.Button;
 using WpfCheckBox = System.Windows.Controls.CheckBox;
-using WpfMessageBox = System.Windows.MessageBox;
+using ClaudeDamn.App.Shell;
 
 namespace ClaudeDamn.App;
 
@@ -156,14 +156,10 @@ public partial class MainWindow : Window, IUserPrompt, IMainWindowHost
     void IUserPrompt.ShowMainWindow() => ShowFromTray();
 
     void IUserPrompt.Alert(string title, string message, bool warning) =>
-        WpfMessageBox.Show(message, title, MessageBoxButton.OK, warning ? MessageBoxImage.Warning : MessageBoxImage.Information);
+        PromptDialog.ShowPrompt(this, title, message, warning);
 
-    bool IUserPrompt.Confirm(string title, string message, bool warning) =>
-        (IsVisible
-            ? WpfMessageBox.Show(this, message, title, MessageBoxButton.YesNo,
-                warning ? MessageBoxImage.Warning : MessageBoxImage.Question, MessageBoxResult.No)
-            : WpfMessageBox.Show(message, title, MessageBoxButton.YesNo,
-                warning ? MessageBoxImage.Warning : MessageBoxImage.Question, MessageBoxResult.No)) == MessageBoxResult.Yes;
+    bool IUserPrompt.Confirm(string title, string message, bool warning, string action) =>
+        PromptDialog.ShowPrompt(this, title, message, warning, action);
 
     // ---------------------------------------------------------------- operations
 

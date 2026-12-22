@@ -42,8 +42,8 @@ public sealed class ClaudeDamnUpdateService
             throw new InvalidOperationException("当前程序版本号无效");
         }
 
-        using var response = await _httpClient.GetAsync(
-            $"https://api.github.com/repos/{Repository}/releases?per_page=100",
+        using var response = await GetWithRetryAsync(
+            new Uri($"https://api.github.com/repos/{Repository}/releases?per_page=100"), HttpCompletionOption.ResponseContentRead,
             cancellationToken);
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -245,16 +245,25 @@ public sealed class ClaudeDamnUpdateService
         }
     }
 
+    // Retry only a failed connection, before handing a response stream to the
+    // caller. Keep HTTPS, certificate validation and redirect checks on both attempts.
+    private async Task<HttpResponseMessage> GetWithRetryAsync(Uri uri, HttpCompletionOption completion, CancellationToken token)
+    {
+        try { return await _httpClient.GetAsync(uri, completion, token); }
+        catch (HttpRequestException ex) when (ex.HttpRequestError is
+            HttpRequestError.ConnectionError or HttpRequestError.SecureConnectionError)
+        {
+            await Task.Delay(750, token);
+            return await _httpClient.GetAsync(uri, completion, token);
+        }
+    }
+
     private async Task<HttpResponseMessage> GetReleaseAssetAsync(Uri uri, CancellationToken cancellationToken)
     {
         var currentUri = uri;
         for (var redirect = 0; redirect <= 5; redirect++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
-            var response = await _httpClient.SendAsync(
-                request,
-                HttpCompletionOption.ResponseHeadersRead,
-                cancellationToken);
+            var response = await GetWithRetryAsync(currentUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if ((int)response.StatusCode is < 300 or > 399)
             {
                 var responseUri = response.RequestMessage?.RequestUri;

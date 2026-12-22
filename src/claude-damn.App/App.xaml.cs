@@ -47,6 +47,8 @@ public partial class App : System.Windows.Application
         Window window;
         if (UseLegacyUi(e.Args))
         {
+            // The legacy window keeps its own implicit controls and light appearance.
+            AddShellTheme(Resources).SetDark(false);
             window = new MainWindow();
         }
         else
@@ -80,8 +82,13 @@ public partial class App : System.Windows.Application
         var useDark = dark ?? ShellPalette.ReadDark();
         resources.MergedDictionaries.Add(new ThemesDictionary { Theme = useDark ? ApplicationTheme.Dark : ApplicationTheme.Light });
         resources.MergedDictionaries.Add(new ControlsDictionary());
+        AddShellTheme(resources).Apply(useDark);
+    }
+
+    internal static ShellPalette AddShellTheme(ResourceDictionary resources)
+    {
         resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/claude-damn.App;component/Shell/ShellTheme.xaml", UriKind.Absolute) });
-        ((ShellPalette)resources["ShellPalette"]).Apply(useDark);
+        return (ShellPalette)resources["ShellPalette"];
     }
 
     protected override void OnExit(ExitEventArgs e)

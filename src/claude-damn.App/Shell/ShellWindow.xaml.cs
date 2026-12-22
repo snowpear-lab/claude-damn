@@ -6,9 +6,6 @@ using ClaudeDamn.App.Shell.Pages;
 using ClaudeDamn.Core;
 using Wpf.Ui.Controls;
 using WpfBrush = System.Windows.Media.Brush;
-using WpfMessageBox = System.Windows.MessageBox;
-using WpfMessageBoxButton = System.Windows.MessageBoxButton;
-using WpfMessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace ClaudeDamn.App.Shell;
 
@@ -47,8 +44,8 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
         _viewModel = new ShellViewModel(_coordinator);
         _statusViewModel = new StatusViewModel(_coordinator, OpenCheck);
         _checksViewModel = new ChecksViewModel(_coordinator);
-        _settingsViewModel = new SettingsViewModel(_coordinator, (title, message) => Confirm(title, message, warning: false));
-        _accountsViewModel = new AccountsViewModel(_coordinator, (title, message) => Confirm(title, message), PickSnapshotExport, PickSnapshotImport);
+        _settingsViewModel = new SettingsViewModel(_coordinator, (title, message) => Confirm(title, message, warning: false, action: "确认更改"));
+        _accountsViewModel = new AccountsViewModel(_coordinator, (title, message) => Confirm(title, message, action: "切换账号"), PickSnapshotExport, PickSnapshotImport);
         _toolsViewModel = new ToolsViewModel(_coordinator, (title, message) => Confirm(title, message), PickProxyConfig, PickExportFile);
         DataContext = _viewModel;
 
@@ -127,22 +124,11 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
 
     public void ShowMainWindow() => ShowFromTray();
 
-    public void Alert(string title, string message, bool warning = true)
-    {
-        if (IsVisible)
-            WpfMessageBox.Show(this, message, title, WpfMessageBoxButton.OK, warning ? MessageBoxImage.Warning : MessageBoxImage.Information);
-        else
-            WpfMessageBox.Show(message, title, WpfMessageBoxButton.OK, warning ? MessageBoxImage.Warning : MessageBoxImage.Information);
-    }
+    public void Alert(string title, string message, bool warning = true) =>
+        PromptDialog.ShowPrompt(this, title, message, warning);
 
-    public bool Confirm(string title, string message, bool warning = true)
-    {
-        var icon = warning ? MessageBoxImage.Warning : MessageBoxImage.Question;
-        var result = IsVisible
-            ? WpfMessageBox.Show(this, message, title, WpfMessageBoxButton.YesNo, icon, WpfMessageBoxResult.No)
-            : WpfMessageBox.Show(message, title, WpfMessageBoxButton.YesNo, icon, WpfMessageBoxResult.No);
-        return result == WpfMessageBoxResult.Yes;
-    }
+    public bool Confirm(string title, string message, bool warning = true, string action = "继续") =>
+        PromptDialog.ShowPrompt(this, title, message, warning, action);
 
     // ---------------------------------------------------------------- window
 

@@ -33,14 +33,26 @@ public record GatewayUpstream(string Server, int Port, bool ForwardIpv6 = false)
         public bool IsBypassed(Uri host) => false;
     }
 
-    public HttpClient CreateProbeClient()
+    private sealed class RouteHandler(HttpMessageHandler inner, GatewayRouteCheck check) : DelegatingHandler(inner)
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            await check(request.RequestUri!.IdnHost, token).ConfigureAwait(false);
+            return await base.SendAsync(request, token).ConfigureAwait(false);
+        }
+    }
+
+    public HttpClient CreateProbeClient(GatewayRouteCheck? check = null)
     {
         ValidateIndependent();
-        return new HttpClient(new SocketsHttpHandler
+        check ??= ClashInspector.GatewayGuard(this);
+        var handler = new SocketsHttpHandler
         {
             Proxy = new FixedProxy(new Uri($"socks5://{Server}:{Port}")),
             UseProxy = true, AllowAutoRedirect = false, UseCookies = false
-        }) { Timeout = TimeSpan.FromSeconds(6), MaxResponseContentBufferSize = 16384 };
+        };
+        return new HttpClient(check == null ? handler : new RouteHandler(handler, check))
+            { Timeout = TimeSpan.FromSeconds(6), MaxResponseContentBufferSize = 16384 };
     }
 
     public async Task CheckUpstreamAsync(CancellationToken token)

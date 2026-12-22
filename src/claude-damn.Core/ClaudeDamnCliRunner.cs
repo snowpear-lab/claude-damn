@@ -135,7 +135,7 @@ public static class ClaudeDamnCliRunner
                         var status = await ctx.SendHelper("status", cancellationToken);
                         if (!status.TryGetProperty("ok", out var connected) || connected.ValueKind != JsonValueKind.True)
                             throw new InvalidOperationException("管理员助手未就绪，请重连后重试。");
-                        if (!status.TryGetProperty("supportsGatewayMonitoring", out var support) || support.ValueKind != JsonValueKind.True)
+                        if (!GatewayHealth.SupportsRouteGuard(status))
                             throw new InvalidOperationException(GatewayHealth.UpdateHelper);
                     }
                     var response = await ctx.SendHelper(helperCommand, cancellationToken);

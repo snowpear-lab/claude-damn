@@ -24,7 +24,7 @@ public sealed partial class WindowsEnvironmentProbe
         }
         if (health == null) return new(false, "独立网关未启动或未响应，请重新启用");
         if (!health.Ready) return health;
-        if (health.CheckedAt == null) return new(false, GatewayHealth.UpdateHelper);
+        if (!GatewayHealth.SupportsRouteGuard(reply) || health.CheckedAt == null) return new(false, GatewayHealth.UpdateHelper);
         if (!reply.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
             health.Session == Guid.Empty || !health.IsFresh(_clock.UtcNow))
             return new(false, "出口探测已过期或未通过核验，请重新自检");

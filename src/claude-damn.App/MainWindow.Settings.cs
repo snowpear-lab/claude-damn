@@ -307,8 +307,7 @@ public partial class MainWindow
         {
             var previous = _coordinator.ConfigStore.LoadPrevious();
             if (HasUnsavedSettingsEdits(_uiBaselineConfig) &&
-                System.Windows.MessageBox.Show("要用上次保存的配置替换当前草稿吗？", "载入旧设置",
-                    MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                !((IUserPrompt)this).Confirm("载入旧设置", "要用上次保存的配置替换当前草稿吗？", false, "替换草稿")) return;
             LoadConfigToUi(previous, updateBaseline: false);
             SettingsStatusText.Text = "已载入上次设置，保存后生效。旧快照不含 API 密钥，数据源变更时请重新填写。";
             SettingsStatusText.Foreground = (WpfBrush)FindResource("AccentHoverBrush");

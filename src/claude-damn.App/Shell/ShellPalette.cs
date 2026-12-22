@@ -52,13 +52,18 @@ internal sealed class ShellPalette : INotifyPropertyChanged
     public Color this[string key] => Dark ? Colors[key].Dark : Colors[key].Light;
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public void Apply(bool dark, bool persist = false)
+    internal void SetDark(bool dark)
     {
         Dark = dark;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("Item[]"));
+    }
+
+    public void Apply(bool dark, bool persist = false)
+    {
+        SetDark(dark);
         var theme = dark ? ApplicationTheme.Dark : ApplicationTheme.Light;
         ApplicationThemeManager.Apply(theme, Wpf.Ui.Controls.WindowBackdropType.None, false);
         ApplicationAccentColorManager.Apply(this["Primary"], theme);
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("Item[]"));
         if (!persist) return;
         try
         {

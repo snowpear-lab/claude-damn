@@ -1,0 +1,77 @@
+<Window x:Class="ClaudeDamn.App.Shell.PromptDialog" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" SizeToContent="Height" Width="464"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True"
+        FontFamily="{StaticResource ShellUiFont}" FontSize="14"
+        TextOptions.TextFormattingMode="Display" Language="zh-CN">
+    <Window.Resources>
+        <Style x:Key="PromptFocus" TargetType="Control">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border BorderBrush="{StaticResource ShellPrimaryBrush}" BorderThickness="2"
+                                CornerRadius="11" Margin="-4"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="16,12,16,20" KeyboardNavigation.TabNavigation="Cycle">
+        <Border Style="{StaticResource ShellCard}">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="16" ShadowDepth="4" Direction="270" Opacity="0.30"/>
+            </Border.Effect>
+        </Border>
+        <Grid Margin="23,20,23,21">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="IconPlate" Width="36" Height="36" CornerRadius="10"
+                        Background="{StaticResource ShellWarnSoftBrush}">
+                    <Path x:Name="Glyph" Width="24" Height="24" StrokeThickness="1.8"
+                          Stroke="{StaticResource ShellWarnBrush}" StrokeLineJoin="Round"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          Data="M12,3 L22,20 H2 Z M12,9 V13 M12,16.4 V16.6"/>
+                </Border>
+                <TextBlock Grid.Column="1" Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}"
+                           Margin="12,0,8,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                           Foreground="{StaticResource ShellTextBrush}" FontSize="18" FontWeight="SemiBold"/>
+                <Button Grid.Column="2" x:Name="Dismiss" Width="32" Height="32" Margin="0,0,-6,0"
+                        Style="{StaticResource ShellGhostButton}" FocusVisualStyle="{StaticResource PromptFocus}"
+                        Padding="0" AutomationProperties.Name="关闭" ToolTip="关闭 (Esc)" Click="Dismiss_Click">
+                    <Path Width="16" Height="16" Data="M3,3 L13,13 M13,3 L3,13" StrokeThickness="1.6"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Button>
+            </Grid>
+            <TextBox Grid.Row="1" x:Name="Body" Margin="0,15,0,0" IsReadOnly="True" TextWrapping="Wrap"
+                     Background="Transparent" BorderThickness="0" Padding="0" Style="{x:Null}"
+                     FontFamily="{StaticResource ShellUiFont}" FontSize="14" TextBlock.LineHeight="23"
+                     Foreground="{StaticResource ShellTextSecondaryBrush}" SelectionBrush="{StaticResource ShellPrimaryBrush}"
+                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                     FocusVisualStyle="{StaticResource PromptFocus}" AutomationProperties.Name="提示内容">
+                <TextBox.Template>
+                    <ControlTemplate TargetType="TextBox">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+                    </ControlTemplate>
+                </TextBox.Template>
+            </TextBox>
+            <WrapPanel Grid.Row="2" HorizontalAlignment="Right" Margin="0,14,0,0">
+                <Button x:Name="Cancel" Content="取消" MinWidth="84" Margin="0,8,10,0" IsCancel="True"
+                        FocusVisualStyle="{StaticResource PromptFocus}" Style="{StaticResource ShellSecondaryButton}"/>
+                <Button x:Name="Accept" MinWidth="84" Margin="0,8,0,0" Padding="17,8" Click="Accept_Click"
+                        FocusVisualStyle="{StaticResource PromptFocus}" Style="{StaticResource ShellPrimaryButton}"/>
+            </WrapPanel>
+        </Grid>
+    </Grid>
+</Window>

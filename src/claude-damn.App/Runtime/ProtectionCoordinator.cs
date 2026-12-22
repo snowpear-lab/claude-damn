@@ -905,7 +905,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                     var confirmExit = _prompt.Confirm(
                         "TCP-only 规则清理未确认",
                         $"TCP-only 托管规则未能通过助手自动清理：{tcpOnly.Detail}\n\n" +
-                        "可能因为管理员助手已离线。点击「是」仍继续退出（已保存的 TCP-only 开关将保留，下次启动时重新同步），点击「否」留在面板重连助手并清理。");
+                        "可取消退出，重连管理员助手后再清理。若继续退出，已保存的开关会保留，下次启动时重新同步。",
+                        action: "继续退出");
                     if (!confirmExit)
                     {
                         return;

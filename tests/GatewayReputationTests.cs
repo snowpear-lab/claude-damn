@@ -38,8 +38,8 @@ internal static class GatewayReputationTests
                 if (command == "gateway-status") statusCalls++;
                 return Task.FromResult(command switch
                 {
-                    "gateway-probe" => JsonSerializer.SerializeToElement(new { ok = true, health }),
-                    "gateway-flow" => JsonSerializer.SerializeToElement(new { ok = true, flow }),
+                    "gateway-probe" => JsonSerializer.SerializeToElement(new { ok = true, supportsGatewayRouteGuard = true, health }),
+                    "gateway-flow" => JsonSerializer.SerializeToElement(new { ok = true, supportsGatewayRouteGuard = true, flow }),
                     "gateway-status" => JsonSerializer.SerializeToElement(new { ok = true, mode = "claude-only",
                         online = true, wfpState = "active", flow }),
                     _ => throw new InvalidOperationException(command)

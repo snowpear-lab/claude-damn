@@ -116,9 +116,10 @@ internal static class ClaudeRouting
         ClaudeDomainCatalog.Targets(config).Select(host =>
             new ClaudeRouteRow(host, "tunnel", "", "", CheckStatus.Unknown, "等待整条隧道的出口证明")).ToArray();
 
-    internal static IReadOnlyList<ClashRuleEntry> ReadRules(JsonElement rules)
+    internal static IReadOnlyList<ClashRuleEntry> ReadRules(JsonElement rules) => EnumerateRules(rules).ToArray();
+
+    internal static IEnumerable<ClashRuleEntry> EnumerateRules(JsonElement rules)
     {
-        var list = new List<ClashRuleEntry>();
         foreach (var item in rules.EnumerateArray())
         {
             if (item.TryGetProperty("extra", out var extra) && extra.ValueKind == JsonValueKind.Object &&
@@ -126,9 +127,8 @@ internal static class ClaudeRouting
             var type = item.TryGetProperty("type", out var kind) ? kind.GetString() ?? "" : "";
             var payload = item.TryGetProperty("payload", out var value) ? value.GetString() ?? "" : "";
             var policy = item.TryGetProperty("proxy", out var target) ? target.GetString() ?? "" : "";
-            list.Add(new(type, payload, policy));
+            yield return new(type, payload, policy);
         }
-        return list;
     }
 
     internal static ClaudeRouteRow[] Inspect(ClaudeDamnConfig config, string mode, IReadOnlyList<ClashRuleEntry> rules,
@@ -208,9 +208,15 @@ internal static class ClaudeRouting
     internal static CheckStatus PolicyStatus(string name, JsonElement proxies) =>
         Resolve(name, proxies, new(StringComparer.Ordinal), new(StringComparer.Ordinal)).Status;
 
+    // The relay needs every possible exit to be a proxy, but a load balancer
+    // need not pick the same proxy every time.
+    internal static CheckStatus GatewayPolicyStatus(string name, JsonElement proxies) =>
+        Resolve(name, proxies, new(StringComparer.Ordinal), new(StringComparer.Ordinal), gateway: true).Status;
+
     private sealed record Resolution(CheckStatus Status, string Node, string Reason);
 
-    private static Resolution Resolve(string name, JsonElement proxies, HashSet<string> path, Dictionary<string, Resolution> cache)
+    private static Resolution Resolve(string name, JsonElement proxies, HashSet<string> path, Dictionary<string, Resolution> cache,
+        bool gateway = false)
     {
         if (cache.TryGetValue(name, out var known)) return known;
         if (name.ToUpperInvariant() is "DIRECT" or "COMPATIBLE") return new(CheckStatus.Fail, name, "直连");
@@ -222,6 +228,11 @@ internal static class ClaudeRouting
         var kind = type.GetString()!.ToLowerInvariant();
         if (kind is "direct" or "compatible") return new(CheckStatus.Fail, name, "直连");
         if (kind.StartsWith("reject", StringComparison.Ordinal)) return new(CheckStatus.Warn, name, "已拒绝");
+        if (gateway && kind is not ("selector" or "loadbalance" or "fallback" or "urltest" or "relay"))
+            return kind is "shadowsocks" or "shadowsocksr" or "socks5" or "http" or "vmess" or "vless" or
+                "trojan" or "hysteria" or "hysteria2" or "wireguard" or "tuic" or "snell" or "ssh" or
+                "mieru" or "anytls" or "sudoku" or "masque" or "trusttunnel"
+                ? new(CheckStatus.Ok, name, "代理节点") : new(CheckStatus.Unknown, "", "未识别的节点类型");
         if (!node.TryGetProperty("all", out var members) || members.ValueKind != JsonValueKind.Array)
             return kind is "selector" or "loadbalance" or "fallback" or "urltest" or "relay" or "pass" or "pass-rule" or ""
                 ? new(CheckStatus.Unknown, "", "缺少代理组成员")
@@ -231,18 +242,18 @@ internal static class ClaudeRouting
         var names = members.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.String ? item.GetString()! : "").ToArray();
         if (names.Length == 0 && node.TryGetProperty("emptyFallback", out var fallback) &&
             fallback.ValueKind == JsonValueKind.String && fallback.GetString() is { Length: > 0 } emptyTarget)
-            return Resolve(emptyTarget, proxies, path, cache);
+            return Resolve(emptyTarget, proxies, path, cache, gateway);
         if (kind == "loadbalance" && names.Length > 0) selected = names[0];
         if (names.Length == 0 || string.IsNullOrEmpty(selected) || !names.Contains(selected))
             return new(CheckStatus.Unknown, "", "未确认当前节点");
-        var active = Resolve(selected, proxies, new(path, StringComparer.Ordinal), cache);
+        var active = Resolve(selected, proxies, new(path, StringComparer.Ordinal), cache, gateway);
         if (kind != "selector" && active.Status != CheckStatus.Fail)
         {
             foreach (var member in names)
             {
-                var branch = Resolve(member, proxies, new(path, StringComparer.Ordinal), cache);
+                var branch = Resolve(member, proxies, new(path, StringComparer.Ordinal), cache, gateway);
                 if (branch.Status == CheckStatus.Fail) return new(CheckStatus.Fail, member, "回退路径可直连");
-                if (branch.Status != CheckStatus.Ok || branch.Node != active.Node)
+                if (branch.Status != CheckStatus.Ok || (!gateway && branch.Node != active.Node))
                     active = new(CheckStatus.Unknown, active.Node, "无法证明所有回退出口一致");
             }
         }

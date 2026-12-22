@@ -102,7 +102,7 @@ internal static class GatewayTests
                 {
                     commands.Add(cmd);
                     return Task.FromResult(cmd == "status" && monitoring == true
-                        ? JsonSerializer.SerializeToElement(new { ok = true, supportsGatewayMonitoring = true })
+                        ? JsonSerializer.SerializeToElement(new { ok = true, supportsGatewayMonitoring = true, supportsGatewayRouteGuard = true })
                         : JsonSerializer.SerializeToElement(new { ok = cmd == "gateway-disable" ||
                             monitoring.HasValue && cmd is "status" or "gateway-start-claude" }));
                 }

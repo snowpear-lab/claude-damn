@@ -42,7 +42,7 @@ internal static class IndependentGatewayTests
         public string Message { get; private set; } = "";
         public void ShowMainWindow() { }
         public void Alert(string title, string message, bool warning = true) => Message = message;
-        public bool Confirm(string title, string message, bool warning = true)
+        public bool Confirm(string title, string message, bool warning = true, string action = "继续")
         {
             Message = message;
             return Accept();
@@ -140,7 +140,7 @@ internal static class IndependentGatewayTests
     {
         var probe = new WindowsEnvironmentProbe();
         var commands = new List<string>();
-        var response = JsonSerializer.SerializeToElement(new { ok = true, flow = sample });
+        var response = JsonSerializer.SerializeToElement(new { ok = true, supportsGatewayRouteGuard = true, flow = sample });
         Task<GatewayHealth> Query(bool full = false) => probe.ReadGatewayHealthAsync(full, (command, _) =>
         {
             commands.Add(command);
@@ -155,13 +155,15 @@ internal static class IndependentGatewayTests
             sample with { Health = sample.Health! with { CheckedAt = sample.At.AddSeconds(-46) } }
         })
         {
-            response = JsonSerializer.SerializeToElement(new { ok = true, flow = invalid });
+            response = JsonSerializer.SerializeToElement(new { ok = true, supportsGatewayRouteGuard = true, flow = invalid });
             check(!(await Query()).Ready, "unavailable or stale helper evidence fails closed");
         }
         check(commands.Count == 5 && commands.All(command => command == "gateway-flow"), "light checks do not interrupt backoff");
-        response = JsonSerializer.SerializeToElement(new { ok = true, health = sample.Health! with { CheckedAt = null } });
+        response = JsonSerializer.SerializeToElement(new { ok = true, supportsGatewayRouteGuard = true, health = sample.Health! with { CheckedAt = null } });
         check(!(await Query(true)).Ready, "legacy full probe cannot satisfy the launch gate");
         response = JsonSerializer.SerializeToElement(new { ok = true, health = sample.Health });
+        check(!(await Query(true)).Ready, "legacy helper with valid exit but no route guard is unsafe");
+        response = JsonSerializer.SerializeToElement(new { ok = true, supportsGatewayRouteGuard = true, health = sample.Health });
         check((await Query(true)).Ready && commands[^1] == "gateway-probe", "self-check requests fresh exit");
     }
 
@@ -211,7 +213,8 @@ internal static class IndependentGatewayTests
             upstream.Start();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             var token = timeout.Token;
-            using var client = new GatewayUpstream("127.0.0.1", ((IPEndPoint)upstream.LocalEndpoint).Port).CreateProbeClient();
+            using var client = new GatewayUpstream("127.0.0.1", ((IPEndPoint)upstream.LocalEndpoint).Port)
+                .CreateProbeClient((_, _) => Task.CompletedTask);
             var attempt = IndependentGateway.ProbeDomainAsync(client, token);
             using var peer = await upstream.AcceptTcpClientAsync(token);
             var stream = peer.GetStream();
@@ -326,6 +329,7 @@ internal static class IndependentGatewayTests
         void Check(bool ok, string message) { if (!ok) failures.Add("Independent: " + message); }
         await ProtectionCoordinatorTests.OnDispatcherAsync(() => VerifySetupAsync(Check));
         await VerifyHeartbeatAsync(Check);
+        await GatewayRouteTests.RunAsync(Check);
         var cfg = new ClaudeDamnConfig(IndependentGatewayEnabled: true, WfpStrictEnabled: true);
         var network = new NetworkSnapshot("", "", "127.0.0.1", "", "1.1.1.1", "US", "", "", [], [], [],
             false, new Dictionary<string, string>(), FirewallPolicyEffective: true, WfpPolicyState: "active",

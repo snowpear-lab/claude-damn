@@ -334,6 +334,6 @@ internal static class ProtectionCoordinatorTests
         {
         }
 
-        public bool Confirm(string title, string message, bool warning = true) => true;
+        public bool Confirm(string title, string message, bool warning = true, string action = "继续") => true;
     }
 }

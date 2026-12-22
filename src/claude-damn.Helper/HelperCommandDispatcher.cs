@@ -198,13 +198,14 @@ internal sealed class HelperCommandDispatcher
             if (request.Command == "gateway-flow")
             {
                 var relay = _gateway?.Independent;
-                return new { ok = relay?.Online == true, flow = relay?.Online == true ? relay.Snapshot() : null };
+                return new { ok = relay?.Online == true, supportsGatewayRouteGuard = true,
+                    flow = relay?.Online == true ? relay.Snapshot() : null };
             }
             if (request.Command == "gateway-probe")
             {
                 var relay = _gateway?.Independent;
                 var health = relay is null ? new GatewayHealth(false, "独立网关未启动") : await relay.ProbeAsync();
-                return new { ok = health.Ready, health };
+                return new { ok = health.Ready, supportsGatewayRouteGuard = true, health };
             }
             if (request.Command == "gateway-status")
             {
@@ -239,6 +240,7 @@ internal sealed class HelperCommandDispatcher
                     wfpState = wfp.State,
                     wfpDetail = wfp.Detail,
                     supportsGatewayMonitoring = true,
+                    supportsGatewayRouteGuard = true,
                     gatewayReady = _gateway?.Matches(request.AdapterGuid, request.AllowLoopback) == true,
                     firewallApiOk = fw.ApiOk,
                     firewallActiveRuleCount = fw.ActiveRuleCount,

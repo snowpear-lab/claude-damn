@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
 using ClaudeDamn.Core;
@@ -101,12 +102,16 @@ internal sealed partial class ProtectionCoordinator
                     await profile.CheckUpstreamAsync(timeout.Token);
                 }
                 notice = $"SOCKS5 上游 {profile.Server}:{profile.Port} · 握手通过。\n" +
+                    (profile.Server == "127.0.0.1"
+                        ? "网关会持续核验本机 Clash。切到直连、无法确认代理路径或控制器失联时会断开连接并暂停转发。\n"
+                        : "私网 SOCKS5 上游无法通过本机 Clash 核验，请确认它不会回退到直连。\n") +
                     (profile == saved ? "" : "将请求管理员授权，写入独立网关与系统 TUN 共用的上游配置。\n") +
                     (saved != null && profile != saved ? $"将替换 {saved.Server}:{saved.Port}，新配置不转发显式 IPv6 目标。\n" : "");
             }
             if (!_prompt.Confirm(enable ? "启用 Claude 独立网关" : "停用 Claude 独立网关",
                 enable ? notice + "只允许 Claude 访问本机专用 TCP 端口。UDP、QUIC、其他回环和直连将被阻断。独立模式采用专用检查，不执行原 TUN 体检。是否继续？"
-                    : "停用会移除 Claude 的 WFP 出站锁。请在恢复原 VPN 后重新绑定 WFP，再启动 Claude。是否继续？")) return false;
+                    : "停用会移除 Claude 的 WFP 出站锁。请在恢复原 VPN 后重新绑定 WFP，再启动 Claude。是否继续？",
+                action: enable ? "启用网关" : "停用网关")) return false;
             void CheckConfig()
             {
                 if (_exiting || _allowExit || before != _configFingerprint || !_configStore.IsCurrent(before))
@@ -693,7 +698,8 @@ internal sealed partial class ProtectionCoordinator
                 if (telemetry.RepairVerge && !_prompt.Confirm("应用桌面遥测设置",
                     $"将{(candidate.BlockDesktopTelemetry ? "添加" : "移除")}桌面上报域名的托管拒绝规则。" +
                     (telemetry.Global ? "保留全局模式，同步更新该域名的 DNS 和 hosts 配置。\n\n" : "同步更新 Claude 域名和 STUN 置顶规则。\n\n") +
-                    "这会修改 Clash Verge 扩展脚本，可能重启代理并中断网络。规则影响所有访问该域名的应用。请先退出 Claude。\n\n保存设置并应用规则吗？"))
+                    "这会修改 Clash Verge 扩展脚本，可能重启代理并中断网络。规则影响所有访问该域名的应用。请先退出 Claude。\n\n保存设置并应用规则吗？",
+                    action: "保存并应用"))
                 {
                     TelemetryNotice("已取消，设置和规则均未更改。");
                     return;
@@ -887,7 +893,8 @@ internal sealed partial class ProtectionCoordinator
             return;
         }
 
-        if (_prompt.Confirm("发现更新", $"发现 claude-damn v{update.Version}。现在下载并安装吗？", warning: false))
+        if (_prompt.Confirm($"更新到 v{update.Version}", UpdateConfirmation,
+            warning: false, action: "下载并安装"))
         {
             await InstallUpdateAsync(update);
         }
@@ -916,7 +923,7 @@ internal sealed partial class ProtectionCoordinator
             State.UpdateStatus = "更新检查失败，可稍后重试";
             if (showErrors)
             {
-                _prompt.Alert("更新检查失败", $"检查更新失败：{ex.Message}");
+                _prompt.Alert("无法检查更新", UpdateNetworkMessage(ex) ?? "无法读取 GitHub 发布信息，请稍后重新检查。");
             }
         }
         finally
@@ -924,6 +931,23 @@ internal sealed partial class ProtectionCoordinator
             State.UpdateChecking = false;
         }
     }
+
+    internal const string UpdateConfirmation =
+        "更新包校验通过后，Windows 会请求管理员授权。\n应用和后台助手会重启，防护将短暂中断。";
+
+    internal static string? UpdateNetworkMessage(Exception error) => error switch
+    {
+        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
+            or HttpRequestException { InnerException: System.Security.Authentication.AuthenticationException } =>
+            "无法与 GitHub 建立安全连接（TLS）。\n请检查系统时间、网络或代理设置后重试。",
+        HttpRequestException { StatusCode: { } status } =>
+            $"GitHub 返回 HTTP {(int)status}，请稍后重试。",
+        HttpRequestException { HttpRequestError: HttpRequestError.Unknown, InnerException: null } => null,
+        HttpRequestException or HttpIOException =>
+            "与 GitHub 的连接中断，请检查网络或代理设置后重试。",
+        OperationCanceledException or TimeoutException => "连接 GitHub 超时，请检查网络后重试。",
+        _ => null
+    };
 
     private async Task InstallUpdateAsync(ClaudeDamnUpdate update)
     {
@@ -936,12 +960,29 @@ internal sealed partial class ProtectionCoordinator
         var packagePath = Path.Combine(packageDirectory, update.PackageName);
         var readyPath = Path.Combine(packageDirectory, "updater-ready.txt");
         Process? updater = null;
+        var verified = false;
 
         try
         {
             Directory.CreateDirectory(packageDirectory);
-            State.UpdateStatus = $"正在下载并校验 v{update.Version}…";
-            var hash = await _updateService.DownloadAndVerifyAsync(update, packagePath);
+            string hash;
+            while (true)
+            {
+                if (_exiting || _allowExit) return;
+                State.UpdateStatus = $"正在下载并校验 v{update.Version}…";
+                try
+                {
+                    hash = await _updateService.DownloadAndVerifyAsync(update, packagePath);
+                    verified = true;
+                    break;
+                }
+                catch (Exception ex) when (UpdateNetworkMessage(ex) is { } message)
+                {
+                    State.UpdateStatus = "下载未完成，当前版本保持不变";
+                    if (_exiting || _allowExit || !_prompt.Confirm("更新下载失败", message + "\n当前版本未更改。",
+                        action: "重新下载")) return;
+                }
+            }
 
             var updaterPath = Path.Combine(AppContext.BaseDirectory, "apply-update.ps1");
             if (!File.Exists(updaterPath))
@@ -983,7 +1024,12 @@ internal sealed partial class ProtectionCoordinator
         catch (Exception ex)
         {
             State.UpdateStatus = "更新未完成，当前版本保持不变";
-            _prompt.Alert("更新失败", $"安装更新失败：{ex.Message}");
+            if (ex is System.ComponentModel.Win32Exception { NativeErrorCode: 1223 })
+                _prompt.Alert("已取消更新", "未获得管理员授权，当前版本未更改。", warning: false);
+            else if (!verified && ex is InvalidDataException)
+                _prompt.Alert("更新校验失败", $"{ex.Message}\n已停止安装，请重新下载更新包。");
+            else
+                _prompt.Alert(verified ? "更新安装失败" : "更新下载失败", ex.Message);
         }
         finally
         {

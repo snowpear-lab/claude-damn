@@ -20,6 +20,7 @@ internal sealed class IndependentGateway : IDisposable
     private Guid _session = Guid.NewGuid();
     private readonly SemaphoreSlim _probing = new(1);
     private readonly Func<CancellationToken, Task<GatewayHealth>>? _testProbe;
+    private readonly GatewayRouteCheck? _checkRoute;
     private GatewayHealth _health;
     private CancellationTokenSource? _traffic;
     private int _reconnects;
@@ -30,11 +31,12 @@ internal sealed class IndependentGateway : IDisposable
     public bool Online => !_stop.IsCancellationRequested && !_accept.IsCompleted;
 
     internal IndependentGateway(GatewayProfile upstream, Func<IPEndPoint, bool> authorize, int port,
-        Func<CancellationToken, Task<GatewayHealth>>? testProbe = null)
+        Func<CancellationToken, Task<GatewayHealth>>? testProbe = null, GatewayRouteCheck? checkRoute = null)
     {
         _upstream = upstream;
         _authorize = authorize;
         _testProbe = testProbe;
+        _checkRoute = checkRoute ?? (testProbe == null ? ClashInspector.GatewayGuard(upstream) : null);
         _health = new(false, "正在验证上游出口", Session: _session);
         _listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
         _listener.Start(128);
@@ -100,6 +102,7 @@ internal sealed class IndependentGateway : IDisposable
         {
             return new(DateTimeOffset.UtcNow, null, "域名连接探测超时");
         }
+        catch (GatewayRouteException) { throw; }
         catch (HttpRequestException ex)
         {
             return new(DateTimeOffset.UtcNow, null, ex.HttpRequestError switch
@@ -114,7 +117,7 @@ internal sealed class IndependentGateway : IDisposable
     private async Task<GatewayHealth> CheckExitAsync(bool heartbeat, GatewayHealth current, CancellationToken token)
     {
         if (!Verified()) return new(false, "独立网关的 WFP 绑定未通过复核");
-        using var proxy = _upstream.CreateProbeClient();
+        using var proxy = _upstream.CreateProbeClient(_checkRoute);
         var trace = await proxy.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace", token);
         string Value(string name) => trace.Split('\n').FirstOrDefault(s => s.StartsWith(name + "="))?.Split('=')[1].Trim() ?? "";
         var ip = Value("ip");
@@ -137,6 +140,37 @@ internal sealed class IndependentGateway : IDisposable
     internal void StartMonitoring(TimeSpan interval)
     {
         _ = MonitorAsync(interval);
+        if (_checkRoute != null) _ = WatchRouteAsync(_stop.Token);
+    }
+
+    // Keep this independent of potentially slow HTTPS probes and reconnect backoff.
+    private async Task WatchRouteAsync(CancellationToken token)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                Guid session;
+                lock (_events)
+                {
+                    if (_traffic == null) continue;
+                    session = _session;
+                }
+                try { await _checkRoute!(GatewayDomainProbe.Host, token); }
+                catch (Exception ex) when (!token.IsCancellationRequested)
+                {
+                    BlockRoute(session, ex);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    private void BlockRoute(Guid session, Exception error)
+    {
+        var detail = error is GatewayRouteException ? error.Message : "无法确认 Clash 代理路径，已暂停转发";
+        UpdateHealth(session, new(false, detail, CheckedAt: DateTimeOffset.UtcNow));
     }
 
     private async Task MonitorAsync(TimeSpan interval)
@@ -175,6 +209,7 @@ internal sealed class IndependentGateway : IDisposable
             timeout.CancelAfter(TimeSpan.FromSeconds(7));
             try
             {
+                if (_checkRoute != null) await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
                 // Leave time for the next heartbeat and HTTPS timeout before evidence expires at 45s.
                 var now = DateTimeOffset.UtcNow;
                 if (heartbeat && current is { Ready: true, CheckedAt: { } at } &&
@@ -190,7 +225,10 @@ internal sealed class IndependentGateway : IDisposable
                 }
                 else result = _testProbe != null ? await _testProbe(timeout.Token)
                     : await CheckExitAsync(heartbeat, current, timeout.Token);
+                if (result.Ready && _checkRoute != null)
+                    await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
             }
+            catch (GatewayRouteException ex) { result = new(false, ex.Message); }
             catch (Exception)
             {
                 token.ThrowIfCancellationRequested();
@@ -352,6 +390,10 @@ internal sealed class IndependentGateway : IDisposable
             // A failed CONNECT to an individual target must not tear down unrelated streams.
             negotiatingUpstream = false;
             var back = remote.GetStream();
+            var host = head[3] == 3
+                ? System.Text.Encoding.ASCII.GetString(address, 1, address[0])
+                : new IPAddress(address.AsSpan(0, address.Length - 2)).ToString();
+            if (_checkRoute != null) await _checkRoute(host, token);
             await back.WriteAsync(head, token);
             await back.WriteAsync(address, token);
             var reply = await ReadAsync(back, 4, token);
@@ -372,7 +414,7 @@ internal sealed class IndependentGateway : IDisposable
             Record(id, "已连接", target, ms);
             stage = "传输中断";
             deadline.CancelAfter(Timeout.Infinite);
-            var send = PumpAsync(front, back, true, token);
+            var send = PumpAsync(front, back, true, token, host);
             var receive = PumpAsync(back, front, false, token);
             var finished = await Task.WhenAny(send, receive);
             if (finished == send && send.IsCompletedSuccessfully)
@@ -387,6 +429,13 @@ internal sealed class IndependentGateway : IDisposable
                 await finished;
             }
             Record(id, "已结束", target);
+        }
+        catch (GatewayRouteException ex)
+        {
+            if (shutdown.IsCancellationRequested) return;
+            lock (_events) _errors++;
+            Record(id, "上游策略阻断", target);
+            BlockRoute(session, ex);
         }
         catch (Exception)
         {
@@ -404,12 +453,18 @@ internal sealed class IndependentGateway : IDisposable
         }
     }
 
-    private async Task PumpAsync(Stream source, Stream destination, bool upload, CancellationToken token)
+    private async Task PumpAsync(Stream source, Stream destination, bool upload, CancellationToken token, string? firstHost = null)
     {
         var buffer = new byte[16384];
         int count;
         while ((count = await source.ReadAsync(buffer, token)) > 0)
         {
+            // Mihomo can defer route selection until the first bytes arrive.
+            if (firstHost != null && _checkRoute != null)
+            {
+                await _checkRoute(firstHost, token);
+                firstHost = null;
+            }
             await destination.WriteAsync(buffer.AsMemory(0, count), token);
             if (upload) Interlocked.Add(ref _upload, count);
             else Interlocked.Add(ref _download, count);

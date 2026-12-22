@@ -231,12 +231,14 @@ internal static class HelperPipeClient
                     ? error.GetString() ?? "管理员助手拒绝命令"
                     : "管理员助手拒绝命令";
 
+            var guarded = GatewayHealth.SupportsRouteGuard(root);
+            var sample = command == "gateway-flow" && success && root.TryGetProperty("flow", out var flow)
+                ? flow.Deserialize<GatewayFlow>() : null;
+            if (!guarded && sample != null) sample = sample with { Health = null };
             return new HelperCallResult(success, detail, wfpState, wfpDetail, fwApiOk, fwCount, fwDetail, helperDetail,
                 effective, tcpState, tcpDetail,
                 root.TryGetProperty("gatewayReady", out var ready) && ready.ValueKind == JsonValueKind.True,
-                command == "gateway-flow" && success && root.TryGetProperty("flow", out var flow)
-                    ? flow.Deserialize<GatewayFlow>() : null,
-                root.TryGetProperty("supportsGatewayMonitoring", out var monitoring) && monitoring.ValueKind == JsonValueKind.True);
+                sample, guarded);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

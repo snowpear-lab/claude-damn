@@ -16,7 +16,7 @@ using ClaudeDamn.Core;
 /// </summary>
 internal static class ShellRender
 {
-    internal static int Run(string outputFolder)
+    internal static int Run(string outputFolder, bool promptsOnly = false)
     {
         Directory.CreateDirectory(outputFolder);
         var errors = new List<string>();
@@ -26,13 +26,32 @@ internal static class ShellRender
             {
                 // A plain Application: ClaudeDamn.App.App.OnStartup would open the real UI with real protection.
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                ClaudeDamn.App.App.UseNewUiResources(app.Resources, dark: true);
+                if (!promptsOnly) ClaudeDamn.App.App.UseNewUiResources(app.Resources, dark: true);
                 Console.WriteLine("[render] resources ready");
                 var dispatcher = Dispatcher.CurrentDispatcher;
                 dispatcher.BeginInvoke(async () =>
                 {
                     try
                     {
+                        if (promptsOnly)
+                        {
+                            // Legacy mode has no WPF-UI controls dictionary.
+                            ClaudeDamn.App.App.AddShellTheme(app.Resources).SetDark(false);
+                            var legacy = new PromptDialog("载入旧设置", "要用上次保存的配置替换当前草稿吗？", false, "替换草稿")
+                            {
+                                ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -4000, Top = 0
+                            };
+                            legacy.ContentRendered += (_, _) =>
+                            {
+                                var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(legacy.Cancel);
+                                ((System.Windows.Automation.Provider.IInvokeProvider)peer).Invoke();
+                            };
+                            if (legacy.ShowDialog() == true) throw new InvalidOperationException("取消操作不能确认修改");
+                            app.Resources.MergedDictionaries.Clear();
+                            ClaudeDamn.App.App.UseNewUiResources(app.Resources, dark: true);
+                            VerifyPrompts(outputFolder, app);
+                            return;
+                        }
                         var clean = new IpReputationRecord(DateTimeOffset.UtcNow, 12, IsProxy: false, IsVpn: false,
                             IsTor: false, IsHosting: false, BlacklistCount: 0,
                             Sources: [new("IPQuery", 12, false, false, false, false),
@@ -287,6 +306,59 @@ internal static class ShellRender
         foreach (var error in errors) Console.Error.WriteLine(error);
         Console.WriteLine(errors.Count == 0 ? $"Rendered to {outputFolder}" : "Render failed");
         return errors.Count == 0 ? 0 : 1;
+    }
+
+    private static void VerifyPrompts(string outputFolder, Application app)
+    {
+        var palette = (ShellPalette)app.Resources["ShellPalette"];
+        var tls = ProtectionCoordinator.UpdateNetworkMessage(new System.Net.Http.HttpRequestException(
+            System.Net.Http.HttpRequestError.SecureConnectionError, "SSL failure"))!;
+        foreach (var (name, title, body, warning, action) in new[]
+        {
+            ("retry", "更新下载失败", tls + "\n当前版本未更改。", true, "重新下载"),
+            ("confirm", "更新到 v1.0.18", ProtectionCoordinator.UpdateConfirmation, false, "下载并安装"),
+            ("alert", "暂不可更新", "当前正在执行其他操作，请完成后再检查或安装更新。", false, (string?)null),
+            ("long", "暂不可解除阻断", string.Join("\n", Enumerable.Repeat("仍有阻断项未通过，请重新检查网络和防火墙规则。", 32)), true, null)
+        })
+        {
+            palette.Apply(name is "retry" or "long");
+            var dialog = new PromptDialog(title, body, warning, action)
+            {
+                ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -4000, Top = 0,
+                Width = name == "long" ? 320 : 464
+            };
+            Exception? failure = null;
+            dialog.ContentRendered += (_, _) =>
+            {
+                try
+                {
+                    if (dialog.Cancel.IsVisible != (action != null) || dialog.Cancel.IsDefault != (action != null) ||
+                        dialog.Accept.IsDefault != (action == null) || dialog.Body.Text != body ||
+                        dialog.Accept.TranslatePoint(new Point(0, dialog.Accept.ActualHeight), dialog).Y > dialog.ActualHeight ||
+                        name == "long" && dialog.Body.ExtentHeight <= dialog.Body.ViewportHeight)
+                        throw new InvalidOperationException($"弹窗布局或默认操作错误 {name}");
+                    var bitmap = new RenderTargetBitmap((int)Math.Ceiling(dialog.ActualWidth),
+                        (int)Math.Ceiling(dialog.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(dialog);
+                    var png = new PngBitmapEncoder();
+                    png.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var stream = File.Create(Path.Combine(outputFolder, $"prompt-{name}.png"));
+                    png.Save(stream);
+                    if (name == "retry")
+                        dialog.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(dialog),
+                            Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                    else if (name == "long") dialog.Dismiss.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    else dialog.Accept.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    if (dialog.IsVisible) throw new InvalidOperationException($"弹窗未关闭 {name}");
+                }
+                catch (Exception ex) { failure = ex; dialog.Close(); }
+            };
+            var result = dialog.ShowDialog();
+            if (failure != null) throw failure;
+            if ((result == true) != (name is "confirm" or "alert")) throw new InvalidOperationException($"弹窗结果错误 {name}");
+        }
+        palette.Apply(true);
+        Console.WriteLine("[render] dialogs verified");
     }
 
     private static Task<ClaudeDamnReport> GatewayReportAsync(ClaudeDamnConfig config, IpReputationRecord reputation)

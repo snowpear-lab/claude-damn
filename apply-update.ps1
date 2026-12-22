@@ -69,14 +69,84 @@ function Start-PreviousTasks {
     }
 }
 
+function New-UpdateFailureWindow([string]$Message, [bool]$Light) {
+    # The app and its resources may be unavailable during rollback. Only parse
+    # fixed markup from this script. Error text is assigned as plain text.
+    Add-Type -AssemblyName PresentationFramework
+    $window = [Windows.Markup.XamlReader]::Parse(@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="claude-damn 更新安装失败" Width="464" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize" UseLayoutRounding="True"
+        AllowsTransparency="True" WindowStyle="None" Background="Transparent"
+        FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="14" TextOptions.TextFormattingMode="Display">
+    <Grid Margin="16,12,16,20">
+        <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Outline}" BorderThickness="1" CornerRadius="12">
+            <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="4" Direction="270" Opacity="0.3"/></Border.Effect>
+        </Border>
+        <Grid Margin="23,20,23,21">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Orientation="Horizontal">
+                <Border Width="36" Height="36" CornerRadius="10" Background="{DynamicResource WarnSoft}">
+                    <Path Width="24" Height="24" Stroke="{DynamicResource Warn}" StrokeThickness="1.8"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                          Data="M12,3 L22,20 H2 Z M12,9 V13 M12,16.4 V16.6"/>
+                </Border>
+                <TextBlock VerticalAlignment="Center" Margin="12,0,0,0" FontSize="18" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Heading}" Text="更新安装失败"/>
+            </StackPanel>
+            <TextBox Name="Body" Grid.Row="1" IsReadOnly="True" TextWrapping="Wrap" Margin="0,15,0,0"
+                     Foreground="{DynamicResource Secondary}" Background="Transparent" BorderThickness="0"
+                     TextBlock.LineHeight="23" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="错误详情"/>
+            <Button Name="Dismiss" Grid.Row="2" HorizontalAlignment="Right" MinWidth="84" Margin="0,22,0,0"
+                    IsDefault="True" IsCancel="True" Cursor="Hand" FontWeight="SemiBold" Content="关闭"
+                    Background="{DynamicResource Primary}" Foreground="{DynamicResource OnPrimary}">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="Chrome" Padding="17,9" CornerRadius="8" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource Hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Opacity" Value="0.76"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </Grid>
+    </Grid>
+</Window>
+'@)
+    $palette = @{
+        Card = '#1A1F28','#FFFFFF'; Outline = '#303743','#DDE3EC'; Heading = '#F1F4FA','#172235'
+        Secondary = '#C0C9D7','#46566B'; Warn = '#F1BD79','#8D500B'; WarnSoft = '#402F21','#FCECD6'
+        Primary = '#FFA477','#BA4515'; OnPrimary = '#2B160D','#FFFFFF'; Hover = '#FFB891','#9F350F'
+    }
+    foreach ($key in $palette.Keys) {
+        $window.Resources[$key] = [Windows.Media.Brush]$palette[$key][[int]$Light]
+    }
+    $window.MaxHeight = [Math]::Min(540.0, [Windows.SystemParameters]::WorkArea.Height)
+    $window.MaxWidth = [Windows.SystemParameters]::WorkArea.Width
+    $window.FindName('Body').Text = $Message
+    [Windows.Input.FocusManager]::SetFocusedElement($window, $window.FindName('Dismiss'))
+    return $window
+}
+
 function Show-UpdateFailure([string]$Message) {
     try {
-        Add-Type -AssemblyName PresentationFramework
-        [System.Windows.MessageBox]::Show(
-            $Message,
-            'claude-damn 更新失败',
-            [System.Windows.MessageBoxButton]::OK,
-            [System.Windows.MessageBoxImage]::Warning) | Out-Null
+        $light = $false
+        try {
+            $appearance = Join-Path $env:LOCALAPPDATA 'claude-damn\appearance.txt'
+            $light = [IO.File]::ReadAllText($appearance).Trim() -eq 'light'
+        } catch { }
+        $window = New-UpdateFailureWindow $Message $light
+        [void]$window.ShowDialog()
     }
     catch {
         Write-Error $Message

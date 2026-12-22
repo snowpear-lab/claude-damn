@@ -45,6 +45,20 @@ if (args is ["--check-gateway-domain"])
     return domainProbe.Responded ? 0 : 1;
 }
 
+if (args is ["--check-gateway-route"])
+{
+    var check = ClashInspector.GatewayGuard(ManagedGateway.ReadProfile());
+    if (check == null) return 2;
+    try
+    {
+        await check(GatewayDomainProbe.Host, default);
+        await check("www.cloudflare.com", default);
+        Console.WriteLine("Live Clash routes passed for Claude and the exit probe.");
+        return 0;
+    }
+    catch (GatewayRouteException error) { Console.WriteLine(error.Message); return 1; }
+}
+
 if (args is ["--detect-gateway"])
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(9));
@@ -62,6 +76,10 @@ if (args is ["--gateway-check", var gatewayEngine])
 if (args is ["--render-shell", var renderFolder, ..])
 {
     return ShellRender.Run(renderFolder);
+}
+if (args is ["--render-prompts", var promptFolder])
+{
+    return ShellRender.Run(promptFolder, promptsOnly: true);
 }
 
 var failures = new List<string>();
@@ -169,6 +187,51 @@ var releaseApiHandler = new MockHttpHandler(request =>
 var releaseApiService = new ClaudeDamnUpdateService(new HttpClient(releaseApiHandler));
 var checkedUpdate = await releaseApiService.CheckAsync("1.0.0");
 Assert(checkedUpdate?.Version == "1.3.0", "OTA 检查应返回可安装的新版本", failures);
+
+var tlsFailure = new HttpRequestException(HttpRequestError.SecureConnectionError, "SSL handshake failed");
+var retryCount = 0;
+using (var retryClient = new HttpClient(new MockHttpHandler(_ => ++retryCount == 1 ? throw tlsFailure :
+    new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(releaseMetadata) })))
+{
+    var retried = await new ClaudeDamnUpdateService(retryClient).CheckAsync("1.0.0");
+    Assert(retried?.Version == "1.3.0" && retryCount == 2, "临时 TLS 连接失败应重试一次", failures);
+}
+var tlsMessage = ClaudeDamn.App.Runtime.ProtectionCoordinator.UpdateNetworkMessage(tlsFailure);
+Assert(tlsMessage?.Contains("TLS") == true && tlsMessage.Contains("重试") && !tlsMessage.Contains("SSL handshake failed"),
+    "OTA 连接失败应解释原因和下一步", failures);
+var otaProbePath = Path.Combine(Path.GetTempPath(), $"ota-retry-{Guid.NewGuid():N}.zip");
+try
+{
+    var data = Encoding.UTF8.GetBytes("simulated update");
+    var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+    var attempts = 0;
+    var handler = new MockHttpHandler(request =>
+    {
+        if (request.RequestUri == checkedUpdate!.ChecksumsUri)
+            return new HttpResponseMessage(HttpStatusCode.OK)
+                { RequestMessage = request, Content = new StringContent($"{digest}  {checkedUpdate.PackageName}") };
+        if (request.RequestUri != checkedUpdate.PackageUri) throw new InvalidOperationException("Unexpected URI");
+        if (++attempts == 1) throw tlsFailure;
+        return new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = request, Content = new ByteArrayContent(data) };
+    });
+    using var client = new HttpClient(handler);
+    var hash = await new ClaudeDamnUpdateService(client).DownloadAndVerifyAsync(checkedUpdate!, otaProbePath);
+    Assert(hash == digest && attempts == 2 && File.ReadAllBytes(otaProbePath).SequenceEqual(data),
+        "下载连接恢复后仍须校验 SHA-256", failures);
+    File.Delete(otaProbePath);
+    var broken = new MockHttpHandler(_ => throw tlsFailure);
+    using var offline = new HttpClient(broken);
+    try
+    {
+        await new ClaudeDamnUpdateService(offline).DownloadAndVerifyAsync(checkedUpdate!, otaProbePath);
+        failures.Add("连续 TLS 失败不应继续安装");
+    }
+    catch (HttpRequestException)
+    {
+        Assert(broken.RequestCount == 2 && !File.Exists(otaProbePath), "反复 TLS 失败应停止并提示重试", failures);
+    }
+}
+finally { File.Delete(otaProbePath); }
 
 var resolvedIpv4StunUrls = await WebRtcBrowserProbe.ResolveStunUrlsAsync(
     new[] { "stun:stun.example:3478" },

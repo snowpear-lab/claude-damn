@@ -8,7 +8,7 @@ public interface IUserPrompt
 
     void Alert(string title, string message, bool warning = true);
 
-    bool Confirm(string title, string message, bool warning = true);
+    bool Confirm(string title, string message, bool warning = true, string action = "继续");
 }
 
 /// <summary>Desktop notifications (tray balloon).</summary>
