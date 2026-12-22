@@ -75,6 +75,21 @@ internal sealed class HelperCommandDispatcher
 
     private readonly IHelperSystemExecutor _executor;
     private readonly SemaphoreSlim _mutationLock = new(1, 1);
+    private readonly object _statusGate = new();
+    private Task<HelperFirewallStatus>? _firewallRead;
+    private string? _readingGroup;
+
+    // Concurrent CLI and monitor polls share an in-flight COM scan. Never reuse
+    // a completed scan, even when the previous request was only milliseconds ago.
+    private Task<HelperFirewallStatus> ReadFirewallAsync(string group)
+    {
+        lock (_statusGate)
+        {
+            if (_readingGroup == group && _firewallRead is { IsCompleted: false }) return _firewallRead;
+            _readingGroup = group;
+            return _firewallRead = Task.Run(() => _executor.QueryFirewallGroupStatus(group));
+        }
+    }
     private readonly SemaphoreSlim _testLock = new(1, 1);
     private int _tcpOnlyRefreshPending = 1;
 
@@ -179,6 +194,7 @@ internal sealed class HelperCommandDispatcher
                     "gateway-status" or
                     "gateway-flow" or
                     "gateway-probe" or
+                    "gateway-recheck" or
                     "gateway-stop" or
                     "gateway-disable" or
                     "tcp-only-enable" or
@@ -201,10 +217,11 @@ internal sealed class HelperCommandDispatcher
                 return new { ok = relay?.Online == true, supportsGatewayRouteGuard = true,
                     flow = relay?.Online == true ? relay.Snapshot() : null };
             }
-            if (request.Command == "gateway-probe")
+            if (request.Command is "gateway-probe" or "gateway-recheck")
             {
                 var relay = _gateway?.Independent;
-                var health = relay is null ? new GatewayHealth(false, "独立网关未启动") : await relay.ProbeAsync();
+                var health = relay is null ? new GatewayHealth(false, "独立网关未启动")
+                    : await relay.ProbeAsync(recheckOnly: request.Command == "gateway-recheck");
                 return new { ok = health.Ready, supportsGatewayRouteGuard = true, health };
             }
             if (request.Command == "gateway-status")
@@ -227,9 +244,10 @@ internal sealed class HelperCommandDispatcher
             if (request.Command == "status")
             {
                 var wfp = _gateway?.Independent is { } relay
-                    ? new HelperWfpStatus(relay.Verified() ? "active" : "unavailable", "独立网关 · 仅专用回环 TCP 端口", 0)
+                    ? relay.Verified() ? new HelperWfpStatus("active", "独立网关 · 仅专用回环 TCP 端口", 0)
+                        : new HelperWfpStatus("unavailable", "独立网关的 WFP 绑定未通过复核，已暂停转发", 0)
                     : _executor.QueryWfpDetailedSafe(request.AdapterGuid, request.AllowLoopback);
-                var fw = _executor.QueryFirewallGroupStatus(groupName);
+                var fw = await ReadFirewallAsync(groupName);
                 var tcpOnly = TcpOnlyStatus(groupName + ".TcpOnly", fw.TcpOnly);
                 return new
                 {
@@ -520,7 +538,10 @@ internal sealed class HelperCommandDispatcher
         if ((command == "gateway-start-claude" && (!_gateway.IndependentRequested || _gateway.Requested)) ||
             (command == "gateway-start" && (!_gateway.Requested || _gateway.IndependentRequested)))
             return new { ok = false, error = "启动命令与当前网关模式不一致，已取消切换" };
-        if (_executor.FindCurrentUserClaudeProcesses().Count != 0)
+        // Independent mode authorizes existing Desktop and bundled Claude Code
+        // processes by current-user ownership and their live 127.0.0.1:37429
+        // endpoint. System TUN startup still requires a clean process tree.
+        if (command != "gateway-start-claude" && _executor.FindCurrentUserClaudeProcesses().Count != 0)
             return new { ok = false, error = "请完全退出 Claude 后再切换网关" };
         if (command == "gateway-disable")
         {
@@ -805,7 +826,7 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
     {
         var install = ClaudeInstallDiscovery.Discover(forceRefresh: true);
         using var policy = new WfpNetworkPolicy();
-        policy.BlockAll(install.PackageFamilyName, desktopOnly ? install.ExecutablePaths : install.NetworkPaths);
+        policy.BlockAll(install.PackageFamilyName, desktopOnly ? install.GatewayPaths : install.NetworkPaths);
     }
 
     public void DisableWfp()

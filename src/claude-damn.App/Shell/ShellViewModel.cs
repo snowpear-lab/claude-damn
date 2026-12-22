@@ -42,7 +42,16 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     // ---------------------------------------------------------------- updates
 
-    public string VersionText { get; } = $"v{ProtectionCoordinator.GetInstalledVersion()}";
+    private readonly string _installedVersion = $"v{ProtectionCoordinator.GetInstalledVersion()}";
+
+    [ObservableProperty]
+    private string _versionText = string.Empty;
+
+    [ObservableProperty]
+    private bool _downloading;
+
+    [RelayCommand]
+    private void CancelDownload() => _coordinator.CancelDownload();
 
     [ObservableProperty]
     private string _updateStatus = string.Empty;
@@ -70,8 +79,10 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         UpdateWorking = state.UpdateChecking || state.UpdateInstalling;
         HasUpdate = state.AvailableUpdate is not null;
         UpdateStatus = state.UpdateStatus;
-        if (!state.UpdateChecking)
-            UpdateActionText = state.AvailableUpdate is { } update ? $"更新到 v{update.Version}" : "检查更新";
+        Downloading = state.DownloadLabel != null;
+        VersionText = state.DownloadLabel ?? _installedVersion;
+        UpdateActionText = state.UpdateChecking ? "检查中" : state.UpdateInstalling ? "安装中" :
+            state.AvailableUpdate is { } update ? $"更新到 v{update.Version}" : "检查更新";
         CanUpdate = !UpdateWorking && !state.IsBusy && !state.Exiting && !_coordinator.ExitAllowed;
     }
 
@@ -109,6 +120,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
                 break;
             case nameof(AppState.AvailableUpdate):
             case nameof(AppState.UpdateStatus):
+            case nameof(AppState.DownloadLabel):
             case nameof(AppState.UpdateChecking):
             case nameof(AppState.UpdateInstalling):
             case nameof(AppState.Exiting):

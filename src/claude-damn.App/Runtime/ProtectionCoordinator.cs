@@ -24,6 +24,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     private readonly AccountSlotManager _accountManager;
     private readonly ClashInspector _clashInspector = new();
     private readonly ClaudeDamnUpdateService _updateService = new();
+    private CancellationTokenSource? _downloadCancellation;
     private readonly TaskCompletionSource<bool> _closedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _checkGate = new(1, 1);
     private readonly DispatcherTimer _timer;
@@ -812,6 +813,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     /// <summary>Launches Claude only when the gate allows and nothing changed since the check.</summary>
     public Task<bool> LaunchClaudeAsync() => RunExclusiveAsync("正在执行安全启动前环境校验…", async () =>
     {
+        var started = Stopwatch.StartNew();
         try
         {
             var version = _networkChanges.Version;
@@ -837,6 +839,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 return;
             }
 
+            State.CurrentOperation = "正在等待 Claude 主窗口…";
             await Task.Run(() =>
             {
                 if (!NetworkCurrent(version) || _blocked || !ReferenceEquals(report, _lastReport) ||
@@ -845,12 +848,14 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                     throw new InvalidOperationException("网络、配置或检查结果发生变化，或出口证明过期，请重新执行安全启动");
                 ClaudeLauncher.Launch(target);
             });
-            _logger.LogAction("safe-launch", "ok", 0, report?.Checks, _config.LoggingEnabled);
+            _logger.LogAction("safe-launch", "ok", started.ElapsedMilliseconds, report?.Checks, _config.LoggingEnabled);
             State.StatusLine = _config.IndependentGatewayEnabled ? "已通过安全门禁并启动 Claude · 独立网关"
                 : $"已通过安全门禁并启动 Claude（绕过系统代理，由 TUN 接管；{DateTime.Now:HH:mm:ss}）";
         }
         catch (Exception ex)
         {
+            _logger.LogAction("safe-launch", "failed", started.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+            State.StatusLine = $"启动 Claude 失败：{ex.Message}";
             _prompt.ShowMainWindow();
             _prompt.Alert("启动失败", $"启动 Claude 失败：{ex.Message}");
         }
@@ -874,6 +879,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         }
 
         _exiting = true;
+        CancelDownload();
         State.Exiting = true;
         _timer.Stop();
         _checkCancellation.Cancel();

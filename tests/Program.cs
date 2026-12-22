@@ -99,6 +99,7 @@ Assert(WindowsEnvironmentProbe.TraceIp("claude.ai", "h=claude.ai\nip=1.1.1.1\n")
 var desktopFields = IsolationAudit.DesktopFields("""{"settings":[{"rawApiBodies":false,"otlpEndpoint":"sensitive"}]}""");
 Assert(desktopFields.Contains("rawApiBodies=false") && desktopFields.Contains("otlpEndpoint") &&
     !desktopFields.Contains("sensitive"), "Desktop audit field detection and redaction", failures);
+InstallDiscoveryTests.Run((ok, message) => Assert(ok, message, failures));
 var privacyRoot = Directory.CreateTempSubdirectory("claude-damn-audit-");
 try
 {
@@ -112,6 +113,17 @@ try
     }
     var paths = IsolationAudit.NetworkTargets([desktop, desktop, child], privacyRoot.FullName, privacyRoot.FullName, privacyRoot.FullName);
     Assert(paths.SequenceEqual(new[] { desktop, child, cli }), "WFP targets must include CLI and known helpers only", failures);
+    var bundled = Path.Combine(privacyRoot.FullName, "claude-code");
+    var older = Path.Combine(bundled, "2.1.352", "claude.exe");
+    var newer = Path.Combine(bundled, "2.1.353", "f5626b3f7bde", "claude.exe");
+    foreach (var file in new[] { older, newer, Path.Combine(bundled, "2.1.353", "unrelated", "claude.exe"),
+        Path.Combine(bundled, "downloads", "claude.exe"), Path.Combine(bundled, "2.1.353", "other.exe") })
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "");
+    }
+    Assert(IsolationAudit.BundledCodePaths(privacyRoot.FullName).SequenceEqual(new[] { older, newer }),
+        "独立网关应覆盖 Desktop 自带的两种 Code 路径，不包含独立安装和无关目录", failures);
     var summary = IsolationAudit.SettingsSummary("""{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9876/private","OTEL_EXPORTER_OTLP_ENDPOINT":"private","ANTHROPIC_API_KEY":"private"}}""");
     Assert(summary.Contains("回环") && !summary.Contains("private") && !summary.Contains("9876"), "Privacy audit leaked settings", failures);
     var previousMinimal = Environment.GetEnvironmentVariable("CLAUDE_DAMN_MINIMAL_ENV");
@@ -232,6 +244,7 @@ try
     }
 }
 finally { File.Delete(otaProbePath); }
+await UpdateDownloadTests.RunAsync(checkedUpdate!, failures);
 
 var resolvedIpv4StunUrls = await WebRtcBrowserProbe.ResolveStunUrlsAsync(
     new[] { "stun:stun.example:3478" },
@@ -292,6 +305,20 @@ using (var cancelledStunResolution = new CancellationTokenSource())
     }
     catch (OperationCanceledException)
     {
+    }
+}
+
+using (var exited = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+    Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c exit 1") { UseShellExecute = false, CreateNoWindow = true })!)
+{
+    try
+    {
+        ClaudeLauncher.ConfirmLaunch(exited);
+        failures.Add("启动即退出不能记为成功");
+    }
+    catch (InvalidOperationException ex)
+    {
+        Assert(ex.Message.Contains("退出码 1"), "应显示 Claude 实际退出码", failures);
     }
 }
 

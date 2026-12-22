@@ -43,6 +43,16 @@ internal static class ShellViewTests
             if (!shell.HasUpdate || shell.UpdateActionText != "更新到 v9.9.9" || !shell.UpdateCommand.CanExecute(null))
                 failures.Add("发现新版本后按钮应变为「更新到 v9.9.9」");
 
+            state.UpdateInstalling = true;
+            state.DownloadLabel = "下载 43%";
+            if (!shell.Downloading || shell.VersionText != "下载 43%" || shell.UpdateCommand.CanExecute(null)
+                || !shell.CancelDownloadCommand.CanExecute(null))
+                failures.Add("下载时应显示进度并允许取消，不能重复安装");
+            state.DownloadLabel = null;
+            if (shell.Downloading || !shell.VersionText.StartsWith('v') || shell.UpdateActionText != "安装中")
+                failures.Add("下载结束后恢复版本号，安装时不能取消下载");
+            state.UpdateInstalling = false;
+
             state.CurrentOperation = "测试中";
             if (shell.UpdateCommand.CanExecute(null))
                 failures.Add("其他操作进行中时不能更新");

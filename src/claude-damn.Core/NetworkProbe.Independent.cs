@@ -10,7 +10,7 @@ public sealed partial class WindowsEnvironmentProbe
     internal async Task<GatewayHealth> ReadGatewayHealthAsync(bool full,
         Func<string, CancellationToken, Task<JsonElement>> send, CancellationToken token)
     {
-        // Only an explicit full check should interrupt the Helper's retry backoff.
+        // Ordinary light checks must not interrupt the Helper's retry backoff.
         var reply = await send(full ? "gateway-probe" : "gateway-flow", token);
         GatewayHealth? health = null;
         if (full && reply.TryGetProperty("health", out var value))
@@ -23,7 +23,21 @@ public sealed partial class WindowsEnvironmentProbe
             health = sample.Health;
         }
         if (health == null) return new(false, "独立网关未启动或未响应，请重新启用");
+        if (!full && !health.Ready && health.Rechecking && health.Session != Guid.Empty &&
+            health.IsFresh(_clock.UtcNow) && GatewayHealth.SupportsRouteGuard(reply) &&
+            reply.TryGetProperty("ok", out var online) && online.ValueKind == JsonValueKind.True)
+        {
+            // Keep the UI flow snapshot immediate. Only the policy decision waits
+            // for the paused session, once, and never trusts the previous exit.
+            var session = health.Session;
+            reply = await send("gateway-recheck", token);
+            if (!reply.TryGetProperty("health", out var updated) ||
+                updated.Deserialize<GatewayHealth>() is not { } verified || verified.Session != session)
+                return new(false, "网关复核期间会话已改变");
+            health = verified;
+        }
         if (!health.Ready) return health;
+        if (health.Rechecking) return new(false, "网关复核尚未完成");
         if (!GatewayHealth.SupportsRouteGuard(reply) || health.CheckedAt == null) return new(false, GatewayHealth.UpdateHelper);
         if (!reply.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
             health.Session == Guid.Empty || !health.IsFresh(_clock.UtcNow))
@@ -84,6 +98,14 @@ public sealed partial class WindowsEnvironmentProbe
         var changed = health.Session != _gatewaySession;
         _gatewaySession = health.Session;
         var table = _nativeEvidence.CaptureConnections(processes, now);
+        if (table.Observation.Succeeded && processes.Any(p =>
+            p.Path.EndsWith(@"\git-remote-https.exe", StringComparison.OrdinalIgnoreCase)))
+        {
+            var desktop = ClaudeInstallDiscovery.Discover().ExecutablePaths;
+            var gitIds = processes.Where(p => ClaudeGit.IsHttpsChild(p, processes, desktop))
+                .Select(p => p.ProcessId).ToHashSet();
+            table = table with { Tcp = ClaudeGit.WithoutSocketPairs(table.Tcp, gitIds) };
+        }
         var observations = new Dictionary<string, CollectionObservation>
         {
             [ClaudeDamnCheckIds.ClaudeProcess] = new(true, now),

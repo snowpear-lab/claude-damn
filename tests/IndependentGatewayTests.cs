@@ -468,6 +468,7 @@ internal static class IndependentGatewayTests
         void Check(bool ok, string message) { if (!ok) failures.Add("Independent: " + message); }
         await ProtectionCoordinatorTests.OnDispatcherAsync(() => VerifySetupAsync(Check));
         await VerifyHeartbeatAsync(Check);
+        await GatewayLatencyTests.RunAsync(Check);
         await GatewayRouteTests.RunAsync(Check);
         var cfg = new ClaudeDamnConfig(IndependentGatewayEnabled: true, WfpStrictEnabled: true);
         await VerifyRelayFailuresAsync(Check, cfg);
@@ -523,8 +524,32 @@ internal static class IndependentGatewayTests
               !await Gate(network with { TcpEndpoints = [new(10, "TCP", "192.168.1.5", 50002, "1.1.1.1", 443)] }),
               "fail closed on missing gateway, policy, helper, foreign loopback or direct traffic");
         var args = ClaudeLauncher.CreateStartInfo(@"C:\Apps\Claude.exe", true).ArgumentList;
-        Check(args.Contains("--proxy-server=socks5://127.0.0.1:37429") && args.Contains("--disable-quic") &&
-            !args.Contains("--no-proxy-server"), "explicit proxy launch");
+        var gitEnv = ClaudeLauncher.CreateStartInfo(@"C:\Apps\Claude.exe", true).Environment;
+        var index = int.Parse(gitEnv["GIT_CONFIG_COUNT"]!) - 1;
+        ClaudeLauncher.CreateStartInfo(@"C:\Apps\Claude.exe").Environment.TryGetValue("GIT_CONFIG_COUNT", out var directCount);
+        Check(gitEnv[$"GIT_CONFIG_KEY_{index}"] == "http.proxy" &&
+            gitEnv[$"GIT_CONFIG_VALUE_{index}"] == "http://127.0.0.1:37429" &&
+            directCount == Environment.GetEnvironmentVariable("GIT_CONFIG_COUNT"), "Git proxy scoped to independent launch");
+        var desktop = new ProcessInfo(201, 0, "Claude", @"C:\Apps\Claude.exe", "sid");
+        var git = new ProcessInfo(202, 201, "git", @"C:\Git\git.exe", "sid");
+        var child = new ProcessInfo(203, 202, "git-remote-https", @"C:\Git\git-remote-https.exe", "sid");
+        Check(ClaudeGit.HasDesktopAncestor(child, [desktop, git, child], [desktop.Path]) &&
+            !ClaudeGit.HasDesktopAncestor(child, [git, child], [desktop.Path]) &&
+            !ClaudeGit.HasDesktopAncestor(child, [desktop, git with { UserSid = "other" }, child], [desktop.Path]) &&
+            !ClaudeGit.HasDesktopAncestor(child, [git with { ParentProcessId = 203 }, child], [desktop.Path]),
+            "Git requires live same-user Desktop ancestry");
+        var first = new TransportEndpoint(203, "TCP", "127.0.0.1", 51000, "127.0.0.1", 51001);
+        var second = first with { LocalPort = 51001, RemotePort = 51000 };
+        var external = first with { RemoteAddress = "203.0.113.7", RemotePort = 443 };
+        var gitIds = new HashSet<int> { 203 };
+        Check(ClaudeGit.WithoutSocketPairs([first, second, external], gitIds).SequenceEqual([external]) &&
+            ClaudeGit.WithoutSocketPairs([first, second with { ProcessId = 204 }], gitIds).Count == 2 &&
+            ClaudeGit.WithoutSocketPairs([first], gitIds).Count == 1 &&
+            ClaudeGit.WithoutSocketPairs([first, second], new HashSet<int>()).Count == 2,
+            "only paired internal Git sockets may be omitted from outbound checks");
+        Check(args.SequenceEqual(new[] { "--proxy-server=http://127.0.0.1:37429", "--disable-quic",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" }),
+            "独立网关应保留代理和 UDP 限制，不能传入导致 Claude 立即退出的域名覆盖参数");
         foreach (var invalid in new[] { cfg with { ManagedGatewayEnabled = true }, cfg with { WfpAllowLoopback = true },
                      cfg with { ClaudeRoutingEnabled = true }, cfg with { WfpStrictEnabled = false } })
         {
@@ -597,6 +622,52 @@ internal static class IndependentGatewayTests
         var name = Encoding.ASCII.GetBytes("never-resolve.invalid");
         byte[] connect = [5, 1, 0, 3, (byte)name.Length, .. name, 1, 187];
         byte[] connected = [5, 0, 0, 1, 127, 0, 0, 1, 17, 10];
+        using (var gitBridge = new IndependentGateway(endpoint, _ => IndependentGateway.ClientKind.GitHttps, 0,
+                   _ => Task.FromResult(allowed)))
+        {
+            await gitBridge.ProbeAsync();
+            using var wrongPort = new TcpClient();
+            await wrongPort.ConnectAsync(IPAddress.Loopback, gitBridge.Port, token);
+            await wrongPort.GetStream().WriteAsync("CONNECT example.org:80 HTTP/1.1\r\n\r\n"u8.ToArray(), token);
+            Check(Encoding.ASCII.GetString(await Read(wrongPort.GetStream(), 12)) == "HTTP/1.1 403" &&
+                !upstream.Pending(), "Git tunnel restricted to 443");
+        }
+        using (var bridge = new IndependentGateway(endpoint, _ => true, 0, _ => Task.FromResult(allowed)))
+        {
+            await bridge.ProbeAsync();
+            foreach (var (authority, status) in new[] { ("[::1]:443", 403), ("user@host:443", 400),
+                         ("example.org:0", 400), ("example.org:65536", 400), ("example.org:443/path", 400) })
+            {
+                using var invalidClient = new TcpClient();
+                await invalidClient.ConnectAsync(IPAddress.Loopback, bridge.Port, token);
+                var rejectedStream = invalidClient.GetStream();
+                await rejectedStream.WriteAsync(Encoding.ASCII.GetBytes($"CONNECT {authority} HTTP/1.1\r\n\r\n"), token);
+                Check(Encoding.ASCII.GetString(await Read(rejectedStream, 12)) == $"HTTP/1.1 {status}" && !upstream.Pending(),
+                    "reject disallowed HTTP target before upstream negotiation");
+            }
+            foreach (var success in new[] { true, false })
+            {
+                using var code = new TcpClient();
+                await code.ConnectAsync(IPAddress.Loopback, bridge.Port, token);
+                var codeStream = code.GetStream();
+                await codeStream.WriteAsync("CONNECT never-resolve.invalid:443 HTTP/1.1\r\nHost: never-resolve.invalid:443\r\n\r\nping"u8.ToArray(), token);
+                using var tunnel = await upstream.AcceptTcpClientAsync(token);
+                var proxy = tunnel.GetStream();
+                Check((await Read(proxy, 3)).SequenceEqual(hello), "HTTP bridge negotiates SOCKS5");
+                await proxy.WriteAsync(ok, token);
+                Check((await Read(proxy, connect.Length)).SequenceEqual(connect), "HTTP bridge forwards domain without resolving");
+                var response = connected.ToArray();
+                if (!success) response[1] = 5;
+                await proxy.WriteAsync(response, token);
+                var expected = success ? "HTTP/1.1 200 Connection Established\r\n\r\n" : "HTTP/1.1 502 Bad Gateway\r\n\r\n";
+                Check(Encoding.ASCII.GetString(await Read(codeStream, expected.Length)) == expected, "CONNECT follows upstream result");
+                if (!success) continue;
+                Check(Encoding.ASCII.GetString(await Read(proxy, 4)) == "ping", "preserve early tunnel data");
+                await proxy.WriteAsync("pong"u8.ToArray(), token);
+                Check(Encoding.ASCII.GetString(await Read(codeStream, 4)) == "pong", "HTTP tunnel download");
+            }
+            Check(!JsonSerializer.Serialize(bridge.Snapshot()).Contains("never-resolve"), "HTTP target stays private");
+        }
         await front.WriteAsync(hello, token);
         Check((await Read(front, 2)).SequenceEqual(ok), "local greeting");
         await front.WriteAsync(connect, token);

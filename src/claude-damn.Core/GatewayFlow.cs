@@ -20,6 +20,10 @@ public sealed record GatewayDomainProbe(DateTimeOffset CheckedAt, int? HttpStatu
 public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", string Country = "", Guid Session = default,
     long? ProbeMs = null, DateTimeOffset? CheckedAt = null, GatewayDomainProbe? Domain = null)
 {
+    // Traffic is closed. A light poll may request one fresh verification before
+    // reporting a policy failure to the desktop monitor.
+    public bool Rechecking { get; init; }
+
     public const string UpdateHelper = "当前助手不支持 Clash 直连防护，请更新并重启管理员助手。";
 
     public static bool SupportsRouteGuard(System.Text.Json.JsonElement response) =>

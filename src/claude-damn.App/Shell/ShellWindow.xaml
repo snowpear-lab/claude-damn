@@ -87,10 +87,16 @@
                 </RadioButton>
                 <!-- Version and OTA update -->
                 <DockPanel Margin="8,8,0,0" ToolTip="{Binding UpdateStatus}">
+                    <Button DockPanel.Dock="Right" Command="{Binding CancelDownloadCommand}" Content="取消"
+                            AutomationProperties.Name="取消下载更新包" Style="{StaticResource ShellGhostButton}"
+                            Padding="6,4" FontSize="12" Visibility="{Binding Downloading, Converter={StaticResource BoolToVisibility}}"/>
                     <Button DockPanel.Dock="Right" Command="{Binding UpdateCommand}" Padding="6,4" FontSize="12">
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource ShellGhostButton}">
                                 <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Downloading}" Value="True">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
                                     <DataTrigger Binding="{Binding HasUpdate}" Value="True">
                                         <Setter Property="Background" Value="{StaticResource ShellPrimaryBrush}"/>
                                         <Setter Property="Foreground" Value="{StaticResource ShellOnPrimaryBrush}"/>

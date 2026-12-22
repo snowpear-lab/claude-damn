@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -11,8 +13,12 @@ public sealed record ClaudeDamnUpdate(
     Uri ChecksumsUri,
     Uri ReleaseUri);
 
+public readonly record struct UpdateDownloadProgress(long Received, long? Total, int Reconnecting = 0);
+
 public sealed class ClaudeDamnUpdateService
 {
+    internal TimeSpan ReadTimeout { get; init; } = TimeSpan.FromSeconds(30);
+    private const int MaxReconnects = 2;
     private const string Repository = "snowpear-lab/claude-damn";
     private const long MaximumPackageBytes = 512L * 1024 * 1024;
     private static readonly HashSet<string> DownloadHosts = new(StringComparer.OrdinalIgnoreCase)
@@ -53,23 +59,19 @@ public sealed class ClaudeDamnUpdateService
     public async Task<string> DownloadAndVerifyAsync(
         ClaudeDamnUpdate update,
         string destinationPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IProgress<UpdateDownloadProgress>? progress = null)
     {
         ValidateGitHubUri(update.PackageUri);
         ValidateGitHubUri(update.ChecksumsUri);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath))!);
 
-        var expectedHash = await DownloadChecksumAsync(update, cancellationToken);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(20));
+        var token = deadline.Token;
+        var expectedHash = await DownloadChecksumAsync(update, token).ConfigureAwait(false);
         try
         {
-            using var response = await GetReleaseAssetAsync(update.PackageUri, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength > MaximumPackageBytes)
-            {
-                throw new InvalidDataException("更新包超过允许大小");
-            }
-
-            await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
             await using var output = new FileStream(
                 destinationPath,
                 FileMode.Create,
@@ -79,26 +81,51 @@ public sealed class ClaudeDamnUpdateService
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var buffer = new byte[65536];
-            long total = 0;
-            while (true)
+            long? size = null;
+            for (var attempt = 0; ; attempt++)
             {
-                var count = await input.ReadAsync(buffer, cancellationToken);
-                if (count == 0)
+                try
                 {
+                    var offset = output.Position;
+                    using var response = await GetReleaseAssetAsync(update.PackageUri, token, offset).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+                    var headers = response.Content.Headers;
+                    if (response.StatusCode == HttpStatusCode.PartialContent)
+                    {
+                        var range = headers.ContentRange;
+                        if (offset == 0 || range?.Unit != "bytes" || range.From != offset ||
+                            range.Length is not long length || range.To != length - 1 ||
+                            (size.HasValue && size != length) ||
+                            (headers.ContentLength is long remaining && remaining != length - offset))
+                            throw new InvalidDataException("更新包续传范围不正确");
+                        size = length;
+                    }
+                    else if (response.StatusCode == HttpStatusCode.OK)
+                    {
+                        // A server ignoring Range sent the entire file. Never append it to a prefix.
+                        if (offset > 0)
+                        {
+                            output.SetLength(0);
+                            hash.GetHashAndReset();
+                        }
+                        size = headers.ContentLength;
+                    }
+                    else throw new InvalidDataException("更新包响应状态异常");
+                    if (size > MaximumPackageBytes) throw new InvalidDataException("更新包超过允许大小");
+                    progress?.Report(new(output.Position, size));
+                    await CopyPackageAsync(response.Content, output, hash, buffer, size, progress, token).ConfigureAwait(false);
                     break;
                 }
-
-                total += count;
-                if (total > MaximumPackageBytes)
+                catch (Exception ex) when (attempt < MaxReconnects && !token.IsCancellationRequested &&
+                    ex is TimeoutException or OperationCanceledException or
+                        HttpRequestException { HttpRequestError: HttpRequestError.ResponseEnded or HttpRequestError.ConnectionError })
                 {
-                    throw new InvalidDataException("更新包超过允许大小");
+                    progress?.Report(new(output.Position, size, attempt + 1));
+                    await Task.Delay(750, token).ConfigureAwait(false);
                 }
-
-                hash.AppendData(buffer, 0, count);
-                await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
             }
 
-            await output.FlushAsync(cancellationToken);
+            await output.FlushAsync(token).ConfigureAwait(false);
             var actualHash = Convert.ToHexString(hash.GetHashAndReset());
             if (!CryptographicOperations.FixedTimeEquals(
                     Convert.FromHexString(expectedHash),
@@ -117,6 +144,50 @@ public sealed class ClaudeDamnUpdateService
             }
 
             throw;
+        }
+    }
+
+    private async Task CopyPackageAsync(HttpContent content, FileStream output, IncrementalHash hash, byte[] buffer,
+        long? size, IProgress<UpdateDownloadProgress>? progress, CancellationToken token)
+    {
+        await using var input = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var lastReport = Environment.TickCount64;
+        while (true)
+        {
+            int count;
+            try
+            {
+                // ResponseHeadersRead ends HttpClient.Timeout at the headers. Bound each network read separately.
+                idle.CancelAfter(ReadTimeout);
+                count = await input.ReadAsync(buffer.AsMemory(), idle.Token).ConfigureAwait(false);
+                idle.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+            catch (OperationCanceledException ex) when (!token.IsCancellationRequested)
+            {
+                throw new TimeoutException("更新包下载长时间没有收到数据", ex);
+            }
+            catch (IOException ex)
+            {
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "更新包下载中断", ex);
+            }
+            if (count == 0)
+            {
+                if (output.Position < size)
+                    throw new HttpRequestException(HttpRequestError.ResponseEnded, "更新包下载不完整");
+                progress?.Report(new(output.Position, size));
+                return;
+            }
+            if (output.Position + count > MaximumPackageBytes || output.Position + count > size)
+                throw new InvalidDataException("更新包超过允许大小");
+            await output.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+            hash.AppendData(buffer, 0, count);
+            var now = Environment.TickCount64;
+            if (now - lastReport >= 250)
+            {
+                progress?.Report(new(output.Position, size));
+                lastReport = now;
+            }
         }
     }
 
@@ -197,13 +268,17 @@ public sealed class ClaudeDamnUpdateService
             throw new InvalidDataException("Release 校验清单超过允许大小");
         }
 
-        var text = await response.Content.ReadAsStringAsync(cancellationToken);
-        if (text.Length > 65536)
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(ReadTimeout);
+        await using var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+        var buffer = new byte[65537];
+        var count = await input.ReadAtLeastAsync(buffer, buffer.Length, false, timeout.Token).ConfigureAwait(false);
+        if (count > 65536)
         {
             throw new InvalidDataException("Release 校验清单超过允许大小");
         }
 
-        return ParseChecksum(text, update.PackageName);
+        return ParseChecksum(System.Text.Encoding.UTF8.GetString(buffer, 0, count).TrimStart('\uFEFF'), update.PackageName);
     }
 
     private static bool TryGetAsset(JsonElement assets, string name, out Uri uri)
@@ -247,23 +322,31 @@ public sealed class ClaudeDamnUpdateService
 
     // Retry only a failed connection, before handing a response stream to the
     // caller. Keep HTTPS, certificate validation and redirect checks on both attempts.
-    private async Task<HttpResponseMessage> GetWithRetryAsync(Uri uri, HttpCompletionOption completion, CancellationToken token)
+    private async Task<HttpResponseMessage> GetWithRetryAsync(Uri uri, HttpCompletionOption completion, CancellationToken token,
+        long offset = 0)
     {
-        try { return await _httpClient.GetAsync(uri, completion, token); }
+        async Task<HttpResponseMessage> SendAsync()
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            if (offset > 0) request.Headers.Range = new RangeHeaderValue(offset, null);
+            return await _httpClient.SendAsync(request, completion, token).ConfigureAwait(false);
+        }
+        try { return await SendAsync().ConfigureAwait(false); }
         catch (HttpRequestException ex) when (ex.HttpRequestError is
             HttpRequestError.ConnectionError or HttpRequestError.SecureConnectionError)
         {
             await Task.Delay(750, token);
-            return await _httpClient.GetAsync(uri, completion, token);
+            return await SendAsync().ConfigureAwait(false);
         }
     }
 
-    private async Task<HttpResponseMessage> GetReleaseAssetAsync(Uri uri, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> GetReleaseAssetAsync(Uri uri, CancellationToken cancellationToken, long offset = 0)
     {
         var currentUri = uri;
         for (var redirect = 0; redirect <= 5; redirect++)
         {
-            var response = await GetWithRetryAsync(currentUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            var response = await GetWithRetryAsync(currentUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken, offset)
+                .ConfigureAwait(false);
             if ((int)response.StatusCode is < 300 or > 399)
             {
                 var responseUri = response.RequestMessage?.RequestUri;

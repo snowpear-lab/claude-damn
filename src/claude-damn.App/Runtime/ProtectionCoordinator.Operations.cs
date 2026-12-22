@@ -949,6 +949,42 @@ internal sealed partial class ProtectionCoordinator
         _ => null
     };
 
+    public void CancelDownload() => _downloadCancellation?.Cancel();
+
+    private async Task<string?> DownloadUpdateAsync(ClaudeDamnUpdate update, string packagePath)
+    {
+        using var cancellation = new CancellationTokenSource();
+        _downloadCancellation = cancellation;
+        State.DownloadLabel = "正在连接";
+        State.UpdateStatus = $"正在获取 v{update.Version} 校验清单和更新包…";
+        var progress = new Progress<UpdateDownloadProgress>(p =>
+        {
+            if (_downloadCancellation != cancellation || cancellation.IsCancellationRequested) return;
+            var received = p.Received / 1048576d;
+            var percent = p.Total is > 0 ? $"{100 * p.Received / p.Total}%" : $"{received:0.0} MB";
+            var amount = p.Total is > 0 ? $"{received:0.0} / {p.Total / 1048576d:0.0} MB" : percent;
+            var stage = p.Reconnecting > 0 ? $"重连 {p.Reconnecting}" : "下载";
+            State.DownloadLabel = $"{stage} {percent}";
+            State.UpdateStatus = $"{stage} v{update.Version} · {amount}";
+        });
+        try
+        {
+            var hash = await _updateService.DownloadAndVerifyAsync(update, packagePath, cancellation.Token, progress);
+            cancellation.Token.ThrowIfCancellationRequested();
+            return hash;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            State.UpdateStatus = "已取消下载，当前版本保持不变";
+            return null;
+        }
+        finally
+        {
+            _downloadCancellation = null;
+            State.DownloadLabel = null;
+        }
+    }
+
     private async Task InstallUpdateAsync(ClaudeDamnUpdate update)
     {
         State.UpdateInstalling = true;
@@ -969,10 +1005,11 @@ internal sealed partial class ProtectionCoordinator
             while (true)
             {
                 if (_exiting || _allowExit) return;
-                State.UpdateStatus = $"正在下载并校验 v{update.Version}…";
                 try
                 {
-                    hash = await _updateService.DownloadAndVerifyAsync(update, packagePath);
+                    var result = await DownloadUpdateAsync(update, packagePath);
+                    if (result is null || _exiting || _allowExit) return;
+                    hash = result;
                     verified = true;
                     break;
                 }
@@ -1013,8 +1050,8 @@ internal sealed partial class ProtectionCoordinator
             startInfo.ArgumentList.Add("-InstallId");
             startInfo.ArgumentList.Add(InstallationIdentity.Id);
 
-            updater = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动管理员更新器。");
             State.UpdateStatus = "请在系统权限提示中确认更新…";
+            updater = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动管理员更新器。");
             await WaitForUpdaterReadyAsync(updater, readyPath);
 
             State.UpdateStatus = "更新包已验证，正在安全退出并切换版本…";

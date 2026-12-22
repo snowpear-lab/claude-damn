@@ -18,6 +18,7 @@ public sealed record ClaudeInstallation(
     string? MsixDataPath)
 {
     public IReadOnlyList<string> NetworkPaths { get; init; } = ExecutablePaths;
+    public IReadOnlyList<string> GatewayPaths { get; init; } = ExecutablePaths;
 }
 
 public static class ClaudeInstallDiscovery
@@ -70,6 +71,10 @@ public static class ClaudeInstallDiscovery
         if (!string.IsNullOrWhiteSpace(packageInstallLocation) && Directory.Exists(packageInstallLocation))
         {
             roots.Add(packageInstallLocation);
+            // A moved MSIX package keeps its registered path on the system drive, but
+            // QueryFullProcessImageName reports the actual volume. Cover both in WFP and the relay.
+            var physical = ResolvePackageRoot(packageInstallLocation, packageFullName);
+            if (physical != null) roots.Add(physical);
         }
 
         var executables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -96,7 +101,7 @@ public static class ClaudeInstallDiscovery
                 : legacyDataPath;
 
         var desktopPaths = executables.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
-        var discovered = new ClaudeInstallation(
+        var discovered = WithCurrentGatewayPaths(new ClaudeInstallation(
             packageFamilyName,
             packageFullName,
             packageInstallLocation,
@@ -106,7 +111,7 @@ public static class ClaudeInstallDiscovery
         {
             NetworkPaths = IsolationAudit.NetworkTargets(desktopPaths,
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), appData, activeDataPath)
-        };
+        });
 
         lock (DiscoveryCacheLock)
         {
@@ -115,6 +120,37 @@ public static class ClaudeInstallDiscovery
         }
 
         return discovered;
+    }
+
+    // Package discovery can stay cached, but Desktop may download a new bundled Code at any time.
+    // List only its version folders so the gateway notices without waiting for the cache to expire.
+    public static ClaudeInstallation DiscoverForGateway(bool forceRefresh) =>
+        forceRefresh ? Discover(forceRefresh: true) : WithCurrentGatewayPaths(Discover());
+
+    internal static ClaudeInstallation WithCurrentGatewayPaths(ClaudeInstallation install)
+    {
+        var paths = install.ExecutablePaths.Concat(IsolationAudit.BundledCodePaths(install.ActiveDataPath));
+        if (install.MsixDataPath != null &&
+            !install.MsixDataPath.Equals(install.ActiveDataPath, StringComparison.OrdinalIgnoreCase))
+            paths = paths.Concat(IsolationAudit.BundledCodePaths(install.MsixDataPath));
+        return install with { GatewayPaths = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray() };
+    }
+
+    internal static string? ResolvePackageRoot(string registeredPath, string packageFullName)
+    {
+        try
+        {
+            if (!string.Equals(Path.GetFileName(registeredPath), packageFullName, StringComparison.OrdinalIgnoreCase))
+                return null;
+            // Reading the junction itself works without listing the protected WindowsApps parent.
+            var target = Directory.ResolveLinkTarget(registeredPath, returnFinalTarget: false);
+            return target is DirectoryInfo directory && directory.Exists &&
+                !directory.Attributes.HasFlag(FileAttributes.ReparsePoint) &&
+                directory.Name.Equals(packageFullName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(directory.Parent?.Name, "WindowsApps", StringComparison.OrdinalIgnoreCase)
+                ? directory.FullName : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     public static string? FindMsixDataPath(string? localAppData = null, string? packageFamilyName = null)
@@ -568,7 +604,7 @@ public sealed class WfpNetworkPolicy : IDisposable
             var descriptor = new RawSecurityDescriptor("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x80;;;AU)");
             var security = new byte[descriptor.BinaryLength];
             descriptor.GetBinaryForm(security, 0);
-            WithIdentities(install.PackageFamilyName, install.ExecutablePaths, identities =>
+            WithIdentities(install.PackageFamilyName, install.GatewayPaths, identities =>
             {
                 if (identities.Length == 0 || session.ReadMetadata() != (identities.Length, 2))
                     throw new InvalidOperationException("缺少独立网关的 WFP 双栈阻断");
@@ -588,7 +624,7 @@ public sealed class WfpNetworkPolicy : IDisposable
     {
         if (_persistence != 0 || _sublayerKey != ClaudeDamnSublayerKey) return false;
         var valid = false;
-        WithIdentities(install.PackageFamilyName, install.ExecutablePaths, identities =>
+        WithIdentities(install.PackageFamilyName, install.GatewayPaths, identities =>
         {
             valid = identities.Length > 0 && ReadMetadata() == (identities.Length, 2);
             for (var i = 0; i < identities.Length && valid; i++)

@@ -6,12 +6,13 @@ using System.Security.Principal;
 
 namespace ClaudeDamn.Helper;
 
-// Dedicated SOCKS5 CONNECT relay. No route changes, payload inspection or destination logging.
+// HTTP CONNECT and SOCKS5 ingress share one authorized listener and SOCKS5 upstream.
 internal sealed class IndependentGateway : IDisposable
 {
     private readonly TcpListener _listener;
     private readonly GatewayProfile _upstream;
-    private readonly Func<IPEndPoint, bool> _authorize;
+    internal enum ClientKind { Denied, Claude, GitHttps }
+    private readonly Func<IPEndPoint, ClientKind> _authorize;
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(128);
     private readonly Queue<GatewayEvent> _events = new();
@@ -27,12 +28,19 @@ internal sealed class IndependentGateway : IDisposable
     private CancellationTokenSource? _traffic;
     private int _reconnects;
     private WfpNetworkPolicy? _permit;
+    private bool _managesPermit;
+    private readonly object _permitGate = new();
+    private DateTimeOffset _lastPermitRefreshAt = DateTimeOffset.MinValue;
     private long _attempts, _connected, _errors, _upload, _download;
     private long? _latency;
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
     public bool Online => !_stop.IsCancellationRequested && !_accept.IsCompleted;
 
     internal IndependentGateway(GatewayProfile upstream, Func<IPEndPoint, bool> authorize, int port,
+        Func<CancellationToken, Task<GatewayHealth>>? testProbe = null, GatewayRouteCheck? checkRoute = null)
+        : this(upstream, peer => authorize(peer) ? ClientKind.Claude : ClientKind.Denied, port, testProbe, checkRoute) { }
+
+    internal IndependentGateway(GatewayProfile upstream, Func<IPEndPoint, ClientKind> authorize, int port,
         Func<CancellationToken, Task<GatewayHealth>>? testProbe = null, GatewayRouteCheck? checkRoute = null)
     {
         _upstream = upstream;
@@ -50,43 +58,109 @@ internal sealed class IndependentGateway : IDisposable
         var profile = ManagedGateway.ReadProfile();
         profile.ValidateIndependent();
         var install = ClaudeInstallDiscovery.Discover(true);
-        var paths = install.ExecutablePaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
         using var identity = WindowsIdentity.GetCurrent();
         var sid = identity.User?.Value ?? throw new InvalidOperationException("无法验证当前用户");
-        bool Authorize(IPEndPoint peer)
+        ClientKind Authorize(IPEndPoint peer)
         {
-            var owners = new WindowsProcessInspector().FindClaudeProcessTree()
-                .Where(p => p.UserSid == sid && paths.Contains(p.Path)).ToArray();
-            if (owners.Length == 0) return false;
-            var table = new NativeNetworkEvidence().CaptureConnections(owners, DateTimeOffset.UtcNow);
-            return table.Observation.Succeeded && table.Tcp.Any(t => t.LocalPort == peer.Port &&
-                t.LocalAddress == "127.0.0.1" && t.RemoteAddress == "127.0.0.1" && t.RemotePort == ClaudeDamnConfig.IndependentPort);
+            // The independent gateway covers the Desktop binaries and the
+            // bundled Claude Code binaries discovered under Claude-Data. Read
+            // the cached installation on each authorization so a newly
+            // downloaded Code version is accepted after the WFP refresh.
+            var current = ClaudeInstallDiscovery.Discover();
+            var tree = new WindowsProcessInspector().FindClaudeProcessTree();
+            var owner = new NativeNetworkEvidence().GatewayClient(tree, peer.Port, ClaudeDamnConfig.IndependentPort);
+            if (owner == null || owner.UserSid != sid) return ClientKind.Denied;
+            if (current.GatewayPaths.Contains(owner.Path, StringComparer.OrdinalIgnoreCase)) return ClientKind.Claude;
+            return ClaudeGit.IsHttpsChild(owner, tree, current.ExecutablePaths) ? ClientKind.GitHttps : ClientKind.Denied;
         }
         var relay = new IndependentGateway(profile, Authorize, ClaudeDamnConfig.IndependentPort);
         try
         {
-            if (new WindowsProcessInspector().FindClaudeProcessTree().Count != 0)
-                throw new InvalidOperationException("Claude 已重新启动，请退出后重试");
             relay._permit = WfpNetworkPolicy.OpenGatewayPermit(install);
+            relay._managesPermit = true;
             relay.StartMonitoring(TimeSpan.FromSeconds(5));
             return relay;
         }
         catch { relay.Dispose(); throw; }
     }
 
-    public bool Verified()
+    public bool Verified() => VerifyBinding(ClaudeInstallDiscovery.DiscoverForGateway,
+        install => _permit?.GatewayVerified(install) == true,
+        install => _managesPermit && TryRefreshPermit(install));
+
+    internal bool VerifyBinding(Func<bool, ClaudeInstallation> discover, Func<ClaudeInstallation, bool> matches,
+        Func<ClaudeInstallation, bool> refresh)
     {
-        Guid session;
-        lock (_events)
+        // Never hold the traffic/event lock during filesystem or WFP operations.
+        // A second poll must not observe a half-installed permit.
+        lock (_permitGate)
         {
             if (!Online) return false;
-            if (_permit?.GatewayVerified(ClaudeInstallDiscovery.Discover()) == true) return true;
-            if (_traffic == null) return false;
-            session = _session;
+            try
+            {
+                try
+                {
+                    if (matches(discover(false))) return true;
+                }
+                catch (System.ComponentModel.Win32Exception) { /* Cached executable may have been removed. */ }
+                var current = discover(true);
+                if (matches(current)) return true;
+                Guid session;
+                lock (_events) session = _session;
+                var paused = UpdateHealth(session, new GatewayHealth(false, "WFP 绑定已变化，暂停转发并复核",
+                    CheckedAt: DateTimeOffset.UtcNow) { Rechecking = true });
+                if (paused.Rechecking && refresh(current) && Online && matches(discover(true)))
+                    return true; // Only WFP is verified. Traffic waits for a new route and exit.
+            }
+            catch (Exception) when (!_stop.IsCancellationRequested) { }
+            if (!_stop.IsCancellationRequested)
+            {
+                Guid failed;
+                lock (_events) failed = _session;
+                UpdateHealth(failed, new(false, "独立网关的 WFP 绑定未通过复核，已暂停转发", CheckedAt: DateTimeOffset.UtcNow));
+            }
+            return false;
         }
-        // A status request can observe a broken binding before the next heartbeat.
-        UpdateHealth(session, new(false, "独立网关的 WFP 绑定未通过复核", CheckedAt: DateTimeOffset.UtcNow));
-        return false;
+    }
+
+    private bool TryRefreshPermit(ClaudeInstallation install)
+    {
+        lock (_permitGate)
+        {
+            if (_stop.IsCancellationRequested) return false;
+            var now = DateTimeOffset.UtcNow;
+            if (now - _lastPermitRefreshAt < TimeSpan.FromSeconds(30)) return false;
+            _lastPermitRefreshAt = now;
+            try
+            {
+                _permit?.Dispose();
+                _permit = null;
+
+                // Remove any old temporary permit and write a fresh persistent
+                // double-stack block before installing the new permit. If the
+                // permit cannot be recreated, traffic stays blocked fail-closed.
+                using (var policy = new WfpNetworkPolicy())
+                    policy.BlockAll(install.PackageFamilyName, install.GatewayPaths);
+
+                if (_stop.IsCancellationRequested) return false;
+                var current = ClaudeInstallDiscovery.Discover(forceRefresh: true);
+                var permit = WfpNetworkPolicy.OpenGatewayPermit(current);
+                if (!permit.GatewayVerified(current))
+                {
+                    permit.Dispose();
+                    return false;
+                }
+
+                _permit = permit;
+                return true;
+            }
+            catch
+            {
+                _permit?.Dispose();
+                _permit = null;
+                return false;
+            }
+        }
     }
 
     internal static async Task<GatewayDomainProbe> ProbeDomainAsync(HttpClient proxy, CancellationToken token)
@@ -116,16 +190,27 @@ internal sealed class IndependentGateway : IDisposable
         }
     }
 
-    private async Task<GatewayHealth> CheckExitAsync(bool heartbeat, GatewayHealth current, CancellationToken token)
+    internal static TimeSpan DomainBudget(TimeSpan budget, TimeSpan elapsed)
+    {
+        // DNS is diagnostic. Reserve the controller's full deadline for the
+        // final, mandatory route check even when the public exit probe was slow.
+        var remaining = budget - elapsed - TimeSpan.FromSeconds(2);
+        return remaining <= TimeSpan.Zero ? TimeSpan.Zero : TimeSpan.FromSeconds(Math.Min(4, remaining.TotalSeconds));
+    }
+
+    private async Task<GatewayHealth> CheckExitAsync(bool heartbeat, GatewayHealth current, long started,
+        TimeSpan budget, CancellationToken token)
     {
         if (!Verified()) return new(false, "独立网关的 WFP 绑定未通过复核");
+        lock (_events) if (current.Session != _session) return _health;
         using var proxy = _upstream.CreateProbeClient(_checkRoute);
         var trace = await proxy.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace", token);
+        var checkedAt = DateTimeOffset.UtcNow;
         string Value(string name) => trace.Split('\n').FirstOrDefault(s => s.StartsWith(name + "="))?.Split('=')[1].Trim() ?? "";
         var ip = Value("ip");
         var country = Value("loc");
         var config = new ClaudeDamnConfigStore().Load();
-        var result = new GatewayHealth(true, "仅允许 Claude 访问本机专用 TCP 端口", ip, country);
+        var result = new GatewayHealth(true, "仅允许 Claude 访问本机专用 TCP 端口", ip, country, CheckedAt: checkedAt);
         if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
             config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || config.BlockDesktopTelemetry || !Verified())
             return new(false, "独立网关配置或 WFP 绑定未通过复核");
@@ -135,7 +220,12 @@ internal sealed class IndependentGateway : IDisposable
         if (heartbeat)
             return current.Ready && current.Ip == ip && current.Country == country
                 ? result with { Domain = current.Domain } : result;
-        var domain = await ProbeDomainAsync(proxy, token);
+        var remaining = DomainBudget(budget, Stopwatch.GetElapsedTime(started));
+        if (remaining == TimeSpan.Zero)
+            return result with { Domain = new(DateTimeOffset.UtcNow, null, "出口复核耗时较长，未执行域名探测") };
+        using var domainTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        domainTimeout.CancelAfter(remaining);
+        var domain = await ProbeDomainAsync(proxy, domainTimeout.Token);
         return Verified() ? result with { Domain = domain } : new(false, "独立网关的 WFP 绑定未通过复核");
     }
 
@@ -188,7 +278,10 @@ internal sealed class IndependentGateway : IDisposable
                 for (var ticks = 1 << Math.Min(failures, 3); ticks > 0; ticks--)
                 {
                     await Task.Delay(interval, token);
-                    lock (_events) { if (_health.Ready) break; }
+                    // A new bundled Code needs its WFP block even while the upstream is
+                    // offline, when probes back off or stop before the binding check.
+                    if (_managesPermit) Verified();
+                    lock (_events) { if (_health.Ready || _health.Rechecking) break; }
                 }
                 var health = await ProbeAsync(heartbeat: true);
                 failures = health.Ready ? 0 : failures + 1;
@@ -197,55 +290,100 @@ internal sealed class IndependentGateway : IDisposable
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    public async Task<GatewayHealth> ProbeAsync(bool heartbeat = false)
+    public async Task<GatewayHealth> ProbeAsync(bool heartbeat = false, bool recheckOnly = false)
     {
         var token = _stop.Token;
         await _probing.WaitAsync(token);
         try
         {
-            GatewayHealth result;
-            GatewayHealth current;
-            lock (_events) current = _health;
             var started = Stopwatch.GetTimestamp();
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(7));
-            try
+            if (recheckOnly)
             {
-                if (_checkRoute != null) await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
-                // Leave time for the next heartbeat and HTTPS timeout before evidence expires at 45s.
-                var now = DateTimeOffset.UtcNow;
-                if (heartbeat && current is { Ready: true, CheckedAt: { } at } &&
-                    now >= at && now - at < TimeSpan.FromSeconds(30))
-                {
-                    timeout.CancelAfter(TimeSpan.FromSeconds(2));
-                    await _upstream.CheckUpstreamAsync(timeout.Token);
-                    if (_testProbe != null || Verified())
-                    {
-                        lock (_events) return _health;
-                    }
-                    result = new(false, "独立网关的 WFP 绑定未通过复核");
-                }
-                else result = _testProbe != null ? await _testProbe(timeout.Token)
-                    : await CheckExitAsync(heartbeat, current, timeout.Token);
-                if (result.Ready && _checkRoute != null)
-                    await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
+                // A monitor that joined our recovery must not start another
+                // request after either success or failure.
+                lock (_events) if (!_health.Rechecking) return _health;
+                return await ProbeOnceAsync(heartbeat: true, started, retry: true, token);
             }
-            catch (Exception ex) when (ex is GatewayRouteException or GatewayHandshakeException)
-            {
-                result = new(false, ex.Message);
-            }
-            catch (Exception)
-            {
-                token.ThrowIfCancellationRequested();
-                result = new(false, "上游连接或出口探测失败，正在重试");
-            }
-            return UpdateHealth(current.Session, result with
-            {
-                CheckedAt = DateTimeOffset.UtcNow,
-                ProbeMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
-            });
+            var health = await ProbeOnceAsync(heartbeat, started, retry: false, token);
+            // The first failure already invalidated the session and closed its
+            // streams. A new probe must pass every guard before reopening it.
+            if (!health.Ready && health.Rechecking)
+                health = await ProbeOnceAsync(heartbeat, started, retry: true, token);
+            return health;
         }
         finally { _probing.Release(); }
+    }
+
+    private enum ProbeStage { Route, Handshake, Exit }
+
+    private async Task<GatewayHealth> ProbeOnceAsync(bool heartbeat, long cycleStarted, bool retry,
+        CancellationToken token)
+    {
+        GatewayHealth result;
+        GatewayHealth current;
+        lock (_events) current = _health;
+        var started = Stopwatch.GetTimestamp();
+        var budget = TimeSpan.FromSeconds(retry ? 5 : 7);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(budget);
+        var stage = ProbeStage.Route;
+        try
+        {
+            if (_checkRoute != null) await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
+            // Leave time for the next heartbeat and HTTPS timeout before evidence expires at 45s.
+            var now = DateTimeOffset.UtcNow;
+            if (heartbeat && current is { Ready: true, CheckedAt: { } at } &&
+                now >= at && now - at < TimeSpan.FromSeconds(30))
+            {
+                stage = ProbeStage.Handshake;
+                timeout.CancelAfter(TimeSpan.FromSeconds(2));
+                await _upstream.CheckUpstreamAsync(timeout.Token);
+                timeout.Token.ThrowIfCancellationRequested();
+                if (_testProbe != null || Verified())
+                {
+                    lock (_events) return _health;
+                }
+                result = new(false, "独立网关的 WFP 绑定未通过复核");
+            }
+            else
+            {
+                stage = ProbeStage.Exit;
+                result = _testProbe != null ? await _testProbe(timeout.Token)
+                    : await CheckExitAsync(heartbeat, current, started, budget, timeout.Token);
+            }
+            timeout.Token.ThrowIfCancellationRequested();
+            stage = ProbeStage.Route;
+            if (result.Ready && _checkRoute != null)
+                await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
+            timeout.Token.ThrowIfCancellationRequested();
+        }
+        catch (Exception ex) when (ex is GatewayRouteException or GatewayHandshakeException)
+        {
+            result = new(false, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            token.ThrowIfCancellationRequested();
+            var transient = ex is OperationCanceledException or SocketException or EndOfStreamException
+                or HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded }
+                or HttpRequestException { StatusCode: HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout };
+            var recheck = !retry && current.Ready && transient && stage is ProbeStage.Exit or ProbeStage.Handshake;
+            var reason = ex switch
+            {
+                OperationCanceledException => "超时",
+                HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => "TLS 校验失败",
+                HttpRequestException { StatusCode: { } code } => $"收到 HTTP {(int)code}",
+                _ => "失败"
+            };
+            var label = stage switch { ProbeStage.Exit => "出口 IP 探测", ProbeStage.Handshake => "SOCKS5 上游握手", _ => "Clash 路径核验" };
+            result = new(false, $"{label}{reason}，已暂停转发" + (recheck ? "并重新核验" : ""))
+                { Rechecking = recheck };
+        }
+        return UpdateHealth(current.Session, result with
+        {
+            CheckedAt = result.CheckedAt ?? DateTimeOffset.UtcNow,
+            ProbeMs = (long)Stopwatch.GetElapsedTime(cycleStarted).TotalMilliseconds
+        });
     }
 
     private GatewayHealth UpdateHealth(Guid expectedSession, GatewayHealth result, GatewayEvent? failure = null)
@@ -257,7 +395,7 @@ internal sealed class IndependentGateway : IDisposable
             // A live connection may have detected a newer outage while an HTTPS probe was in flight.
             if (_session != expectedSession) return _health;
             if (failure != null) Record(failure);
-            if (!result.Ready && _traffic != null)
+            if (!result.Ready && (_traffic != null || result.Rechecking))
             {
                 previous = _traffic;
                 _traffic = null;
@@ -312,6 +450,7 @@ internal sealed class IndependentGateway : IDisposable
             {
                 await _slots.WaitAsync(token);
                 var client = await _listener.AcceptTcpClientAsync(token);
+                var acceptedAt = Stopwatch.GetTimestamp();
                 CancellationToken permit;
                 lock (_events)
                 {
@@ -328,8 +467,8 @@ internal sealed class IndependentGateway : IDisposable
                     using (client)
                     try
                     {
-                        if (_authorize((IPEndPoint)client.Client.RemoteEndPoint!))
-                            await RelayAsync(client, permit);
+                        var kind = _authorize((IPEndPoint)client.Client.RemoteEndPoint!);
+                        if (kind != ClientKind.Denied) await RelayAsync(client, permit, kind, acceptedAt);
                     }
                     catch (Exception) { /* Reject clients whose ownership could not be established. */ }
                     finally { _slots.Release(); }
@@ -356,6 +495,55 @@ internal sealed class IndependentGateway : IDisposable
             return [length, .. await ReadAsync(stream, length + 2, token)];
         }
         return await ReadAsync(stream, type switch { 1 => 6, 4 => 18, _ => throw new InvalidDataException() }, token);
+    }
+
+    // Retain any coalesced TLS bytes for the ordinary, route-checked upload path.
+    private static async Task<(byte[] Head, byte[] Address, ReadOnlyMemory<byte> Pending)> ReadHttpConnectAsync(
+        Stream front, CancellationToken token)
+    {
+        var header = new byte[8192];
+        header[0] = (byte)'C';
+        header[1] = (byte)'O';
+        var used = 2;
+        while (used < header.Length)
+        {
+            var scanFrom = Math.Max(0, used - 3);
+            var read = await front.ReadAsync(header.AsMemory(used), token);
+            if (read == 0) throw new EndOfStreamException();
+            used += read;
+            var delimiter = header.AsSpan(scanFrom, used - scanFrom).IndexOf("\r\n\r\n"u8);
+            if (delimiter < 0) continue;
+            var end = scanFrom + delimiter + 4;
+            var line = System.Text.Encoding.ASCII.GetString(header, 0, Array.IndexOf(header, (byte)'\r'));
+            if (line.Split(' ') is not ["CONNECT", var authority, "HTTP/1.0" or "HTTP/1.1"])
+                throw new InvalidDataException();
+            var colon = authority.LastIndexOf(':');
+            if (colon < 1 || !ushort.TryParse(authority.AsSpan(colon + 1), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var port) || port == 0)
+                throw new InvalidDataException();
+            var host = authority[..colon];
+            byte type;
+            byte[] bytes;
+            if (IPAddress.TryParse(host, out var ip))
+            {
+                var v6 = ip.AddressFamily == AddressFamily.InterNetworkV6;
+                if (v6 && (!host.StartsWith('[') || !host.EndsWith(']') || host.Contains('%')) ||
+                    !v6 && host != ip.ToString()) throw new InvalidDataException();
+                type = v6 ? (byte)4 : (byte)1;
+                bytes = ip.GetAddressBytes();
+            }
+            else
+            {
+                if (host.Length > 253 || Uri.CheckHostName(host) != UriHostNameType.Dns ||
+                    host.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-')))
+                    throw new InvalidDataException();
+                type = 3;
+                bytes = [(byte)host.Length, .. System.Text.Encoding.ASCII.GetBytes(host)];
+            }
+            return ([5, 1, 0, type], [.. bytes, (byte)(port >> 8), (byte)port],
+                end == used ? ReadOnlyMemory<byte>.Empty : header.AsMemory(end, used - end));
+        }
+        throw new InvalidDataException();
     }
 
     // Never put raw exception text, addresses or hostnames in the event stream.
@@ -394,7 +582,7 @@ internal sealed class IndependentGateway : IDisposable
         };
     }
 
-    private async Task RelayAsync(TcpClient local, CancellationToken shutdown)
+    private async Task RelayAsync(TcpClient local, CancellationToken shutdown, ClientKind kind, long started)
     {
         long id;
         var sourcePort = ((IPEndPoint)local.Client.RemoteEndPoint!).Port;
@@ -412,30 +600,62 @@ internal sealed class IndependentGateway : IDisposable
         var stage = "协商失败";
         var reason = "";
         var side = "Claude 端";
-        var started = Stopwatch.GetTimestamp();
         var established = false;
         var negotiatingUpstream = false;
-        using var remote = new TcpClient(AddressFamily.InterNetwork);
+        using var remote = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
         try
         {
+            local.NoDelay = true;
             var front = local.GetStream();
             var hello = await ReadAsync(front, 2, token);
-            if (hello[0] != 5 || !(await ReadAsync(front, hello[1], token)).Contains((byte)0))
+            var http = hello[0] == 'C' && hello[1] == 'O';
+            if (kind == ClientKind.GitHttps && !http)
+            {
+                stage = "策略拒绝";
+                reason = "Git 仅允许 HTTPS 隧道";
                 throw new InvalidDataException();
-            await front.WriteAsync(new byte[] { 5, 0 }, token);
-            var head = await ReadAsync(front, 4, token);
-            if (head is not [5, 1, 0, _] || (head[3] == 4 && !_upstream.ForwardIpv6))
+            }
+            byte[] head, address;
+            ReadOnlyMemory<byte> pending = default;
+            if (http)
+            {
+                try { (head, address, pending) = await ReadHttpConnectAsync(front, token); }
+                catch (InvalidDataException)
+                {
+                    reason = "HTTP CONNECT 请求无效";
+                    await front.WriteAsync("HTTP/1.1 400 Bad Request\r\n\r\n"u8.ToArray(), token);
+                    throw;
+                }
+            }
+            else
+            {
+                if (hello[0] != 5 || !(await ReadAsync(front, hello[1], token)).Contains((byte)0))
+                    throw new InvalidDataException();
+                await front.WriteAsync(new byte[] { 5, 0 }, token);
+                head = await ReadAsync(front, 4, token);
+                address = head is [5, 1, 0, _] && (head[3] != 4 || _upstream.ForwardIpv6)
+                    ? await AddressAsync(front, head[3], token) : [];
+            }
+            if (kind == ClientKind.GitHttps && (address[^2] != 1 || address[^1] != 187))
+            {
+                stage = "策略拒绝";
+                reason = "Git 仅允许 TCP 443";
+                await front.WriteAsync("HTTP/1.1 403 Forbidden\r\n\r\n"u8.ToArray(), token);
+                throw new InvalidDataException();
+            }
+            if (address.Length == 0 || (head[3] == 4 && !_upstream.ForwardIpv6))
             {
                 stage = "策略拒绝";
                 reason = head is [5, 1, 0, 4] ? "未启用显式 IPv6 目标转发" : "网关仅支持 SOCKS5 TCP CONNECT";
-                await front.WriteAsync(new byte[] { 5, 7, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
+                await front.WriteAsync(http ? "HTTP/1.1 403 Forbidden\r\n\r\n"u8.ToArray()
+                    : new byte[] { 5, 7, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
                 throw new InvalidDataException();
             }
-            var address = await AddressAsync(front, head[3], token);
-            target = (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + (address[^2] * 256 + address[^1]);
+            target = (kind == ClientKind.GitHttps ? "Git · " : "") +
+                (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + (address[^2] * 256 + address[^1]);
             lock (_events)
             {
                 if (_session != session) return;
@@ -452,16 +672,20 @@ internal sealed class IndependentGateway : IDisposable
                 ? System.Text.Encoding.ASCII.GetString(address, 1, address[0])
                 : new IPAddress(address.AsSpan(0, address.Length - 2)).ToString();
             if (_checkRoute != null) await _checkRoute(host, token);
-            await back.WriteAsync(head, token);
-            await back.WriteAsync(address, token);
+            await back.WriteAsync((byte[])[.. head, .. address], token);
             var reply = await ReadAsync(back, 4, token);
             if (reply is not [5, _, 0, _]) throw new InvalidDataException();
             if (reply[1] != 0) reason = ConnectFailure(reply[1]);
             var bound = await AddressAsync(back, reply[3], token);
             side = "Claude 端";
             if (reply[1] == 0) stage = "协商失败";
-            await front.WriteAsync(reply, token);
-            await front.WriteAsync(bound, token);
+            if (http)
+                await front.WriteAsync(reply[1] == 0 ? "HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray()
+                    : "HTTP/1.1 502 Bad Gateway\r\n\r\n"u8.ToArray(), token);
+            else
+            {
+                await front.WriteAsync((byte[])[.. reply, .. bound], token);
+            }
             if (reply[1] != 0) throw new IOException();
             var ms = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             lock (_events)
@@ -476,7 +700,7 @@ internal sealed class IndependentGateway : IDisposable
             stage = "传输中断";
             side = "上游端";
             deadline.CancelAfter(Timeout.Infinite);
-            var send = PumpAsync(front, back, true, token, host);
+            var send = PumpAsync(front, back, true, token, host, pending);
             var receive = PumpAsync(back, front, false, token);
             var finished = await Task.WhenAny(send, receive);
             if (finished == send && send.IsCompletedSuccessfully)
@@ -522,42 +746,47 @@ internal sealed class IndependentGateway : IDisposable
         }
     }
 
-    private async Task PumpAsync(Stream source, Stream destination, bool upload, CancellationToken token, string? firstHost = null)
+    private async Task PumpAsync(Stream source, Stream destination, bool upload, CancellationToken token,
+        string? firstHost = null, ReadOnlyMemory<byte> pending = default)
     {
         var buffer = new byte[16384];
         while (true)
         {
-            int count;
-            try { count = await source.ReadAsync(buffer, token); }
+            ReadOnlyMemory<byte> data = pending;
+            pending = default;
+            try
+            {
+                if (data.IsEmpty) data = buffer.AsMemory(0, await source.ReadAsync(buffer, token));
+            }
             catch (Exception error) when (error is IOException or SocketException)
             {
                 throw new TransferException(ConnectionError(error, upload ? "Claude 端" : "上游端"));
             }
-            if (count == 0) return;
+            if (data.IsEmpty) return;
             // Mihomo can defer route selection until the first bytes arrive.
             if (firstHost != null && _checkRoute != null)
             {
                 await _checkRoute(firstHost, token);
                 firstHost = null;
             }
-            try { await destination.WriteAsync(buffer.AsMemory(0, count), token); }
+            try { await destination.WriteAsync(data, token); }
             catch (Exception error) when (error is IOException or SocketException)
             {
                 throw new TransferException(ConnectionError(error, upload ? "上游端" : "Claude 端"));
             }
-            if (upload) Interlocked.Add(ref _upload, count);
-            else Interlocked.Add(ref _download, count);
+            if (upload) Interlocked.Add(ref _upload, data.Length);
+            else Interlocked.Add(ref _download, data.Length);
         }
     }
 
     public void Dispose()
     {
-        lock (_events)
+        _stop.Cancel();
+        lock (_permitGate)
         {
             _permit?.Dispose();
             _permit = null;
         }
-        _stop.Cancel();
         _listener.Stop();
     }
 }

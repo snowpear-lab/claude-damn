@@ -45,6 +45,8 @@ internal sealed partial class AppState : ObservableObject
 
     [ObservableProperty] private bool _updateInstalling;
 
+    [ObservableProperty] private string? _downloadLabel;
+
     [ObservableProperty] private bool _exiting;
 
     [ObservableProperty] private int _networkEventRevision;

@@ -423,7 +423,7 @@ public sealed class ClaudeDamnCheckEngine
         {
             var ready = ProtectionPolicyEvaluator.GatewayEvidenceCurrent(config, network, _clock.UtcNow);
             checks.Add(Result(ClaudeDamnCheckIds.DefaultRoute, "Claude 独立网关", ready ? CheckStatus.Ok : CheckStatus.Fail,
-                true, ready ? $"仅放行专用 SOCKS5 端口 TCP {ClaudeDamnConfig.IndependentPort}"
+                true, ready ? $"仅放行专用代理端口 TCP {ClaudeDamnConfig.IndependentPort}"
                     : network.IndependentGateway is { Ready: true } ? "网关出口证据已失效或与当前策略不符，请重新自检"
                     : network.IndependentGateway?.Detail ?? "独立网关未就绪"));
             checks.Add(EvaluateHelperService(network));

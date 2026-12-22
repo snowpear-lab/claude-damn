@@ -139,6 +139,7 @@ public partial class MainWindow : Window, IUserPrompt, IMainWindowHost
                 break;
             case nameof(AppState.UpdateChecking):
             case nameof(AppState.UpdateStatus):
+            case nameof(AppState.DownloadLabel):
             case nameof(AppState.AvailableUpdate):
                 RenderUpdateState();
                 break;

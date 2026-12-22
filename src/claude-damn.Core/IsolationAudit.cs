@@ -21,18 +21,49 @@ public static class IsolationAudit
         Add(roaming, npm + @"bin\claude.exe");
         foreach (var arch in new[] { "x64", "arm64" })
             Add(roaming, npm + $@"node_modules\@anthropic-ai\claude-code-win32-{arch}\claude.exe");
-        var bundled = Path.Combine(data, "claude-code");
-        if (Path.IsPathFullyQualified(data) && !data.StartsWith(@"\\") && Directory.Exists(bundled))
-        {
-            var options = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
-            try
-            {
-                foreach (var dir in Directory.EnumerateDirectories(bundled, "*", options).Order(StringComparer.OrdinalIgnoreCase))
-                    if (Version.TryParse(Path.GetFileName(dir), out _)) Add(dir, "claude.exe");
-            }
-            catch (DirectoryNotFoundException) { /* Removed during an update. */ }
-        }
+        paths.AddRange(BundledCodePaths(data));
         return paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    // Desktop downloads its own CLI under <version>/[<build hash>/]claude.exe.
+    // Do not follow links or include standalone CLI installations in the desktop gateway.
+    internal static IReadOnlyList<string> BundledCodePaths(string data)
+    {
+        if (!Path.IsPathFullyQualified(data) || data.StartsWith(@"\\")) return [];
+        var root = new DirectoryInfo(data);
+        var bundled = new DirectoryInfo(Path.Combine(data, "claude-code"));
+        if (!root.Exists || root.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+            !bundled.Exists || bundled.Attributes.HasFlag(FileAttributes.ReparsePoint)) return [];
+        var paths = new List<string>();
+        try
+        {
+            foreach (var version in bundled.EnumerateDirectories("*", BundledCodeOptions))
+                if (Version.TryParse(version.Name, out _)) paths.AddRange(VersionBinaries(version));
+        }
+        catch (DirectoryNotFoundException) { /* Removed during an update. */ }
+        return paths.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    // An unreadable folder must still throw: omitting it would leave a binary without a WFP block.
+    private static readonly EnumerationOptions BundledCodeOptions =
+        new() { IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint };
+
+    internal static IReadOnlyList<string> VersionBinaries(DirectoryInfo version)
+    {
+        var paths = new List<string>();
+        void AddBinary(DirectoryInfo dir)
+        {
+            var file = new FileInfo(Path.Combine(dir.FullName, "claude.exe"));
+            if (file.Exists && !file.Attributes.HasFlag(FileAttributes.ReparsePoint)) paths.Add(file.FullName);
+        }
+        AddBinary(version);
+        try
+        {
+            foreach (var build in version.EnumerateDirectories("*", BundledCodeOptions))
+                if (build.Name.Length is >= 8 and <= 64 && build.Name.All(char.IsAsciiHexDigit)) AddBinary(build);
+        }
+        catch (DirectoryNotFoundException) { /* This version was removed during an update. Keep the others. */ }
+        return paths;
     }
 
     internal static string SettingsSummary(string json)

@@ -121,11 +121,35 @@ public sealed class NativeNetworkEvidence
         catch (Exception error) { return new(tcp, udp, new(false, now, error.GetType().Name)); }
     }
 
-    private void ReadRows(bool udp, int family, HashSet<int> owners, List<TransportEndpoint> rows)
+    // The listener is bound exclusively to IPv4 loopback TCP. Re-read that table
+    // for every accept. Periodic leak detection still reads all four tables.
+    public ProcessInfo? GatewayClient(IReadOnlyList<ProcessInfo> tree, int clientPort, int gatewayPort)
     {
-        var size = 0;
-        var error = _api.ReadTransportTable(udp, family, IntPtr.Zero, ref size);
-        if (error != 0 && error != 122) throw new Win32Exception((int)error);
+        if (tree.Count == 0 || clientPort is < 1 or > 65535 || gatewayPort is < 1 or > 65535 ||
+            clientPort == gatewayPort) return null;
+        try
+        {
+            var rows = new List<TransportEndpoint>(1);
+            ReadRows(false, 2, tree.Select(p => p.ProcessId).ToHashSet(), rows, clientPort);
+            var socket = rows.SingleOrDefault(t => t.LocalAddress == "127.0.0.1" &&
+                t.RemoteAddress == "127.0.0.1" && t.RemotePort == gatewayPort);
+            return socket == null ? null : tree.SingleOrDefault(p => p.ProcessId == socket.ProcessId);
+        }
+        catch { return null; }
+    }
+
+    private void ReadRows(bool udp, int family, HashSet<int> owners, List<TransportEndpoint> rows,
+        int? clientPort = null)
+    {
+        // Most TCP tables fit in one call. The normal resize path handles larger ones.
+        var size = 32 * 1024;
+        uint error;
+        if (clientPort == null)
+        {
+            size = 0;
+            error = _api.ReadTransportTable(udp, family, IntPtr.Zero, ref size);
+            if (error != 0 && error != 122) throw new Win32Exception((int)error);
+        }
         for (var attempt = 0; attempt < 4; attempt++)
         {
             if (size < 4 || size > 64 * 1024 * 1024) throw new InvalidOperationException("端点表大小无效");
@@ -148,6 +172,7 @@ public sealed class NativeNetworkEvidence
                     if (!udp && Marshal.ReadInt32(row, family == 2 ? 0 : 48) != (int)TcpState.Established) continue;
                     var localOffset = family == 2 && !udp ? 4 : 0;
                     var localPortOffset = family == 2 ? udp ? 4 : 8 : 20;
+                    if (clientPort.HasValue && ReadPort(row, localPortOffset) != clientPort.Value) continue;
                     var local = ReadAddress(row, localOffset, family, family == 23 ? 16 : -1);
                     var remote = udp ? "" : ReadAddress(row, family == 2 ? 12 : 24, family, family == 23 ? 40 : -1);
                     rows.Add(new(pid, udp ? "UDP" : "TCP", local, ReadPort(row, localPortOffset), remote,

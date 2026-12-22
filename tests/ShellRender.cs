@@ -101,6 +101,22 @@ internal static class ShellRender
                         }
 
                         await RenderAsync(Path.Combine(outputFolder, "gateway-active.png"), (_, _, _) => Task.FromResult(healthy), false, ShowFlow);
+                        await RenderAsync(Path.Combine(outputFolder, "update-progress.png"), (_, _, _) => Task.FromResult(healthy), false,
+                            window =>
+                            {
+                                window.Width = window.MinWidth;
+                                window.Height = window.MinHeight;
+                                window.Coordinator.State.UpdateInstalling = true;
+                                window.Coordinator.State.DownloadLabel = "下载 87%";
+                            }, verify: async window =>
+                            {
+                                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                                var cancel = Descendants<ButtonBase>(window).Single(b =>
+                                    System.Windows.Automation.AutomationProperties.GetName(b) == "取消下载更新包");
+                                if (!cancel.IsVisible || !cancel.IsEnabled ||
+                                    !Descendants<System.Windows.Controls.TextBlock>(window).Any(t => t.IsVisible && t.Text == "下载 87%"))
+                                    throw new InvalidOperationException("侧栏应显示下载百分比和取消按钮");
+                            });
                         await RenderAsync(Path.Combine(outputFolder, "gateway-score-min.png"), (_, _, _) => Task.FromResult(healthy), false,
                             window =>
                             {
