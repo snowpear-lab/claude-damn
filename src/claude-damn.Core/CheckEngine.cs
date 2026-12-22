@@ -23,8 +23,18 @@ public sealed record ProtectionDecision(
 /// </summary>
 public static class ProtectionPolicyEvaluator
 {
+    internal static bool GatewayEvidenceCurrent(ClaudeDamnConfig config, NetworkSnapshot network, DateTimeOffset now) =>
+        network.IndependentGateway is { Ready: true } health && health.Session != Guid.Empty &&
+        health.IsFresh(now) && health.MatchesPolicy(config) &&
+        health.Ip == network.ExitIp && health.Country == network.ExitCountry &&
+        config.WfpStrictEnabled && !config.WfpAllowLoopback && !config.ManagedGatewayEnabled &&
+        !config.BlockDesktopTelemetry && !config.ClaudeRoutingEnabled && network.WfpPolicyState == "active";
+
     public static bool RoutingEvidenceCurrent(ClaudeDamnConfig config, ClaudeDamnReport? report, DateTimeOffset now) =>
-        !config.ClaudeRoutingEnabled || (report is not null &&
+        config.IndependentGatewayEnabled
+            ? report is not null && GatewayEvidenceCurrent(config, report.Network, now) &&
+              !report.Network.ProxyPathSkipped && GetEffectiveBlockingFailures(report).Count == 0
+            : !config.ClaudeRoutingEnabled || (report is not null &&
             report.Checks.Any(item => item.Id == ClaudeDamnCheckIds.ClaudeRouting && item.Status == CheckStatus.Ok &&
                 !item.Evidence.ContainsKey("stale")) &&
             ClaudeEgress.Evaluate(config, report.Network, now).Passed);
@@ -74,7 +84,7 @@ public static class ProtectionPolicyEvaluator
                 : new ProtectionDecision(ProtectionAction.None, reason, failures);
         }
 
-        if (failures.Count > 0 && hasClaude)
+        if (hasClaude && (!allowClearBlock || failures.Count > 0))
         {
             return new ProtectionDecision(ProtectionAction.EnforceExistingBlockTerminateOnly, reason, failures);
         }
@@ -277,6 +287,20 @@ public sealed class ClaudeDamnCheckEngine
                 config,
                 processes,
                 cancellationToken), cancellationToken);
+            // Single checks merge old evidence. Never compare STUN/ICE or reuse
+            // domain results from one exit against another exit's baseline.
+            var previous = previousReport.Network;
+            if (!config.IndependentGatewayEnabled && !network.ContextChanged &&
+                (previous.ExitIp != network.ExitIp || previous.ExitCountry != network.ExitCountry ||
+                 previous.ExitIpv6 != network.ExitIpv6 || previous.ExitIpv6Country != network.ExitIpv6Country ||
+                 previous.TunDirectExitIp != network.TunDirectExitIp || previous.TunDirectExitCountry != network.TunDirectExitCountry))
+            {
+                _lastBrowserWebRtc = null;
+                if (!network.ProxyPathSkipped && LocalPolicyReady(config, network) && ExternalPolicyReady(config, network))
+                    return await RunAsync(config, full: true, cancellationToken);
+
+                network = network with { LocalPolicyPending = true, StunResults = [], BrowserWebRtc = null };
+            }
         }
         else
         {
@@ -397,24 +421,27 @@ public sealed class ClaudeDamnCheckEngine
 
         if (config.IndependentGatewayEnabled)
         {
-            var ready = network.IndependentGateway is { Ready: true } health && health.Session != Guid.Empty &&
-                ClaudeEgress.IsPublicTarget(health.Ip) && health.Ip == network.ExitIp && health.Country == network.ExitCountry &&
-                config.WfpStrictEnabled && !config.WfpAllowLoopback && !config.ManagedGatewayEnabled &&
-                !config.BlockDesktopTelemetry && !config.ClaudeRoutingEnabled && network.WfpPolicyState == "active";
+            var ready = ProtectionPolicyEvaluator.GatewayEvidenceCurrent(config, network, _clock.UtcNow);
             checks.Add(Result(ClaudeDamnCheckIds.DefaultRoute, "Claude 独立网关", ready ? CheckStatus.Ok : CheckStatus.Fail,
-                true, ready ? "仅限专用 SOCKS5 端口，UDP 和直连已阻断" : network.IndependentGateway?.Detail ?? "独立网关未就绪"));
+                true, ready ? $"仅放行专用 SOCKS5 端口 TCP {ClaudeDamnConfig.IndependentPort}"
+                    : network.IndependentGateway is { Ready: true } ? "网关出口证据已失效或与当前策略不符，请重新自检"
+                    : network.IndependentGateway?.Detail ?? "独立网关未就绪"));
             checks.Add(EvaluateHelperService(network));
             checks.Add(EvaluateFirewallReadiness(network));
             checks.Add(EvaluateWfpPolicy(config, network));
-            checks.Add(EvaluateTcpOnly(config, network));
+            // An explicitly enabled firewall policy must pass its own readback even with a healthy gateway.
+            checks.Add(config.TcpOnlyEnabled ? EvaluateTcpOnly(config, network) : EvaluateGatewayUdp(network, ready));
             checks.Add(EvaluateEgressIp(config, network));
             checks.Add(EvaluateLocale(config, network));
             var valid = Collected(network, ClaudeDamnCheckIds.ActiveConnections) && network.TcpEndpoints is { } endpoints &&
                 endpoints.All(e => e.RemoteAddress == "127.0.0.1" && e.RemotePort == ClaudeDamnConfig.IndependentPort);
             checks.Add(Result(ClaudeDamnCheckIds.ActiveConnections, "独立网关连接", valid ? CheckStatus.Ok : CheckStatus.Fail,
                 true, valid ? $"专用端口连接 {network.TcpEndpoints!.Count} 条" : "端点采集失败或存在专用端口以外的连接"));
-            checks.Add(Result(ClaudeDamnCheckIds.Dns, "域名解析", CheckStatus.Warn, false,
-                "SOCKS5 域名交由上游解析，无法单独核验系统 DNS 服务代发的查询"));
+            checks.Add(EvaluateGatewayDomain(config, network, ready));
+            // The independent gateway's launch gate enforces the gateway and exit
+            // policy. Reputation is diagnostic here and must not terminate Claude.
+            if (ready)
+                checks.AddRange(EvaluateIpReputation(config, network).Select(check => check with { Blocking = false }));
             return AttachEvidence(checks, config, network, processes);
         }
 
@@ -717,18 +744,35 @@ public sealed class ClaudeDamnCheckEngine
             detail);
     }
 
+    private CheckResult EvaluateGatewayUdp(NetworkSnapshot network, bool ready)
+    {
+        const string id = ClaudeDamnCheckIds.TcpOnlyPolicy;
+        const string title = "Claude 出站 UDP 阻断";
+        var now = _clock.UtcNow;
+        var policy = network.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.WfpPolicy);
+        // Only the independent relay verifies dual-stack blocks with a single TCP exception.
+        if (!ready || !network.HelperAlive || !network.FirewallApiOk || network.FirewallPolicyEffective != true ||
+            network.IndependentGateway?.IsFresh(now) != true || policy is not { Succeeded: true, IsCached: false } ||
+            policy.ObservedAt > now || now - policy.ObservedAt > TimeSpan.FromSeconds(45))
+            return Result(id, title, CheckStatus.Unknown, false, "未取得有效的独立网关和 WFP 规则核验结果");
+        return Result(id, title, CheckStatus.Ok, false,
+            $"网关 WFP 规则已核验，仅放行 TCP 127.0.0.1:{ClaudeDamnConfig.IndependentPort}，限制 IPv4 和 IPv6 出站 UDP");
+    }
+
     private static CheckResult EvaluateTcpOnly(ClaudeDamnConfig config, NetworkSnapshot network)
     {
         if (!config.TcpOnlyEnabled)
             return Result(ClaudeDamnCheckIds.TcpOnlyPolicy, "Claude 出站 UDP 阻断", CheckStatus.Skip, false, "独立出站 UDP 阻断未启用（默认关闭）");
         var status = network.TcpOnlyState switch
         {
-            "active" when network.FirewallPolicyEffective == true => CheckStatus.Ok,
+            "active" when network.HelperAlive && network.FirewallApiOk && network.FirewallPolicyEffective == true => CheckStatus.Ok,
             "off" or "stale" or "invalid" => CheckStatus.Fail,
             _ => CheckStatus.Unknown
         };
-        return Result(ClaudeDamnCheckIds.TcpOnlyPolicy, "Claude 出站 UDP 阻断", status, true,
-            string.IsNullOrWhiteSpace(network.TcpOnlyDetail) ? "未取得完整 TCP-only 生效证据，需要新版管理员助手" : network.TcpOnlyDetail);
+        var detail = status == CheckStatus.Unknown && network.TcpOnlyState == "active"
+            ? "未能核验管理员助手或防火墙策略，请复检"
+            : string.IsNullOrWhiteSpace(network.TcpOnlyDetail) ? "未取得完整 TCP-only 生效证据，需要新版管理员助手" : network.TcpOnlyDetail;
+        return Result(ClaudeDamnCheckIds.TcpOnlyPolicy, "Claude 出站 UDP 阻断", status, true, detail);
     }
 
     private static bool Collected(NetworkSnapshot network, string id) =>
@@ -856,6 +900,26 @@ public sealed class ClaudeDamnCheckEngine
             matched
                 ? $"系统地区格式 {network.CurrentLocale} 与出口目标一致"
                 : $"系统地区 {network.CurrentLocale}（期望 {network.ExpectedLocale}，可在维护工具一键同步）");
+    }
+
+    private CheckResult EvaluateGatewayDomain(ClaudeDamnConfig config, NetworkSnapshot network, bool ready)
+    {
+        const string id = ClaudeDamnCheckIds.Dns;
+        const string title = "上游域名解析";
+        if (config.IsCheckDisabled(id)) return Skipped(id, title);
+        var gateway = network.IndependentGateway;
+        var now = _clock.UtcNow;
+        if (!ready || !network.HelperAlive || network.FirewallPolicyEffective != true || gateway?.IsFresh(now) != true)
+            return Result(id, title, CheckStatus.Unknown, false, "独立网关未就绪，暂时无法验证上游域名连接");
+        if (gateway.Domain is not { } probe)
+            return Result(id, title, CheckStatus.Unknown, false, "未取得上游域名探测结果，请复检并确认助手已更新");
+        if (probe.CheckedAt > now || now - probe.CheckedAt > TimeSpan.FromMinutes(config.FullIntervalMinutes))
+            return Result(id, title, CheckStatus.Unknown, false, "上游域名探测结果已过期，请复检");
+        if (!probe.Responded)
+            return Result(id, title, CheckStatus.Warn, false,
+                $"{GatewayDomainProbe.Host} · {(string.IsNullOrWhiteSpace(probe.Error) ? "无法核验域名连接" : probe.Error)}");
+        return Result(id, title, CheckStatus.Ok, false,
+            $"SOCKS5 上游已按域名连接 {GatewayDomainProbe.Host}，TLS 校验通过");
     }
 
     private static CheckResult EvaluateDns(ClaudeDamnConfig config, NetworkSnapshot network)
@@ -1400,6 +1464,14 @@ public sealed class ClaudeDamnCheckEngine
                 blockingWhenFail: true,
                 dirty ? $"黑名单/滥用命中 {rep.BlacklistCount.Value:0.#} 项" : $"未命中（{rep.BlacklistCount.Value:0.#}）"));
         }
+        else if (config.IpReputation?.Url == IpReputationConfig.DefaultFreeUrl)
+        {
+            // The built-in readings do not include a blacklist count. This is
+            // neither a clean bill of health nor a risk finding.
+            results.Add(new(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", CheckStatus.Skip, false,
+                "内置数据源未提供黑名单计数，本项不参与评分",
+                new Dictionary<string, string> { ["collection_state"] = "not-provided" }));
+        }
         else
         {
             results.Add(Result(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", CheckStatus.Warn, false, "数据源未提供黑名单信息"));
@@ -1583,6 +1655,8 @@ public sealed class ClaudeDamnCheckEngine
             }
             else
             {
+                if (ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id))
+                    ev["configured"] = !string.IsNullOrWhiteSpace(config.IpReputation?.Url) ? "true" : "false";
                 switch (check.Id)
                 {
                     case ClaudeDamnCheckIds.ClaudeProcess:
@@ -1636,6 +1710,15 @@ public sealed class ClaudeDamnCheckEngine
                     case ClaudeDamnCheckIds.Locale:
                         ev["current"] = network.CurrentLocale;
                         ev["expected"] = network.ExpectedLocale;
+                        break;
+                    case ClaudeDamnCheckIds.Dns when config.IndependentGatewayEnabled:
+                        ev["domain_target"] = GatewayDomainProbe.Host;
+                        ev["domain_path"] = "独立网关的 SOCKS5 上游";
+                        ev["dns_scope"] = "仅验证域名连接，未核验 Windows DNS 服务代发的查询";
+                        if (check.Status == CheckStatus.Ok && network.IndependentGateway?.Domain?.HttpStatus is int code)
+                            ev["domain_response"] = $"HTTP {code}（仅验证连接，不判断登录或访问权限）";
+                        else
+                            ev["next_step"] = "请先确认独立网关已就绪，再检查上游的域名分流规则并复检。";
                         break;
                     case ClaudeDamnCheckIds.Dns:
                         ev["servers"] = string.Join(",", network.DnsServers);
@@ -1695,9 +1778,19 @@ public sealed class ClaudeDamnCheckEngine
                         ev["policy_effective"] = network.FirewallPolicyEffective?.ToString() ?? "unknown";
                         break;
                     case ClaudeDamnCheckIds.TcpOnlyPolicy:
+                        var byGateway = config.IndependentGatewayEnabled && !config.TcpOnlyEnabled;
+                        ev["udp_source"] = byGateway ? "gateway-wfp" : "tcp-only";
                         ev["enabled"] = config.TcpOnlyEnabled.ToString();
                         ev["state"] = network.TcpOnlyState ?? "unknown";
-                        ev["verification"] = "effective rule readback; packet capture not performed";
+                        ev["verification"] = "仅核验规则，未进行实际发包或抓包测试";
+                        if (byGateway)
+                        {
+                            ev["wfp_state"] = network.WfpPolicyState;
+                            if (check.Status != CheckStatus.Ok)
+                                ev["next_step"] = "请确认独立网关和管理员助手在线，再复检 WFP 出站锁。";
+                        }
+                        else if (check.Status != CheckStatus.Ok)
+                            ev["next_step"] = "请检查管理员助手和 Windows 防火墙的状态，再复检仅限 TCP 规则。";
                         break;
                     case ClaudeDamnCheckIds.ClashRules:
                         ev["mode"] = network.ClashMode;
@@ -1729,7 +1822,6 @@ public sealed class ClaudeDamnCheckEngine
                         }
                         break;
                     case ClaudeDamnCheckIds.IpRepScore:
-                        ev["configured"] = config.IpReputation is not null && !string.IsNullOrWhiteSpace(config.IpReputation.Url) ? "true" : "false";
                         ev["score"] = network.IpReputation?.Score?.ToString("0.#") ?? "";
                         ev["threshold"] = config.IpReputation?.Threshold.ToString("0.#") ?? "";
                         break;
@@ -1750,12 +1842,14 @@ public sealed class ClaudeDamnCheckEngine
             var observation = check.Id == ClaudeDamnCheckIds.ClaudeDomains && check.HttpsResults is null
                 ? null : network.Observations?.GetValueOrDefault(check.Id);
             var observedAt = check.Status == CheckStatus.Skip ? null : observation?.ObservedAt;
-            ev["collection_state"] = check.Status == CheckStatus.Skip ? "disabled" : observation is null ? "not-collected"
+            ev["collection_state"] = check.Status == CheckStatus.Skip ? ev.GetValueOrDefault("collection_state", "disabled")
+                : observation is null ? "not-collected"
                 : observation.Succeeded ? "collected" : "failed";
             ev["observed_at"] = observedAt?.ToString("O") ?? "";
-            ev["cached"] = observation?.IsCached == true ? "true" : "false";
-            if (!string.IsNullOrWhiteSpace(observation?.Error)) ev["collection_error"] = observation.Error;
-            enriched.Add(check with { Evidence = ev, ObservedAt = observedAt, IsCached = observation?.IsCached == true });
+            var cached = check.Status != CheckStatus.Skip && observation?.IsCached == true;
+            ev["cached"] = cached ? "true" : "false";
+            if (check.Status != CheckStatus.Skip && !string.IsNullOrWhiteSpace(observation?.Error)) ev["collection_error"] = observation.Error;
+            enriched.Add(check with { Evidence = ev, ObservedAt = observedAt, IsCached = cached });
         }
 
         return enriched;

@@ -38,34 +38,70 @@ public sealed partial class WindowsEnvironmentProbe
         var helper = _helperStatusProvider is null
             ? await ClaudeDamnHelperClient.QueryStatusAsync("", false, token)
             : await _helperStatusProvider("", false, token);
+        var policyAt = _clock.UtcNow;
         GatewayHealth health = new(false, "独立网关未就绪，请检查 gateway-status");
-        if (helper is { HelperAlive: true, WfpState: "active", FirewallPolicyEffective: true } &&
+        if (helper is { HelperAlive: true, WfpState: "active", FirewallApiOk: true, FirewallPolicyEffective: true } &&
             !config.ManagedGatewayEnabled && config.WfpStrictEnabled && !config.WfpAllowLoopback &&
             !config.ClaudeRoutingEnabled && !config.BlockDesktopTelemetry)
         {
             try
             {
-                health = await ReadGatewayHealthAsync(full, static (command, ct) =>
-                    ClaudeDamnHelperClient.SendAsync(command, ct), token);
+                health = await ReadGatewayHealthAsync(full, GatewayRequest, token);
+                if (health.Ready && !health.MatchesPolicy(config))
+                    health = new(false, "上游未返回符合出口策略的公网 IPv4");
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception) { health = new(false, "独立网关未响应或返回了无效数据"); }
         }
+        var reputation = await CaptureReputationAsync(config, health.Ip, full, token, health);
+        // An optional provider may take several seconds. Re-read the local relay
+        // after a lookup, even if it timed out, without interrupting its backoff.
+        if (health.Ready && reputation is { Observation.IsCached: false })
+        {
+            try
+            {
+                var latest = await ReadGatewayHealthAsync(false, GatewayRequest, token);
+                health = !latest.Ready || (latest.Session == health.Session && latest.Ip == health.Ip &&
+                    latest.Country == health.Country && latest.MatchesPolicy(config))
+                    ? latest : new(false, "查询期间网关会话或出口已变化，请重新检测");
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception) { health = new(false, "无法复核独立网关会话，请重新自检"); }
+            if (!health.Ready) reputation = null;
+        }
         var now = _clock.UtcNow;
+        if (health.Ready && !health.IsFresh(now))
+        {
+            health = new(false, "出口探测已过期，请重新自检");
+            reputation = null;
+        }
+        // Only publish a new reading after both the upstream and relay have
+        // confirmed the same exit. A cancelled cycle must leave no new cache entry.
+        token.ThrowIfCancellationRequested();
+        if (reputation is { Record: { } verified, Observation.IsCached: false })
+            _ipReputationService.StoreVerified(reputation.Ip, reputation.Settings, verified);
+        _lastReputation = reputation;
         var changed = health.Session != _gatewaySession;
         _gatewaySession = health.Session;
         var table = _nativeEvidence.CaptureConnections(processes, now);
         var observations = new Dictionary<string, CollectionObservation>
         {
             [ClaudeDamnCheckIds.ClaudeProcess] = new(true, now),
+            [ClaudeDamnCheckIds.Locale] = new(true, now),
             [ClaudeDamnCheckIds.ProxyClient] = new(health.Ready, now),
             [ClaudeDamnCheckIds.DefaultRoute] = new(health.Ready, now),
-            [ClaudeDamnCheckIds.WfpPolicy] = new(helper?.WfpState == "active", now),
-            [ClaudeDamnCheckIds.HelperService] = new(helper != null, now),
-            [ClaudeDamnCheckIds.FirewallReadiness] = new(helper?.FirewallPolicyEffective == true, now),
+            [ClaudeDamnCheckIds.WfpPolicy] = new(helper is { HelperAlive: true, WfpState: "active" }, policyAt),
+            [ClaudeDamnCheckIds.HelperService] = new(helper?.HelperAlive == true, policyAt),
+            [ClaudeDamnCheckIds.FirewallReadiness] = new(helper is { FirewallApiOk: true, FirewallPolicyEffective: true }, policyAt),
             [ClaudeDamnCheckIds.ActiveConnections] = table.Observation,
             [ClaudeDamnCheckIds.EgressIp] = new(health.Ready, health.CheckedAt ?? now, IsCached: health.Ready && !full)
         };
+        RecordReputation(observations, reputation?.Observation);
+        observations[ClaudeDamnCheckIds.TcpOnlyPolicy] = config.TcpOnlyEnabled
+            ? new(helper is { HelperAlive: true, TcpOnlyState: "active" or "off" or "stale" or "invalid" }, policyAt)
+            : observations[ClaudeDamnCheckIds.WfpPolicy];
+        if (!config.IsCheckDisabled(ClaudeDamnCheckIds.Dns) && health is { Ready: true, Domain: { } domain })
+            observations[ClaudeDamnCheckIds.Dns] = new(domain.Responded, domain.CheckedAt, domain.Error, IsCached: !full);
         return new("", "", "127.0.0.1", "", health.Ip, health.Country, "", "", [], [],
             table.Tcp.Select(t => $"{t.RemoteAddress}:{t.RemotePort}").ToArray(), false, new Dictionary<string,string>(),
             ProxyClientName: "Claude 独立网关", ProxyClientAlive: health.Ready, ProxyClientDetail: health.Detail,
@@ -77,6 +113,8 @@ public sealed partial class WindowsEnvironmentProbe
             FirewallApiOk: helper?.FirewallApiOk == true, FirewallPolicyEffective: helper?.FirewallPolicyEffective,
             FirewallDetail: helper?.FirewallDetail ?? "", FirewallActiveRuleCount: helper?.FirewallActiveRuleCount ?? 0,
             TcpOnlyState: helper?.TcpOnlyState, TcpOnlyDetail: helper?.TcpOnlyDetail ?? "",
+            IpReputation: reputation?.Record, IpReputationError: reputation?.Observation.Error ??
+                (health.Ready ? "" : "独立网关出口未通过核验，已跳过 IP 信誉查询"),
             Observations: observations, TcpEndpoints: table.Tcp, UdpEndpoints: table.Udp, CapturedAt: now,
             ContextChanged: changed, IndependentGateway: health);
     }

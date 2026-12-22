@@ -155,8 +155,7 @@ public sealed partial class WindowsEnvironmentProbe
         _lastAsn = ("", "", "尚未采集");
         _lastClashAudit = null;
         _lastRoutingRows = null;
-        _lastIpReputation = null;
-        _lastIpReputationError = "网络上下文已变化，等待刷新";
+        _lastReputation = null;
         _lastProbeDestinations = Array.Empty<string>();
         _observations.Clear();
         _networkContext = "";
@@ -165,6 +164,25 @@ public sealed partial class WindowsEnvironmentProbe
     private void MarkObserved(string id, bool succeeded, string error = "")
     {
         _observations[id] = new(succeeded, _clock.UtcNow, succeeded ? "" : error);
+    }
+
+    private void RecordTimezone(TimezoneResolution? result)
+    {
+        _lastTimezone = result;
+        MarkObserved(ClaudeDamnCheckIds.Timezone, !string.IsNullOrWhiteSpace(result?.WindowsId), "无法根据当前出口解析时区");
+    }
+
+    private void RecordClashRules(ClashAuditResult? result)
+    {
+        _lastClashAudit = result;
+        MarkObserved(ClaudeDamnCheckIds.ClashRules, result?.PinnedRulesLoaded.HasValue == true,
+            result?.Detail ?? "未取得 Clash 路由状态");
+    }
+
+    private void RecordAsn((string Org, string Type, string Detail) result)
+    {
+        _lastAsn = result;
+        MarkObserved(ClaudeDamnCheckIds.Asn, !string.IsNullOrWhiteSpace(result.Org), result.Detail);
     }
 
     private void MarkHelperEvidence(HelperStatusSnapshot helper)

@@ -24,6 +24,25 @@ public record GatewayUpstream(string Server, int Port, bool ForwardIpv6 = false)
             throw new ArgumentException("37429 是独立网关入口，不能作为上游。");
     }
 
+    // WebProxy can bypass loopback destinations. Every request from this client must
+    // go to the selected SOCKS5 endpoint, including requests to a custom provider.
+    private sealed class FixedProxy(Uri address) : IWebProxy
+    {
+        public ICredentials? Credentials { get; set; }
+        public Uri GetProxy(Uri destination) => address;
+        public bool IsBypassed(Uri host) => false;
+    }
+
+    public HttpClient CreateProbeClient()
+    {
+        ValidateIndependent();
+        return new HttpClient(new SocketsHttpHandler
+        {
+            Proxy = new FixedProxy(new Uri($"socks5://{Server}:{Port}")),
+            UseProxy = true, AllowAutoRedirect = false, UseCookies = false
+        }) { Timeout = TimeSpan.FromSeconds(6), MaxResponseContentBufferSize = 16384 };
+    }
+
     public async Task CheckUpstreamAsync(CancellationToken token)
     {
         using var client = new TcpClient(AddressFamily.InterNetwork);

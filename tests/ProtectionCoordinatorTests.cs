@@ -21,8 +21,26 @@ internal static class ProtectionCoordinatorTests
             CurrentWindowsTimezone = "China Standard Time"
         };
 
+        var pipe = new FakeHelper();
+        var disconnected = new HelperCallResult(false, "broken pipe", null, TransportFailure: true);
+        var verified = new HelperCallResult(true, "verified", "active");
+        foreach (var first in new[] { disconnected, new HelperCallResult(false, "denied", null), verified with { WfpState = "off" } })
+        {
+            pipe.Clear();
+            pipe.Reads.Enqueue(first);
+            if (first.TransportFailure) pipe.Reads.Enqueue(verified);
+            var reply = await ProtectionCoordinator.ReadHelperStatusAsync(pipe, "adapter", false, default);
+            if (reply != (first.TransportFailure ? verified : first) || pipe.Commands.Count != (first.TransportFailure ? 2 : 1))
+                failures.Add("仅在助手管道通信中断时复核一次，不得覆盖策略拒绝或 WFP 关闭");
+        }
+        pipe.Clear();
+        pipe.Reads.Enqueue(disconnected);
+        pipe.Reads.Enqueue(disconnected);
+        if ((await ProtectionCoordinator.ReadHelperStatusAsync(pipe, "adapter", false, default)).Success || pipe.Commands.Count != 2)
+            failures.Add("助手持续离线仍必须拒绝放行");
         await OnDispatcherAsync(() => BlockOnFailureAsync(healthy, failures));
         await OnDispatcherAsync(() => TimeoutMarksStaleAndReevaluatesAsync(healthy, failures));
+        await OnDispatcherAsync(() => FailureUsesCurrentProcessesAsync(healthy, failures));
         await OnDispatcherAsync(() => NetworkChangeCancelsCycleAsync(healthy, failures));
         await OnDispatcherAsync(() => ExitRestoresTimezoneAndPolicyAsync(healthy, failures));
     }
@@ -41,9 +59,15 @@ internal static class ProtectionCoordinatorTests
     // Blocking failure with Claude running → apply-block, then terminate-tree, Trip set and persisted.
     private static async Task BlockOnFailureAsync(NetworkSnapshot healthy, ICollection<string> failures)
     {
-        await using var fx = new Fixture();
+        var running = false;
+        await using var fx = new Fixture(() => running ? [Claude] : []);
         fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Fail, Claude)));
         await fx.Coordinator.StartAsync();
+        if (fx.Coordinator.State.Blocked || fx.Helper.Commands.Contains("apply-block"))
+            failures.Add("完整检测期间 Claude 已退出，不应因旧进程记录触发阻断");
+        running = true;
+        fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Fail)));
+        await fx.Coordinator.RunCheckAsync(false);
 
         var commands = fx.Helper.Commands;
         var block = commands.IndexOf("apply-block");
@@ -56,12 +80,19 @@ internal static class ProtectionCoordinatorTests
             failures.Add("阻断状态必须写入 state 文件");
         if (fx.Coordinator.State.Badge?.Label != "已阻断")
             failures.Add($"阻断后状态徽标应为「已阻断」，实际：{fx.Coordinator.State.Badge?.Label}");
+        var original = fx.Coordinator.State.Trip;
+        fx.Helper.Clear();
+        fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Ok, Claude)));
+        await fx.Coordinator.RunCheckAsync(false);
+        if (!fx.Helper.Commands.Contains("terminate-tree") || fx.Helper.Commands.Contains("clear-block") ||
+            fx.Coordinator.State.Trip != original)
+            failures.Add("手动解除前重新启动须继续执行阻断并保留最初原因");
     }
 
     // A timed-out cycle marks the last evidence stale and re-evaluates it; with Claude running that blocks.
     private static async Task TimeoutMarksStaleAndReevaluatesAsync(NetworkSnapshot healthy, ICollection<string> failures)
     {
-        await using var fx = new Fixture();
+        await using var fx = new Fixture(() => [Claude]);
         fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Ok, Claude)));
         fx.Checks.Next((_, _, _) => Task.FromException<ClaudeDamnReport>(new OperationCanceledException()));
         await fx.Coordinator.StartAsync();
@@ -81,6 +112,24 @@ internal static class ProtectionCoordinatorTests
             failures.Add("超时导致证据未验证且 Claude 运行时必须重新评估并阻断");
         if (fx.Coordinator.State.Trip?.Reason.Contains("超时", StringComparison.Ordinal) != true)
             failures.Add("超时阻断原因应写明检查超时");
+    }
+
+    private static async Task FailureUsesCurrentProcessesAsync(NetworkSnapshot healthy, ICollection<string> failures)
+    {
+        foreach (var running in new[] { true, false })
+        foreach (var first in new[] { true, false })
+        foreach (var timedOut in new[] { true, false })
+        {
+            await using var fx = new Fixture(() => running ? [Claude] : []);
+            if (!first) fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Ok, running ? [] : [Claude])));
+            fx.Checks.Next((_, _, _) => Task.FromException<ClaudeDamnReport>(
+                timedOut ? new OperationCanceledException() : new IOException("synthetic")));
+            await fx.Coordinator.StartAsync();
+            if (!first) await fx.Coordinator.RunCheckAsync(false);
+            if (fx.Helper.Commands.Contains("apply-block") != running ||
+                fx.Helper.Commands.Contains("terminate-tree") != running || fx.Coordinator.State.Blocked != running)
+                failures.Add($"采集失败应按当前进程决定阻断，运行={running}，首次={first}，超时={timedOut}");
+        }
     }
 
     // A network change during a cycle cancels it, drops its result and marks the old evidence stale.
@@ -185,7 +234,8 @@ internal static class ProtectionCoordinatorTests
 
     /// <summary>Coordinator services that touch nothing outside <paramref name="folder"/>.</summary>
     internal static CoordinatorServices FakeServices(string folder, FakeHelper helper, FakeChecks checks,
-        ClaudeDamnStateStore? stateStore = null, IGatewaySetup? gateway = null) => new()
+        ClaudeDamnStateStore? stateStore = null, IGatewaySetup? gateway = null,
+        Func<IReadOnlyList<ProcessInfo>>? findProcesses = null) => new()
     {
         Helper = helper,
         Gateway = gateway ?? new IndependentGatewayTests.FakeSetup(),
@@ -195,7 +245,7 @@ internal static class ProtectionCoordinatorTests
         Logger = new ClaudeDamnLogger(Path.Combine(folder, "audit.log")),
         Accounts = new AccountSlotManager(Path.Combine(folder, "accounts-home"), Path.Combine(folder, "claude-data"),
             stopClaudeOverride: () => true, startClaudeOverride: () => true, stopCliOverride: () => true),
-        FindClaudeProcesses = () => Array.Empty<ProcessInfo>(),
+        FindClaudeProcesses = findProcesses ?? (() => Array.Empty<ProcessInfo>()),
         WatchSystem = false,
         CheckUpdatesOnStart = false
     };
@@ -204,11 +254,11 @@ internal static class ProtectionCoordinatorTests
     {
         private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("cdg-coordinator-");
 
-        public Fixture()
+        public Fixture(Func<IReadOnlyList<ProcessInfo>>? findProcesses = null)
         {
             StateStore = new ClaudeDamnStateStore(Path.Combine(_folder.FullName, "state.json"));
             Coordinator = new ProtectionCoordinator(new SilentPrompt(), Dispatcher.CurrentDispatcher,
-                FakeServices(_folder.FullName, Helper, Checks, StateStore));
+                FakeServices(_folder.FullName, Helper, Checks, StateStore, findProcesses: findProcesses));
         }
 
         public FakeHelper Helper { get; } = new();
@@ -231,6 +281,7 @@ internal static class ProtectionCoordinatorTests
 
         public IReadOnlyList<(string Command, string? TimezoneId)> Calls => _calls;
         public List<string> Commands => _calls.Select(c => c.Command).ToList();
+        public Queue<HelperCallResult> Reads { get; } = new();
         public string? FailCommand { get; set; }
         public void Clear() => _calls.Clear();
 
@@ -239,6 +290,7 @@ internal static class ProtectionCoordinatorTests
             int? timeoutMs = null, CancellationToken cancellationToken = default)
         {
             _calls.Add((command, timezoneId));
+            if (command == "status" && Reads.TryDequeue(out var reply)) return Task.FromResult(reply);
             if (command == FailCommand) return Task.FromResult(new HelperCallResult(false, "模拟助手失败", "unknown"));
             return Task.FromResult(new HelperCallResult(true, "ok", "off"));
         }

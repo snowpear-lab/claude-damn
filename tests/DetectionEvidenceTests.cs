@@ -24,6 +24,28 @@ internal static class DetectionEvidenceTests
     {
         void Check(bool condition, string message) { if (!condition) failures.Add(message); }
         var config = new ClaudeDamnConfig();
+        foreach (var (status, body, validV4) in new[]
+        {
+            (403, "ip=1.1.1.1\nloc=US", false), (200, "<html>unavailable</html>", false),
+            (200, "ip=invalid\nloc=US", false), (200, "ip=10.1.1.1\nloc=US", false),
+            (200, "ip=1.1.1.1\nloc=XX", false), (200, "ip=::1\nloc=US", false),
+            (200, "ip=2001:db8::1\nloc=US", false),
+            (200, "ip=1.1.1.1\nloc=Unknown", false), (200, "ip=1.1.1.1\nloc=US", true)
+        })
+        {
+            using var client = new HttpClient(new MockHttpHandler(_ => new HttpResponseMessage((HttpStatusCode)status)
+                { Content = new StringContent(body) }));
+            var v6 = await WindowsEnvironmentProbe.TryGetCloudflareTraceAsync(client, AddressFamily.InterNetworkV6, default);
+            var v4 = await WindowsEnvironmentProbe.TryGetCloudflareTraceAsync(client, AddressFamily.InterNetwork, default);
+            Check(v6.Ip == "" && v6.Detail.Contains("返回的地址不是 IPv6") == validV4 && (v4.Ip == "1.1.1.1") == validV4,
+                $"出口证据须来自成功且有效的响应，HTTP {status} {body}");
+        }
+        using (var client = new HttpClient(new MockHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent("ip=2606:4700:4700::1111\nloc=US") })))
+        {
+            var trace = await WindowsEnvironmentProbe.TryGetCloudflareTraceAsync(client, AddressFamily.InterNetworkV6, default);
+            Check(trace.Ip == "2606:4700:4700::1111" && trace.Country == "US", "有效公网 IPv6 出口应保留");
+        }
         Check(!config.TcpOnlyEnabled && !JsonSerializer.Deserialize<ClaudeDamnConfig>("{}")!.TcpOnlyEnabled,
             "新旧配置默认不启用 TCP-only");
         var healthy = await new ExtendedFakeProbe().CaptureNetworkAsync(config, Array.Empty<ProcessInfo>(), true, default);
@@ -160,6 +182,14 @@ internal static class DetectionEvidenceTests
             check.Detail.LastIndexOf("本轮检查超时", StringComparison.Ordinal)),
             "连续超时不得重复拼接旧证据前缀");
         var singleFailed = EvidenceFreshness.AfterSingleCheckFailure(beforeTimeout, ClaudeDamnCheckIds.Asn, 25_001, true);
+        foreach (var critical in new[] { ClaudeDamnCheckIds.HelperService, ClaudeDamnCheckIds.FirewallReadiness,
+                     ClaudeDamnCheckIds.ActiveConnections })
+        {
+            var lost = EvidenceFreshness.AfterSingleCheckFailure(beforeTimeout, critical, 25_001, true);
+            Check(!ProtectionPolicyEvaluator.EvaluateLaunchGate(lost, false, false).Allowed &&
+                  lost.BlockingFailures.Any(c => c.Id == critical && c.Status == CheckStatus.Unknown),
+                $"{critical} 复检超时不能沿用上次通过时的非阻断标记");
+        }
         Check(singleFailed.Checks.Single(check => check.Id == ClaudeDamnCheckIds.Asn).Status == CheckStatus.Unknown &&
               singleFailed.Checks.Single(check => check.Id == ClaudeDamnCheckIds.EgressIp).Status == CheckStatus.Ok &&
               ProtectionPolicyEvaluator.EvaluateLaunchGate(singleFailed, false, false).Allowed &&
@@ -274,6 +304,14 @@ internal static class DetectionEvidenceTests
         var enabled = await executor.EnableTcpOnlyAsync(group);
         Check(enabled.State == "active", "TCP-only 应能创建并读回规则");
         var expectedRule = firewall.Rules.Single();
+        var reads = firewall.Reads;
+        var combined = executor.QueryFirewallGroupStatus("claude-damn.synthetic");
+        Check(firewall.Reads == reads + 1 && combined is { ActiveRuleCount: 0, TcpOnly.State: "active" },
+            "助手状态应一次读取两组规则，不得把 UDP 规则计入急停规则");
+        firewall.Rules.Add(expectedRule with { Group = "claude-damn.synthetic" });
+        var separate = executor.QueryFirewallGroupStatus("claude-damn.synthetic");
+        Check(separate is { ActiveRuleCount: 1, TcpOnly.State: "active" }, "跨组同名规则必须隔离统计");
+        firewall.Rules.RemoveAt(1);
         Check(expectedRule.LocalUsers.StartsWith("O:LSD:(A;;CC;;;", StringComparison.Ordinal),
             "TCP-only 托管规则 LocalUserAuthorizedList 必须带 O:LS 属主前缀");
         Check(expectedRule.Protocol == 17 && expectedRule.Profiles == 7 && expectedRule.RemotePorts == "*" && !expectedRule.InterfaceRestricted,
@@ -763,8 +801,13 @@ internal static class DetectionEvidenceTests
         public List<FirewallRuleEvidence> Rules { get; } = new();
         public bool Readable { get; set; } = true;
         public bool Effective { get; set; } = true;
-        public FirewallPolicyEvidence Read(string group) => new(Readable, Effective,
-            Rules.Where(rule => rule.Group == group).ToArray(), "synthetic policy");
+        public int Reads { get; private set; }
+        public FirewallPolicyEvidence Read(string group, string? additionalGroup = null)
+        {
+            Reads++;
+            return new(Readable, Effective,
+                Rules.Where(rule => rule.Group == group || rule.Group == additionalGroup).ToArray(), "synthetic policy");
+        }
         // Append without auto-dedup to expose duplicate-name issues if caller forgets to remove first
         public bool DropAdds { get; set; }
         public void Add(FirewallRuleEvidence rule) { if (!DropAdds) Rules.Add(rule); }
@@ -791,7 +834,7 @@ internal static class DetectionEvidenceTests
         public void Dispose() => Directory.Delete(_root, true);
     }
 
-    private sealed class SyntheticNativeApi : INativeNetworkApi
+    internal sealed class SyntheticNativeApi : INativeNetworkApi
     {
         public uint TableError { get; set; }
         public bool Empty { get; set; }

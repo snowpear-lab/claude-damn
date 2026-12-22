@@ -6,7 +6,7 @@ using CommunityToolkit.Mvvm.Input;
 namespace ClaudeDamn.App.Shell.Pages;
 
 internal sealed record ProtectionSummary(bool Wfp, bool TcpOnly, bool Loopback,
-    string WfpStatus, string TcpStatus, string LoopbackStatus);
+    string WfpStatus, string TcpStatus, string LoopbackStatus, string TcpTitle);
 
 internal sealed partial class SettingsViewModel
 {
@@ -38,13 +38,19 @@ internal sealed partial class SettingsViewModel
                 _ => "待核验"
             };
             wfp = state.Monitor?.Caption(ClaudeDamnCheckIds.WfpPolicy, wfp) ?? "等待检查";
-            var tcp = config.TcpOnlyEnabled
-                ? state.Monitor?.ProtectionStatus(ClaudeDamnCheckIds.TcpOnlyPolicy).Text ?? "等待检查"
-                : network?.TcpOnlyState == "active" ? "规则仍生效" : "未开启";
+            var tcp = network?.TcpOnlyState == "active" ? "规则仍生效" : "未开启";
+            if (config.TcpOnlyEnabled || config.IndependentGatewayEnabled)
+            {
+                var source = state.Presented?.Checks.FirstOrDefault(c => c.Id == ClaudeDamnCheckIds.TcpOnlyPolicy)
+                    ?.Evidence.GetValueOrDefault("udp_source");
+                tcp = source == (config.TcpOnlyEnabled ? "tcp-only" : "gateway-wfp") && state.Monitor != null
+                    ? state.Monitor.ProtectionStatus(ClaudeDamnCheckIds.TcpOnlyPolicy).Text : "等待检查";
+            }
             var loopback = reason is not null ? reason + "关闭" :
                 !config.WfpStrictEnabled ? "需先开启 WFP" : config.WfpAllowLoopback ? "允许本机服务" : "限制本机服务";
             return new(config.WfpStrictEnabled, config.TcpOnlyEnabled, config.WfpAllowLoopback,
-                reason is null ? wfp : $"{reason} · {wfp}", tcp, loopback);
+                reason is null ? wfp : $"{reason} · {wfp}", tcp, loopback,
+                config.IndependentGatewayEnabled ? "额外 UDP 阻断" : "仅限 TCP");
         }
     }
 

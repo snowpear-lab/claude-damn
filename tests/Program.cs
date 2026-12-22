@@ -11,6 +11,40 @@ using ClaudeDamn.App;
 using ClaudeDamn.Core;
 using ClaudeDamn.Helper;
 
+if (args is ["--check-gateway-score"])
+{
+    var settings = new ClaudeDamnConfigStore().Load();
+    if (!settings.IndependentGatewayEnabled || settings.IpReputation is null) return 2;
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+    // Exercise a cold lookup without reading or modifying the user's reputation cache.
+    using var directClient = new HttpClient(new MockHttpHandler(_ => throw new InvalidOperationException("Unexpected direct request")));
+    var liveCache = Path.Combine(Path.GetTempPath(), $"cdg-live-ip-{Guid.NewGuid():N}.json");
+    try
+    {
+        var liveProbe = new WindowsEnvironmentProbe(ipReputationService: new(directClient, liveCache));
+        var live = new ClaudeDamnCheckEngine(liveProbe, new WindowsProcessInspector());
+        var initial = await live.RunAsync(settings, false, timeout.Token);
+        var latest = await live.RunAsync(settings, false, timeout.Token);
+        var first = new MonitorSnapshot(initial, settings);
+        var monitor = new MonitorSnapshot(latest, settings);
+        var quality = new ClaudeDamn.App.Shell.Pages.StatusIpQuality(monitor, null);
+        Console.WriteLine($"Gateway ready={latest.Network.IndependentGateway?.Ready}, quality={quality.Points}, {quality.Caption}, {quality.Description}");
+        foreach (var check in latest.Checks)
+            Console.WriteLine($"{check.Id} {check.Status} {check.Evidence.GetValueOrDefault("collection_state")} cached={check.IsCached}");
+        return first.IpQualityPoint != null && first.IpQualityPoint == monitor.IpQualityPoint && File.Exists(liveCache) &&
+            latest.Checks.Any(c => ClaudeDamnCheckIds.IpReputationIds.Contains(c.Id) && c.IsCached) ? 0 : 1;
+    }
+    finally { File.Delete(liveCache); }
+}
+
+if (args is ["--check-gateway-domain"])
+{
+    using var client = ManagedGateway.ReadProfile().CreateProbeClient();
+    var domainProbe = await IndependentGateway.ProbeDomainAsync(client, CancellationToken.None);
+    Console.WriteLine($"{GatewayDomainProbe.Host}: HTTP {domainProbe.HttpStatus} {domainProbe.Error}");
+    return domainProbe.Responded ? 0 : 1;
+}
+
 if (args is ["--detect-gateway"])
 {
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(9));
@@ -982,8 +1016,10 @@ var smNoClaudeFail = smFailReport with { ProtectedProcesses = Array.Empty<Proces
 var decStayNoClaude = ProtectionPolicyEvaluator.Evaluate(smNoClaudeFail, currentlyBlocked: true, ignoreWebRtc: false, allowClearBlock: false);
 Assert(decStayNoClaude.Action == ProtectionAction.StayBlocked, "已阻断时 Claude 退出不得自动解除阻断", failures);
 
-var decStayLightTick = ProtectionPolicyEvaluator.Evaluate(smHealthyReport, currentlyBlocked: true, ignoreWebRtc: false, allowClearBlock: false);
+var decStayLightTick = ProtectionPolicyEvaluator.Evaluate(smHealthyReport with { ProtectedProcesses = [] }, currentlyBlocked: true, ignoreWebRtc: false, allowClearBlock: false);
 Assert(decStayLightTick.Action == ProtectionAction.StayBlocked, "已阻断时轻量巡检未显式点击恢复不得自动解除阻断", failures);
+Assert(ProtectionPolicyEvaluator.Evaluate(smHealthyReport, true, false).Action == ProtectionAction.EnforceExistingBlockTerminateOnly,
+    "已阻断期间重新启动 Claude 即使检查已通过也须执行原有锁定，等待手动解除", failures);
 
 var decEnforceRelaunch = ProtectionPolicyEvaluator.Evaluate(smFailReport, currentlyBlocked: true, ignoreWebRtc: false, allowClearBlock: false);
 Assert(decEnforceRelaunch.Action == ProtectionAction.EnforceExistingBlockTerminateOnly, "已阻断期间 Claude 重新启动且仍异常应再次终止", failures);
@@ -1111,6 +1147,18 @@ Assert(dnsRetest.Checks.Any(c => c.Id == ClaudeDamnCheckIds.Dns && c.Detail.Cont
 _ = await singleEngine.RunSingleCheckAsync(dnsRetest, ClaudeDamnCheckIds.WebRtc, new ClaudeDamnConfig(), CancellationToken.None);
 Assert(singleStubProbe.FullCaptureCount == 1 && singleStubProbe.SingleCaptureCount == 2 && singleBrowserProbe.ProbeCount == 2,
     "单项复检 WebRTC 应仅通过单检路径并触发一次浏览器 ICE 探测", failures);
+singleStubProbe.ExitIp = "198.51.100.42";
+var switchedExit = await singleEngine.RunSingleCheckAsync(dnsRetest, ClaudeDamnCheckIds.EgressIp, new(), default);
+Assert(singleStubProbe.FullCaptureCount == 2 && singleBrowserProbe.ProbeCount == 3 &&
+    switchedExit.Network.ExitIp == singleStubProbe.ExitIp &&
+    switchedExit.Checks.Single(c => c.Id == ClaudeDamnCheckIds.WebRtc).Status == CheckStatus.Ok,
+    "单项复检切换出口后必须重新采集 STUN 和 ICE，不能把上次出口判为泄露", failures);
+singleStubProbe.ExitIp = "198.51.100.43";
+var rejectedExit = await singleEngine.RunSingleCheckAsync(switchedExit, ClaudeDamnCheckIds.EgressIp,
+    new(ExpectedExitIp: switchedExit.Network.ExitIp), default);
+Assert(singleBrowserProbe.ProbeCount == 3 && rejectedExit.BlockingFailures.Any(c => c.Id == ClaudeDamnCheckIds.EgressIp) &&
+    rejectedExit.Checks.Single(c => c.Id == ClaudeDamnCheckIds.WebRtc).Status != CheckStatus.Fail,
+    "新出口不符合策略时应拦截出口，不能继续探测或将旧 STUN 误判为泄露", failures);
 
 // =========================================================================
 // 12. IpReputationService.BuildRequestUrl & WebRtcPolicy Config/Diagnostics
@@ -2130,6 +2178,7 @@ await DetectionEvidenceTests.RunAsync(failures);
 await ProtectionCoordinatorTests.RunAsync(failures);
 await StatusViewTests.RunAsync(failures);
 await IpCrossCheckTests.RunAsync(failures);
+await GatewayReputationTests.RunAsync(failures);
 await ChecksViewTests.RunAsync(failures);
 await SettingsViewTests.RunAsync(failures);
 await ToolsViewTests.RunAsync(failures);
@@ -2479,6 +2528,7 @@ sealed class FakeHelperExecutor : IHelperSystemExecutor
 
 sealed class CountingSingleCheckProbe : IEnvironmentProbe, ISingleCheckProbe
 {
+    public string ExitIp { get; set; } = "203.0.113.10";
     public int FullCaptureCount { get; private set; }
     public int SingleCaptureCount { get; private set; }
     public string LastSingleCheckId { get; private set; } = string.Empty;
@@ -2496,12 +2546,12 @@ sealed class CountingSingleCheckProbe : IEnvironmentProbe, ISingleCheckProbe
             "Wintun",
             "198.18.0.1",
             "198.18.0.2",
-            "203.0.113.10",
+            ExitIp,
             "US",
             string.Empty,
             string.Empty,
             new[] { "198.18.0.2" },
-            new[] { new StunResult("stun.cloudflare.com", 3478, "ok", "203.0.113.10", "ok") },
+            new[] { new StunResult("stun.cloudflare.com", 3478, "ok", ExitIp, "ok") },
             Array.Empty<string>(),
             false,
             config.EffectiveClaudeDomains.ToDictionary(domain => domain, domain => domain == "api.anthropic.com" ? "401" : "200"),
@@ -2525,6 +2575,8 @@ sealed class CountingSingleCheckProbe : IEnvironmentProbe, ISingleCheckProbe
     {
         SingleCaptureCount++;
         LastSingleCheckId = checkId;
+        if (checkId == ClaudeDamnCheckIds.EgressIp)
+            return Task.FromResult(previous with { ExitIp = ExitIp });
         var updated = string.Equals(checkId, ClaudeDamnCheckIds.Dns, StringComparison.OrdinalIgnoreCase)
             ? previous with { ResolvedClaudeIps = NextDnsIps, DnsProbeDetail = "单项复检完成" }
             : previous;

@@ -26,11 +26,30 @@ public sealed class IpReputationService
         _maxCacheBytes = Math.Max(256, maxCacheBytes);
     }
 
-    public async Task<(IpReputationRecord? Record, string Error)> LookupAsync(
+    internal IpReputationService WithClient(HttpClient client) => new(client, _cachePath, _maxCacheBytes);
+
+    private static string CacheKey(string exitIp, IpReputationConfig config) =>
+        config.UseBuiltInSources ? $"multi-v1|{exitIp}" : $"{config.Url}|{exitIp}";
+
+    public Task<(IpReputationRecord? Record, string Error)> LookupAsync(
         string exitIp,
         IpReputationConfig config,
         DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        LookupAsync(exitIp, config, nowUtc, cancellationToken, deferCacheWrite: false);
+
+    internal void StoreVerified(string exitIp, IpReputationConfig config, IpReputationRecord record)
+    {
+        var cache = ReadCache();
+        var key = CacheKey(exitIp, config);
+        if (cache.TryGetValue(key, out var previous) && previous?.CheckedAt >= record.CheckedAt) return;
+        cache[key] = record;
+        WriteCache(cache);
+    }
+
+    internal async Task<(IpReputationRecord? Record, string Error)> LookupAsync(
+        string exitIp, IpReputationConfig config, DateTimeOffset nowUtc, CancellationToken cancellationToken,
+        bool deferCacheWrite)
     {
         if (string.IsNullOrWhiteSpace(exitIp))
         {
@@ -44,7 +63,7 @@ public sealed class IpReputationService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var cacheKey = config.UseBuiltInSources ? $"multi-v1|{exitIp}" : $"{config.Url}|{exitIp}";
+        var cacheKey = CacheKey(exitIp, config);
         var cache = ReadCache();
         cache.TryGetValue(cacheKey, out var cached);
         if (cached is not null)
@@ -55,51 +74,56 @@ public sealed class IpReputationService
             }
         }
 
-        var fetched = config.UseBuiltInSources
+        var (fetched, failure) = config.UseBuiltInSources
             ? await CrossCheckAsync(exitIp, config, nowUtc, cancellationToken)
             : await FetchFromProviderAsync(exitIp, config.Url, config.Key, nowUtc, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (fetched is null)
         {
-            if (cached is not null)
-            {
-                return (null, "信誉缓存已过期且本次数据源刷新失败");
-            }
-
-            return (null, "信誉数据源探测失败或未返回可用数据");
+            return (null, (cached is null ? "信誉查询失败，" : "信誉缓存已过期，刷新失败，") + failure);
         }
 
-        cache[cacheKey] = fetched;
-        WriteCache(cache);
+        if (!deferCacheWrite)
+        {
+            cache[cacheKey] = fetched;
+            WriteCache(cache);
+        }
         return (fetched, string.Empty);
     }
 
     internal static bool IsFresh(IpReputationRecord record, IpReputationConfig config, DateTimeOffset now)
     {
+        if (!HasReading(record) || record.Score is < 0 or > 100 || record.BlacklistCount is < 0) return false;
         var ttl = TimeSpan.FromHours(Math.Clamp(config.EffectiveCacheHours, 1, 2160));
         if (record.Sources is { Count: < 3 }) ttl = TimeSpan.FromMinutes(15);
         return now >= record.CheckedAt && now - record.CheckedAt < ttl;
     }
 
+    private static bool HasReading(IpReputationRecord record) =>
+        record.Score != null || record.IsProxy != null || record.IsVpn != null || record.IsTor != null ||
+        record.IsHosting != null || record.BlacklistCount != null || record.Sources is { Count: > 0 };
+
     private const string ProxyCheck = "https://proxycheck.io/v3/{ip}";
     private const string IpLocate = "https://iplocate.io/api/lookup/{ip}";
 
-    private async Task<IpReputationRecord?> CrossCheckAsync(
+    private async Task<(IpReputationRecord? Record, string Error)> CrossCheckAsync(
         string ip, IpReputationConfig config, DateTimeOffset now, CancellationToken token)
     {
-        if (!System.Net.IPAddress.TryParse(ip, out _)) return null;
-        var records = await Task.WhenAll(
+        if (!System.Net.IPAddress.TryParse(ip, out _)) return (null, "出口 IP 格式无效");
+        var replies = await Task.WhenAll(
             FetchFromProviderAsync(ip, config.Url, config.Key, now, token),
             FetchFromProviderAsync(ip, ProxyCheck, "", now, token),
             FetchFromProviderAsync(ip, IpLocate, "", now, token));
         var names = new[] { "IPQuery", "ProxyCheck", "IPLocate" };
+        var records = replies.Select(reply => reply.Record).ToArray();
         var sources = new List<IpSourceReading>();
         for (var i = 0; i < records.Length; i++)
         {
             if (records[i] is { } r)
                 sources.Add(new(names[i], r.Score, r.IsProxy, r.IsVpn, r.IsTor, r.IsHosting));
         }
-        if (sources.Count == 0) return null;
+        if (sources.Count == 0)
+            return (null, string.Join(" · ", replies.Select((reply, i) => $"{names[i]} {reply.Error}")));
 
         // Keep the primary reading. A missing field can be filled only by unambiguous secondary data.
         bool? Flag(Func<IpSourceReading, bool?> field)
@@ -108,9 +132,9 @@ public sealed class IpReputationService
             var values = sources.Select(field).OfType<bool>().Distinct().ToArray();
             return values.Length == 1 ? values[0] : null;
         }
-        return new(now, records[0]?.Score ?? records[1]?.Score, records[0]?.Level,
+        return (new(now, records[0]?.Score ?? records[1]?.Score, records[0]?.Level,
             Flag(s => s.Proxy), Flag(s => s.Vpn), Flag(s => s.Tor), Flag(s => s.Hosting),
-            records[0]?.BlacklistCount, sources);
+            records[0]?.BlacklistCount, sources), "");
     }
 
     public static string? BuildRequestUrl(string templateUrl, string exitIp)
@@ -149,7 +173,7 @@ public sealed class IpReputationService
         return fullUrl;
     }
 
-    private async Task<IpReputationRecord?> FetchFromProviderAsync(
+    private async Task<(IpReputationRecord? Record, string Error)> FetchFromProviderAsync(
         string exitIp,
         string template,
         string key,
@@ -161,7 +185,7 @@ public sealed class IpReputationService
             var fullUrl = BuildRequestUrl(template, exitIp);
             if (string.IsNullOrEmpty(fullUrl))
             {
-                return null;
+                return (null, "接口地址无效");
             }
 
             using var request = new HttpRequestMessage(HttpMethod.Get, fullUrl);
@@ -176,29 +200,47 @@ public sealed class IpReputationService
             using var response = await _httpClient.SendAsync(request, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
-                return null;
+                return (null, (int)response.StatusCode switch
+                {
+                    429 => "请求过于频繁（429）",
+                    401 or 403 => $"访问被拒绝（{(int)response.StatusCode}）",
+                    var code => $"HTTP {code}"
+                });
             }
 
             var body = await response.Content.ReadAsStringAsync(timeout.Token);
             if (string.IsNullOrWhiteSpace(body))
             {
-                return null;
+                return (null, "响应为空");
             }
 
             using var doc = JsonDocument.Parse(body);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
-                return null;
+                return (null, "响应格式无效");
             }
 
             var root = doc.RootElement;
-            if (template is not (IpReputationConfig.DefaultFreeUrl or ProxyCheck or IpLocate))
-                return NormalizePayload(root, nowUtc);
-            return ParseBuiltIn(root, template, exitIp, nowUtc);
+            if (root.TryGetProperty("ip", out var address) &&
+                (address.ValueKind != JsonValueKind.String || address.GetString() != exitIp))
+                return (null, "响应 IP 与出口不符");
+            if ((root.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.False) ||
+                (root.TryGetProperty("status", out var state) && state.ValueKind == JsonValueKind.String &&
+                 state.GetString()?.ToLowerInvariant() is "error" or "failed" or "fail" or "denied"))
+                return (null, "接口拒绝查询");
+            var record = template is IpReputationConfig.DefaultFreeUrl or ProxyCheck or IpLocate
+                ? ParseBuiltIn(root, template, exitIp, nowUtc)
+                : NormalizePayload(root, nowUtc);
+            return record != null && HasReading(record) ? (record, "") : (null, "未返回有效信誉字段");
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return null;
+            return (null, "请求超时");
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Do not include provider bodies, URLs, API keys or raw exception messages.
+            return (null, ex is JsonException or InvalidOperationException ? "响应格式无效" : "连接失败");
         }
     }
 
@@ -228,15 +270,16 @@ public sealed class IpReputationService
         var flat = new List<(string Name, JsonElement Value)>();
         FlattenObject(root, flat, maxDepth: 3);
 
-        var score = FindNumber(flat, "fraud_score", "fraudscore", "risk_score", "riskscore", "score", "threat_score", "threatscore");
-        var level = FindText(flat, "risk_level", "risklevel", "level", "verdict", "ai_verdict");
+        var score = FindNumber(flat, "fraud_score", "risk_score", "score", "threat_score", "ip_risk_score");
+        var level = FindText(flat, "risk_level", "level", "verdict", "ai_verdict");
         var isProxy = FindBool(flat, "is_proxy", "proxy", "is_residential_proxy", "residential_proxy", "residential_proxy_access");
         var isVpn = FindBool(flat, "is_vpn", "vpn", "is_anonymous_vpn", "anonymous_vpn", "privacy");
         var isTor = FindBool(flat, "is_tor", "tor", "is_tor_exit", "tor_exit");
         var isHosting = FindBool(flat, "is_datacenter", "datacenter", "is_hosting", "hosting", "is_cloud", "cloud", "is_server", "server");
         var blacklist = FindNumber(flat, "blacklist", "blacklists", "blacklist_count", "dnsbl", "abuse_score", "abuse_confidence_score");
 
-        return new IpReputationRecord(nowUtc, score, level, isProxy, isVpn, isTor, isHosting, blacklist);
+        return new IpReputationRecord(nowUtc, score is >= 0 and <= 100 ? score : null,
+            level, isProxy, isVpn, isTor, isHosting, blacklist is >= 0 ? blacklist : null);
     }
 
     private static void FlattenObject(JsonElement element, List<(string Name, JsonElement Value)> output, int maxDepth)
@@ -254,110 +297,59 @@ public sealed class IpReputationService
             }
             else
             {
-                output.Add((prop.Name, prop.Value));
+                output.Add((prop.Name.Replace("_", "").Replace("-", ""), prop.Value));
             }
+        }
+    }
+
+    // Accept snake_case and camelCase, but never match arbitrary suffixes such
+    // as "indicator" for "tor" or "abuse_confidence_score" for "score".
+    private static IEnumerable<JsonElement> Values(IReadOnlyList<(string Name, JsonElement Value)> props, string[] names)
+    {
+        foreach (var target in names)
+        {
+            var normalized = target.Replace("_", "");
+            foreach (var (name, value) in props)
+                if (string.Equals(name, normalized, StringComparison.OrdinalIgnoreCase)) yield return value;
         }
     }
 
     private static double? FindNumber(IReadOnlyList<(string Name, JsonElement Value)> props, params string[] names)
     {
-        foreach (var exact in new[] { true, false })
+        foreach (var value in Values(props, names))
         {
-            foreach (var target in names)
-            {
-                foreach (var (name, value) in props)
-                {
-                    var matched = exact
-                        ? string.Equals(name, target, StringComparison.OrdinalIgnoreCase)
-                        : name.EndsWith(target, StringComparison.OrdinalIgnoreCase);
-                    if (!matched)
-                    {
-                        continue;
-                    }
-
-                    if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) &&
-                        !double.IsNaN(number) && !double.IsInfinity(number))
-                    {
-                        return number;
-                    }
-
-                    if (value.ValueKind == JsonValueKind.String &&
-                        double.TryParse(value.GetString()?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
-                        !double.IsNaN(parsed) && !double.IsInfinity(parsed))
-                    {
-                        return parsed;
-                    }
-                }
-            }
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number))
+                return number;
+            if (value.ValueKind == JsonValueKind.String &&
+                double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
+                double.IsFinite(parsed)) return parsed;
         }
-
         return null;
     }
 
     private static string? FindText(IReadOnlyList<(string Name, JsonElement Value)> props, params string[] names)
     {
-        foreach (var exact in new[] { true, false })
+        foreach (var value in Values(props, names))
         {
-            foreach (var target in names)
-            {
-                foreach (var (name, value) in props)
-                {
-                    var matched = exact
-                        ? string.Equals(name, target, StringComparison.OrdinalIgnoreCase)
-                        : name.EndsWith(target, StringComparison.OrdinalIgnoreCase);
-                    if (!matched || value.ValueKind != JsonValueKind.String)
-                    {
-                        continue;
-                    }
-
-                    var text = Regex.Replace(value.GetString() ?? string.Empty, @"[\r\n\x00-\x1f\x7f]", " ").Trim();
-                    if (text.Length > 40)
-                    {
-                        text = text[..40];
-                    }
-
-                    if (!string.IsNullOrEmpty(text))
-                    {
-                        return text;
-                    }
-                }
-            }
+            if (value.ValueKind != JsonValueKind.String) continue;
+            var text = Regex.Replace(value.GetString() ?? "", @"[\x00-\x1f\x7f]", " ").Trim();
+            if (text.Length != 0) return text.Length <= 40 ? text : text[..40];
         }
-
         return null;
     }
 
     private static bool? FindBool(IReadOnlyList<(string Name, JsonElement Value)> props, params string[] names)
     {
-        foreach (var exact in new[] { true, false })
+        foreach (var value in Values(props, names))
         {
-            foreach (var target in names)
-            {
-                foreach (var (name, value) in props)
-                {
-                    var matched = exact
-                        ? string.Equals(name, target, StringComparison.OrdinalIgnoreCase)
-                        : name.EndsWith(target, StringComparison.OrdinalIgnoreCase);
-                    if (!matched)
-                    {
-                        continue;
-                    }
-
-                    if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                    {
-                        return value.GetBoolean();
-                    }
-
-                    if (value.ValueKind == JsonValueKind.String)
-                    {
-                        var normalized = value.GetString()?.Trim().ToLowerInvariant();
-                        if (normalized is "true" or "yes" or "1") return true;
-                        if (normalized is "false" or "no" or "0") return false;
-                    }
-                }
-            }
+            if (value.ValueKind is JsonValueKind.True or JsonValueKind.False) return value.GetBoolean();
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var flag) && flag is 0 or 1)
+                return flag == 1;
+            if (value.ValueKind != JsonValueKind.String) continue;
+            var normalized = value.GetString()?.Trim().ToLowerInvariant();
+            if (normalized is "true" or "yes" or "1") return true;
+            if (normalized is "false" or "no" or "0") return false;
         }
-
         return null;
     }
 

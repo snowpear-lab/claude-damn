@@ -63,11 +63,11 @@
                         <Border BorderBrush="{StaticResource ShellDividerBrush}" BorderThickness="1,0" Padding="20,0">
                             <DockPanel>
                                 <ui:ToggleSwitch DockPanel.Dock="Right" VerticalAlignment="Center"
-                                    AutomationProperties.Name="仅限 TCP" IsChecked="{Binding Quick.TcpOnly, Mode=OneWay}"
+                                    AutomationProperties.Name="{Binding Quick.TcpTitle}" IsChecked="{Binding Quick.TcpOnly, Mode=OneWay}"
                                     Command="{Binding ToggleProtectionCommand}" CommandParameter="TcpOnly"
-                                    ToolTip="单独阻断 Claude 的出站 UDP，可能影响通话和 QUIC"/>
+                                    ToolTip="单独添加 Windows 防火墙规则，阻断 Claude 出站 UDP。关闭此开关不会移除网关的 WFP 限制。"/>
                                 <StackPanel>
-                                    <TextBlock Text="仅限 TCP" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Quick.TcpTitle}" FontWeight="SemiBold"/>
                                     <TextBlock Text="{Binding Quick.TcpStatus}" Style="{StaticResource ShellCaption}" Margin="0,3,0,0"/>
                                 </StackPanel>
                             </DockPanel>

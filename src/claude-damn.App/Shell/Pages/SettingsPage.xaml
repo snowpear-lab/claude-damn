@@ -186,7 +186,7 @@
                             <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.TcpOnly}" AutomationProperties.Name="Claude TCP-only"/>
                             <StackPanel>
                                 <TextBlock Text="Claude TCP-only" Style="{StaticResource RowTitle}"/>
-                                <TextBlock Text="阻断 Claude 全部出站 UDP，独立于 WFP。启用时关闭现有 Claude 会话，可能影响通话等实时功能；缺少生效证据会阻止启动。" Style="{StaticResource RowHint}"/>
+                                <TextBlock Text="额外添加 Windows 防火墙规则，阻断 Claude 出站 UDP。独立网关已有 WFP 限制。开启时会关闭现有 Claude 会话，可能影响通话。规则未通过核验时会阻止启动。" Style="{StaticResource RowHint}"/>
                             </StackPanel>
                         </DockPanel>
                         <Border Style="{StaticResource RowDivider}"/>

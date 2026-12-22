@@ -165,6 +165,13 @@ internal static class ChecksComposer
             Add("目标地区", config.ExpectedExitCountry);
             Field("source", "查询来源");
         }
+        else if (check.Id == ClaudeDamnCheckIds.TcpOnlyPolicy)
+        {
+            var gateway = check.Evidence.GetValueOrDefault("udp_source") == "gateway-wfp";
+            Add("核验来源", gateway ? "独立网关 WFP 规则" : "Windows 防火墙 UDP 阻断规则");
+            Field("enabled", "启用额外规则");
+            Field("verification", "核验范围");
+        }
         else if (ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id))
         {
             Field("cross_check", "交叉验证");
@@ -179,6 +186,10 @@ internal static class ChecksComposer
             Field("gateway", "默认网关");
             Field("gateway_ready", "网关就绪");
             Field("servers", "DNS 服务器");
+            Field("domain_target", "探测域名");
+            Field("domain_path", "连接方式");
+            Field("domain_response", "网站响应");
+            Field("dns_scope", "核验范围");
             Field("exit_ipv6", "IPv6 出口");
             Field("current_win", "系统时区");
             Field("exit_win", "出口时区");

@@ -6,14 +6,20 @@ public sealed record GatewayFlow(Guid Session, DateTimeOffset At, long Attempts,
     long Errors, long Upload, long Download, long? ConnectMs, IReadOnlyList<GatewayEvent> Events,
     string Upstream = "", GatewayHealth? Health = null, int Reconnects = 0, int[]? ClientPorts = null);
 
+public sealed record GatewayDomainProbe(DateTimeOffset CheckedAt, int? HttpStatus, string Error = "")
+{
+    public const string Host = "claude.ai";
+    public bool Responded => HttpStatus is >= 100 and <= 599;
+}
+
 public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", string Country = "", Guid Session = default,
-    long? ProbeMs = null, DateTimeOffset? CheckedAt = null)
+    long? ProbeMs = null, DateTimeOffset? CheckedAt = null, GatewayDomainProbe? Domain = null)
 {
     public const string UpdateHelper = "当前助手不支持网关断线保护，请更新并重启管理员助手。";
 
     public bool IsFresh(DateTimeOffset now) => CheckedAt is { } at && at <= now && now - at <= TimeSpan.FromSeconds(45);
 
     public bool MatchesPolicy(ClaudeDamnConfig config) => Ready && ClaudeEgress.IsPublicTarget(Ip)
-        && Country.Length == 2 && Country.All(char.IsAsciiLetterUpper)
+        && WindowsEnvironmentProbe.ValidCountryCode(Country)
         && ClaudeDamnCheckEngine.IsExpectedExit(Ip, Country, config);
 }

@@ -29,6 +29,18 @@ internal static class GatewayTests
     public static async Task RunAsync(List<string> failures)
     {
         void Check(bool condition, string message) { if (!condition) failures.Add("Gateway: " + message); }
+        var instanceName = $@"Local\claude-damn.Helper.Tests.{Guid.NewGuid():N}";
+        Check(!HelperInstance.IsRunning(instanceName), "helper initially absent");
+        using (var first = HelperInstance.TryRegister(instanceName))
+        {
+            Check(first != null && HelperInstance.IsRunning(instanceName), "helper registered");
+            using var second = await Task.Run(() => HelperInstance.TryRegister(instanceName));
+            Check(second == null && HelperInstance.IsRunning(instanceName), "duplicate cannot own the gateway pipe");
+        }
+        Check(!HelperInstance.IsRunning(instanceName), "helper registration released on exit");
+        using (var restarted = HelperInstance.TryRegister(instanceName))
+            Check(restarted != null, "helper can restart after exit");
+
         await IndependentGatewayTests.RunAsync(failures);
         foreach (var host in new[] { "0.0.0.0", "proxy.example", "::1", "127.0.0.2", "8.8.8.8", "172.32.0.1" })
         {

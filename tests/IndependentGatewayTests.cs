@@ -1,5 +1,6 @@
 using System.IO;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -48,7 +49,7 @@ internal static class IndependentGatewayTests
         }
     }
 
-    private sealed class Probe(NetworkSnapshot network) : IEnvironmentProbe
+    internal sealed class Probe(NetworkSnapshot network) : IEnvironmentProbe
     {
         public Task<NetworkSnapshot> CaptureNetworkAsync(ClaudeDamnConfig config, IReadOnlyList<ProcessInfo> processes,
             bool full, CancellationToken token) => Task.FromResult(network);
@@ -198,6 +199,128 @@ internal static class IndependentGatewayTests
             unverified.Session != restored.Session, "missing WFP permit invalidates the live session immediately");
     }
 
+    private static async Task VerifyDomainAsync(Action<bool, string> check, NetworkSnapshot network, ClaudeDamnConfig config)
+    {
+        const string id = ClaudeDamnCheckIds.Dns;
+        var clock = new FakeClock();
+        var now = clock.UtcNow;
+        var health = network.IndependentGateway! with { CheckedAt = now };
+        // Observe the real .NET SOCKS handshake without ever reaching an external host.
+        using (var upstream = new TcpListener(IPAddress.Loopback, 0))
+        {
+            upstream.Start();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var token = timeout.Token;
+            using var client = new GatewayUpstream("127.0.0.1", ((IPEndPoint)upstream.LocalEndpoint).Port).CreateProbeClient();
+            var attempt = IndependentGateway.ProbeDomainAsync(client, token);
+            using var peer = await upstream.AcceptTcpClientAsync(token);
+            var stream = peer.GetStream();
+            var greeting = new byte[3];
+            await stream.ReadExactlyAsync(greeting, token);
+            check(greeting is [5, 1, 0], "domain probe uses SOCKS5");
+            await stream.WriteAsync(new byte[] { 5, 0 }, token);
+            var header = new byte[5];
+            await stream.ReadExactlyAsync(header, token);
+            check(header is [5, 1, 0, 3, 9], "SOCKS5 CONNECT passes the hostname, not an IP");
+            var destination = new byte[11];
+            await stream.ReadExactlyAsync(destination, token);
+            check(Encoding.ASCII.GetString(destination, 0, 9) == "claude.ai" && destination[9] == 1 && destination[10] == 187,
+                "proxy receives claude.ai:443");
+            await stream.WriteAsync(new byte[] { 5, 4, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
+            check(!(await attempt).Responded, "SOCKS refusal cannot satisfy the domain check");
+        }
+        using var challenge = new HttpClient(new MockHttpHandler(request =>
+        {
+            check(request.Method == HttpMethod.Head && request.RequestUri?.AbsoluteUri == "https://claude.ai/",
+                "domain check uses a fixed HTTPS target");
+            return new HttpResponseMessage(HttpStatusCode.Forbidden);
+        }));
+        var response = await IndependentGateway.ProbeDomainAsync(challenge, CancellationToken.None);
+        check(response.Responded && response.HttpStatus == 403, "HTTP challenge proves domain connectivity");
+        using var broken = new HttpClient(new MockHttpHandler(_ => throw new HttpRequestException(HttpRequestError.SecureConnectionError)));
+        var tls = await IndependentGateway.ProbeDomainAsync(broken, CancellationToken.None);
+        check(!tls.Responded && tls.Error.Contains("TLS"), "TLS failure is not a DNS verdict");
+
+        async Task<ClaudeDamnReport> Report(GatewayHealth status, bool disabled = false)
+        {
+            var observations = new Dictionary<string, CollectionObservation>(network.Observations!);
+            if (status.Domain is { } probe) observations[id] = new(probe.Responded, probe.CheckedAt, probe.Error, true);
+            var snapshot = network with { IndependentGateway = status, Observations = observations };
+            return await new ClaudeDamnCheckEngine(new Probe(snapshot), new FakeInspector(), clock)
+                .RunAsync(disabled ? config with { DisabledOptionalChecks = [id] } : config, false, CancellationToken.None);
+        }
+        var sample = response with { CheckedAt = now.AddMinutes(-1) };
+        var good = health with { Domain = sample };
+        var report = await Report(good);
+        var monitor = new MonitorSnapshot(report, config);
+        var row = monitor.Rows.Single(r => r.Check.Id == id);
+        var detail = ChecksComposer.Detail(monitor, report, config, id)!;
+        check(row.Check.Status == CheckStatus.Ok && row.Check.IsCached && row.Check.ObservedAt == sample.CheckedAt &&
+            !row.IsIssue && row.Reading.Contains("claude.ai") && !row.Check.Evidence.ContainsKey("servers") &&
+            detail.Facts.Any(f => f.Value.Contains("403")) && detail.Facts.Any(f => f.Value.Contains("Windows DNS")),
+            "independent DNS shows the actual target and scope instead of empty TUN counters");
+        foreach (var invalid in new[] { health, good with { Ready = false }, good with { CheckedAt = now.AddSeconds(-46) },
+                     good with { Domain = sample with { CheckedAt = now.AddMinutes(-31) } },
+                     good with { Domain = sample with { CheckedAt = now.AddMinutes(1) } } })
+            check((await Report(invalid)).Checks.Single(c => c.Id == id).Status == CheckStatus.Unknown,
+                "offline, missing or stale domain evidence cannot pass");
+        var failure = (await Report(health with { Domain = tls with { CheckedAt = now } })).Checks.Single(c => c.Id == id);
+        check(failure.Status == CheckStatus.Warn && !failure.Blocking && failure.Detail.Contains("TLS"),
+            "domain failure is advisory");
+        check((await Report(good, true)).Checks.Single(c => c.Id == id).Status == CheckStatus.Skip, "disabled domain check");
+    }
+
+    private static async Task VerifyUdpAsync(Action<bool, string> check, NetworkSnapshot network, ClaudeDamnConfig config)
+    {
+        const string id = ClaudeDamnCheckIds.TcpOnlyPolicy;
+        var clock = new FakeClock();
+        var now = clock.UtcNow;
+        var policy = new CollectionObservation(true, now.AddSeconds(-2));
+        var observations = new Dictionary<string, CollectionObservation>(network.Observations!)
+        {
+            [ClaudeDamnCheckIds.WfpPolicy] = policy,
+            [id] = policy
+        };
+        var active = network with
+        {
+            IndependentGateway = network.IndependentGateway! with { CheckedAt = now },
+            TcpOnlyState = "off",
+            Observations = observations,
+            UdpEndpoints = [new(10, "UDP", "0.0.0.0", 53201)]
+        };
+        Task<ClaudeDamnReport> Report(NetworkSnapshot sample, bool extra = false) =>
+            new ClaudeDamnCheckEngine(new Probe(sample), new FakeInspector(), clock)
+                .RunAsync(config with { TcpOnlyEnabled = extra }, true, CancellationToken.None);
+        var report = await Report(active);
+        var monitor = new MonitorSnapshot(report, config);
+        var row = monitor.Rows.Single(r => r.Check.Id == id);
+        check(row.Check.Status == CheckStatus.Ok && !row.Check.Blocking && row.Check.ObservedAt == policy.ObservedAt &&
+              monitor.ProtectionStatus(id).Text == "网关已核验" && monitor.UdpCount == 1,
+            "gateway rules can be verified while the extra switch is off and a local UDP endpoint is bound");
+        var facts = ChecksComposer.Detail(monitor, report, config, id)!.Facts;
+        check(facts.Any(f => f.Value.Contains("WFP")) && facts.Any(f => f.Value.Contains("抓包")),
+            "UDP detail distinguishes WFP rule readback from packet capture");
+        foreach (var invalid in new[]
+        {
+            active with { IndependentGateway = null }, active with { WfpPolicyState = "stale" },
+            active with { HelperAlive = false }, active with { FirewallPolicyEffective = false },
+            active with { IndependentGateway = active.IndependentGateway! with { CheckedAt = now.AddSeconds(-46) } },
+            active with { Observations = null }, active with { Observations = new Dictionary<string, CollectionObservation>(observations)
+                { [ClaudeDamnCheckIds.WfpPolicy] = policy with { IsCached = true } } }
+        })
+            check((await Report(invalid)).Checks.Single(c => c.Id == id).Status == CheckStatus.Unknown,
+                "invalid evidence must not claim gateway UDP protection");
+        var stale = EvidenceFreshness.AfterSingleCheckFailure(report, ClaudeDamnCheckIds.WfpPolicy, 5000, true);
+        check(new MonitorSnapshot(stale, config).ProtectionStatus(id).Text == "已过期",
+            "failed WFP retest invalidates the dependent UDP result");
+        var missing = await Report(active, true);
+        check(missing.BlockingFailures.Any(c => c.Id == id && c.Status == CheckStatus.Fail),
+            "gateway protection cannot substitute for an enabled firewall rule");
+        var both = await Report(active with { TcpOnlyState = "active", TcpOnlyDetail = "已读回额外阻断规则" }, true);
+        check(new MonitorSnapshot(both, config with { TcpOnlyEnabled = true }).ProtectionStatus(id).Text == "规则已核验",
+            "enabled firewall rule has independent evidence");
+    }
+
     public static async Task RunAsync(List<string> failures)
     {
         void Check(bool ok, string message) { if (!ok) failures.Add("Independent: " + message); }
@@ -211,14 +334,25 @@ internal static class IndependentGatewayTests
             {
                 [ClaudeDamnCheckIds.ActiveConnections] = new(true, DateTimeOffset.UtcNow)
             },
-            IndependentGateway: new(true, "ok", "1.1.1.1", "US", Guid.NewGuid()));
+            IndependentGateway: new(true, "ok", "1.1.1.1", "US", Guid.NewGuid(), CheckedAt: new FakeClock().UtcNow));
         async Task<bool> Gate(NetworkSnapshot snapshot)
         {
             var report = await new ClaudeDamnCheckEngine(new Probe(snapshot), new FakeInspector(), new FakeClock())
                 .RunAsync(cfg, true, CancellationToken.None);
             return ProtectionPolicyEvaluator.EvaluateLaunchGate(report, false, false).Allowed;
         }
+        await VerifyDomainAsync(Check, network, cfg);
+        await VerifyUdpAsync(Check, network, cfg);
         Check(await Gate(network), "independent mode does not need TUN");
+        var observed = new FakeClock().UtcNow;
+        foreach (var at in new DateTimeOffset?[] { null, observed.AddSeconds(-46), observed.AddSeconds(1) })
+            Check(!await Gate(network with { IndependentGateway = network.IndependentGateway! with { CheckedAt = at } }),
+                "missing, expired or future gateway evidence must deny launch");
+        var readyReport = await new ClaudeDamnCheckEngine(new Probe(network), new FakeInspector(), new FakeClock())
+            .RunAsync(cfg, true, default);
+        Check(ProtectionPolicyEvaluator.RoutingEvidenceCurrent(cfg, readyReport, observed) &&
+              !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(cfg, readyReport, observed.AddSeconds(46)),
+              "gateway evidence must still be current at launch or recovery");
         Check(!await Gate(network with { IndependentGateway = null }) &&
               !await Gate(network with { WfpPolicyState = "off" }) &&
               !await Gate(network with { HelperAlive = false }) &&

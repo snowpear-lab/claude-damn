@@ -121,7 +121,11 @@ internal sealed class MonitorSnapshot
             .Where(check => check is not null)
             .Cast<CheckResult>()
             .ToArray();
-        if (checks.Length == 0 || checks.All(check => check.Status == CheckStatus.Skip))
+        if (checks.Length == 0 && _network.ProxyPathSkipped)
+            return new(false, "出口未核验", "等待出口", "—", "—", "—", "—",
+                _network.IndependentGateway is null ? "代理路径未就绪，暂时无法评分" : "独立网关出口未通过核验，恢复后自动查询信誉",
+                "StatusUnknownBrush");
+        if (checks.Length == 0 || checks.All(check => check.Status == CheckStatus.Skip && !NotProvided(check)))
         {
             return new(false,
                 string.IsNullOrWhiteSpace(_network.ExitIp) ? "未启用" : _network.ExitIp,
@@ -130,8 +134,9 @@ internal sealed class MonitorSnapshot
                 checks.Length == 0 ? "StatusUnknownBrush" : "StatusSkipBrush");
         }
 
-        var unconfigured = _checks.GetValueOrDefault(ClaudeDamnCheckIds.IpRepScore)?.Evidence.GetValueOrDefault("configured") == "false";
-        var record = !_network.ProxyPathSkipped && !string.IsNullOrWhiteSpace(_network.ExitIp) &&
+        var unconfigured = checks.Any(check => check.Evidence.GetValueOrDefault("configured") == "false");
+        var stale = checks.Any(IsStale) || ExpiredFor(ClaudeDamnCheckIds.EgressIp);
+        var record = !stale && !_network.ProxyPathSkipped && !string.IsNullOrWhiteSpace(_network.ExitIp) &&
                      string.IsNullOrWhiteSpace(_network.IpReputationError) && !unconfigured
             ? _network.IpReputation : null;
         bool Usable(string id) => Available(id) && _checks[id].Status != CheckStatus.Unknown;
@@ -150,17 +155,23 @@ internal sealed class MonitorSnapshot
         var hasWarn = checks.Any(check => check.Status == CheckStatus.Warn);
         var hasUnknown = score is null || checks.Any(check => check.Status == CheckStatus.Unknown) ||
                          checks.Any(check => State(check) is not null and not "已跳过");
-        var status = hasFail ? "高风险" : hasWarn ? "需要关注" : hasUnknown ? "未验证" : "质量良好";
-        var tone = hasFail ? "StatusErrorBrush" : hasWarn ? "StatusWarnBrush" : hasUnknown ? "StatusUnknownBrush" : "StatusOkBrush";
+        var status = stale ? "已过期" : hasFail ? "高风险" : score is null ? "未验证" : hasWarn ? "需要关注"
+            : checks.Any(NotProvided) ? "部分验证" : hasUnknown ? "未验证" : "质量良好";
+        var tone = stale ? "StatusUnknownBrush" : hasFail ? "StatusErrorBrush" : hasWarn ? "StatusWarnBrush"
+            : hasUnknown ? "StatusUnknownBrush" : "StatusOkBrush";
         var address = string.IsNullOrWhiteSpace(_network.ExitIp) ? "出口 IP 未取得" : _network.ExitIp;
         if (!string.IsNullOrWhiteSpace(_network.ExitCountry)) address += $" · {_network.ExitCountry}";
         var description = unconfigured ? "未配置 IP 信誉数据源，请在设置中填写接口地址"
-            : checks.FirstOrDefault(check => State(check) is not null and not "已跳过") is { } unavailable
+            : stale ? "出口或信誉数据已过期，请复检"
+            : !string.IsNullOrWhiteSpace(_network.IpReputationError) ? _network.IpReputationError
+            : checks.All(check => check.Status == CheckStatus.Skip) ? "内置数据源未提供黑名单计数，请启用其他评分项"
+            : checks.FirstOrDefault(check => check.Status != CheckStatus.Skip && State(check) != null) is { } unavailable
             ? $"{State(unavailable)}，请复检"
             : record is null
             ? checks.FirstOrDefault(check => check.Status is CheckStatus.Fail or CheckStatus.Warn or CheckStatus.Unknown)?.Detail
               ?? "信誉数据未返回"
             : score is null ? "暂无可计分的信誉数据"
+            : checks.Any(NotProvided) ? "黑名单计数未提供，仅按有读数的项目计算参考分"
             : "质量分越高越好，风险分越低越好";
         return new(
             true,
@@ -207,7 +218,9 @@ internal sealed class MonitorSnapshot
     private static string Number(int? value) => value?.ToString() ?? "—";
     private static string Percent(int count, int total) => total == 0 ? "—" : $"{100d * count / total:0.#}%";
     private static bool IsStale(CheckResult check) => check.Evidence.GetValueOrDefault("stale") == "true";
-    private static string? State(CheckResult check) => check.Status == CheckStatus.Skip ? "已跳过"
+    private static bool NotProvided(CheckResult check) => check.Evidence.GetValueOrDefault("collection_state") == "not-provided";
+    private static string? State(CheckResult check) => NotProvided(check) ? "未提供"
+        : check.Status == CheckStatus.Skip ? "已跳过"
         : IsStale(check) ? "已过期"
         : check.Evidence.ContainsKey("blocked_by") ? "未发起"
         : check.Evidence.GetValueOrDefault("collection_state") switch
@@ -231,13 +244,14 @@ internal sealed class MonitorSnapshot
         if (!_checks.TryGetValue(id, out var check)) return ("未采集", "StatusUnknownBrush");
         var status = CheckFilter.Options.First(option => option.Status == check.Status);
         if (check.Status == CheckStatus.Skip)
-            return (id == ClaudeDamnCheckIds.TcpOnlyPolicy ? "未开启" : "已跳过", status.ToneKey);
+            return (id == ClaudeDamnCheckIds.TcpOnlyPolicy ? "未开启" : State(check)!, status.ToneKey);
         if (State(check) is { } state)
             return (check.Status == CheckStatus.Fail ? $"失败 · {state}" : state,
                 check.Status == CheckStatus.Fail ? status.ToneKey : "StatusUnknownBrush");
         var label = (id, check.Status) switch
         {
-            (ClaudeDamnCheckIds.TcpOnlyPolicy, CheckStatus.Ok) => "规则已核验",
+            (ClaudeDamnCheckIds.TcpOnlyPolicy, CheckStatus.Ok) =>
+                check.Evidence.GetValueOrDefault("udp_source") == "gateway-wfp" ? "网关已核验" : "规则已核验",
             (ClaudeDamnCheckIds.WebRtc, CheckStatus.Fail) => "确认泄露",
             _ => status.Title
         };
@@ -318,6 +332,8 @@ internal sealed class MonitorSnapshot
             ClaudeDamnCheckIds.Locale => _network.CurrentLocale,
             ClaudeDamnCheckIds.ClientLanguage => _network.ClientLanguage,
             ClaudeDamnCheckIds.Asn => _network.AsnType == "Cable/DSL/ISP" ? "ISP" : _network.AsnType,
+            ClaudeDamnCheckIds.Dns when check.Evidence.ContainsKey("domain_target") =>
+                check.Status == CheckStatus.Ok ? "已连通" : "未验证",
             ClaudeDamnCheckIds.Dns => $"{_network.DnsServers.Count} 个",
             ClaudeDamnCheckIds.Ipv6 when _network.PublicIpv6Routes is { } adapters => $"旁路 {adapters.Count}",
             ClaudeDamnCheckIds.ActiveConnections when TcpCount.HasValue => $"TCP {TcpCount}",
@@ -358,7 +374,7 @@ internal sealed class MonitorSnapshot
 
     private string Reading(CheckResult check, ClaudeDamnReport report, ClaudeDamnConfig config)
     {
-        if (check.Status == CheckStatus.Skip) return "已关闭";
+        if (check.Status == CheckStatus.Skip) return NotProvided(check) ? check.Detail : "已关闭";
         if (IsStale(check)) return check.Evidence.GetValueOrDefault("collection_state") == "timeout"
             ? "本轮超时，上次结果已过期，请复检" : "本轮采集失败，上次结果已过期，请复检";
         if (!Available(check.Id)) return check.Detail;
@@ -373,6 +389,7 @@ internal sealed class MonitorSnapshot
                 $"通过路由 {egress.Routes.Count(route => route.Status == CheckStatus.Ok)}/{egress.Routes.Count} · 连接记录 {egress.Flows.Count} 条",
             ClaudeDamnCheckIds.Timezone => $"{TimezoneDifference(check.ObservedAt ?? report.ObservedAt)} · {check.Detail}",
             ClaudeDamnCheckIds.IpConsistency when UniqueIps.HasValue => $"48 小时内 {UniqueIps} 个不同出口 IP",
+            ClaudeDamnCheckIds.Dns when check.Evidence.ContainsKey("domain_target") => check.Detail,
             ClaudeDamnCheckIds.Dns => $"{_network.DnsServers.Count} 个 DNS · 解析地址 {Number(_network.ResolvedClaudeIps?.Count)} 个",
             ClaudeDamnCheckIds.Ipv6 when _network.PublicIpv6Routes is { } adapters => $"旁路网卡 {adapters.Count} 个 · IPv6 {(_network.HasIpv6 ? "启用" : "未启用")}",
             ClaudeDamnCheckIds.ActiveConnections => Connections,

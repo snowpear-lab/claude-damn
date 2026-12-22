@@ -21,7 +21,8 @@ internal sealed record HelperCallResult(
     string? TcpOnlyDetail = null,
     bool GatewayReady = false,
     GatewayFlow? Flow = null,
-    bool SupportsGatewayMonitoring = false);
+    bool SupportsGatewayMonitoring = false,
+    bool TransportFailure = false);
 
 /// <summary>
 /// Isolated named-pipe client for claude-damn.Helper with explicit connect/read/write
@@ -98,8 +99,10 @@ internal static class HelperPipeClient
         CancellationToken cancellationToken = default)
     {
         var status = await SendAsync("status", null, timeoutMs: 5_000, cancellationToken: cancellationToken);
-        if (status.Success)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (status.Success || HelperInstance.IsRunning())
         {
+            // A slow or failed status request must not spawn a second gateway owner.
             return status;
         }
 
@@ -198,7 +201,7 @@ internal static class HelperPipeClient
             var response = await reader.ReadLineAsync(ioTimeout.Token);
             if (string.IsNullOrWhiteSpace(response))
             {
-                return new HelperCallResult(false, "管理员助手没有返回结果", null);
+                return new HelperCallResult(false, "管理员助手没有返回结果", null, TransportFailure: true);
             }
 
             using var document = JsonDocument.Parse(response);
@@ -237,7 +240,12 @@ internal static class HelperPipeClient
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new HelperCallResult(false, $"管理员助手管道通信超时（>{timeoutMs} ms）", null);
+            return new HelperCallResult(false, "管理员助手管道连接或读取超时", null, TransportFailure: true);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (IOException)
+        {
+            return new HelperCallResult(false, "管理员助手管道通信中断", null, TransportFailure: true);
         }
         catch (Exception exception)
         {

@@ -554,6 +554,12 @@ public partial class MainWindow : Window, IUserPrompt, IMainWindowHost
         DnsText.Text = report.Network.DnsServers.Count > 0 ? $"{report.Network.DnsServers.Count} 个服务器" : "未取得";
         DnsSubText.Text = report.Network.DnsServers.Count > 0 ? string.Join(", ", report.Network.DnsServers)
             : _monitor.Caption(ClaudeDamnCheckIds.Dns, "未返回服务器地址");
+        if (report.Network.IndependentGateway != null &&
+            _monitor.Rows.FirstOrDefault(row => row.Check.Id == ClaudeDamnCheckIds.Dns) is { } domain)
+        {
+            DnsText.Text = "SOCKS5 上游";
+            DnsSubText.Text = domain.Reading;
+        }
 
         ProcessText.Text = $"{report.ProtectedProcesses.Count} 个进程";
         RenderWfpBadge(

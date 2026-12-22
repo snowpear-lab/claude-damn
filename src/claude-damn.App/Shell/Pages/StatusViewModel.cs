@@ -61,7 +61,9 @@ internal sealed class StatusIpQuality
         ];
         var checks = monitor?.Rows.Select(row => row.Check).Where(check =>
             ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id) && check.Status != CheckStatus.Skip).ToArray() ?? [];
-        DetailCheckId = checks.FirstOrDefault()?.Id ?? ClaudeDamnCheckIds.IpRepScore;
+        DetailCheckId = checks.FirstOrDefault()?.Id ?? monitor?.Rows.FirstOrDefault(row =>
+            row.Check.Evidence.GetValueOrDefault("collection_state") == "not-provided" &&
+            ClaudeDamnCheckIds.IpReputationIds.Contains(row.Check.Id))?.Check.Id ?? ClaudeDamnCheckIds.IpRepScore;
         var comparison = checks.Where(check => !monitor!.ExpiredFor(check.Id))
             .Select(check => check.Evidence.GetValueOrDefault("cross_check")).FirstOrDefault(value => value is not null);
         var prefix = comparison is null ? "" : $"{comparison}   ·   ";

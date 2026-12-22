@@ -39,6 +39,11 @@ internal static class ShellRender
                                 new("ProxyCheck", 6, false, false, false, false),
                                 new("IPLocate", null, false, false, false, false)]);
                         var healthy = await FullReportAsync(new ExtendedFakeProbe { IpReputation = clean }, withClaude: false);
+                        var gatewayConfig = ClaudeDamnConfig.CreateDefault() with
+                        {
+                            IndependentGatewayEnabled = true, WfpStrictEnabled = true, ExpectedExitCountry = "US"
+                        };
+                        var gatewayReport = await GatewayReportAsync(gatewayConfig, clean with { BlacklistCount = null });
                         void ShowFlow(ShellWindow window)
                         {
                             var panel = Descendants<GatewayPanel>(window).Single();
@@ -48,23 +53,18 @@ internal static class ShellRender
                             var flow = new GatewayFlow(Guid.NewGuid(), now, 19, 3, 18, 1, 102401, 850006, 82,
                                 [new(now, 19, "已连接", "域名 · TCP 443", 82), new(now, 19, "连接上游", "域名 · TCP 443", null),
                                  new(now.AddSeconds(-1), 18, "上游失败", "IPv4 · TCP 443", null)]);
-                            var processes = new FakeInspector().FindClaudeProcessTree();
-                            var health = new GatewayHealth(true, "测试", "203.0.113.10", "US", flow.Session, 146, now);
-                            flow = flow with { Upstream = "127.0.0.1:7897", Health = health, ClientPorts = [50128] };
-                            var report = healthy with { ProtectedProcesses = processes,
-                                Checks = healthy.Checks.Select(check => check.Id == ClaudeDamnCheckIds.WfpPolicy
-                                    ? check with { Status = CheckStatus.Ok, Evidence = new Dictionary<string, string>() } : check).ToArray(),
-                                Network = healthy.Network with { WfpPolicyState = "active", IndependentGateway = health,
-                                    TcpEndpoints = [new(processes[0].ProcessId, "TCP", "127.0.0.1", 50128, "127.0.0.1", ClaudeDamnConfig.IndependentPort)],
-                                    Observations = new Dictionary<string, CollectionObservation>
-                                    {
-                                        [ClaudeDamnCheckIds.ActiveConnections] = new(true, now)
-                                    } } };
+                            var report = gatewayReport;
+                            var health = report.Network.IndependentGateway!;
+                            flow = flow with { Session = health.Session, Upstream = "127.0.0.1:7897", Health = health, ClientPorts = [50128] };
                             var state = window.Coordinator.State;
-                            state.Config = state.Config with { IndependentGatewayEnabled = true, WfpStrictEnabled = true };
+                            state.Config = gatewayConfig;
                             state.Presented = report;
                             state.Monitor = new(report, state.Config);
                             state.RenderRevision++;
+                            if (state.Monitor.IpQuality is not { QualityScore: 96, Blacklist: "未提供" })
+                                throw new InvalidOperationException("独立网关首页应显示有效的三项参考分和缺失项");
+                            if (window.Settings.Quick is not { TcpOnly: false, TcpTitle: "额外 UDP 阻断", TcpStatus: "网关已核验" })
+                                throw new InvalidOperationException("首页应区分网关 UDP 核验结果和额外防火墙开关");
                             panel.ShowSample(FlowView.Compose(new(IndependentGatewayEnabled: true), report, flow,
                                 flow with { At = now.AddSeconds(-1), Upload = 60000, Download = 280000 }, false) with
                             {
@@ -82,6 +82,17 @@ internal static class ShellRender
                         }
 
                         await RenderAsync(Path.Combine(outputFolder, "gateway-active.png"), (_, _, _) => Task.FromResult(healthy), false, ShowFlow);
+                        await RenderAsync(Path.Combine(outputFolder, "gateway-score-min.png"), (_, _, _) => Task.FromResult(healthy), false,
+                            window =>
+                            {
+                                window.Width = window.MinWidth;
+                                window.Height = window.MinHeight;
+                                ShowFlow(window);
+                            }, verify: async window =>
+                            {
+                                var ring = await VerifyScoreLayoutAsync(window);
+                                if (ring.Score != 96) throw new InvalidOperationException("独立网关首页评分环未绑定三项参考分");
+                            });
                         await RenderAsync(Path.Combine(outputFolder, "gateway-setup.png"), (_, _, _) => Task.FromResult(healthy),
                             false, verify: VerifyGatewaySetupAsync);
                         var selfChecks = 0;
@@ -90,7 +101,7 @@ internal static class ShellRender
                         var offlineReport = healthy with
                         {
                             Network = healthy.Network with { ExitIp = "", ExitCountry = "", AsnOrg = "", AsnType = "",
-                                WfpPolicyState = "active", IndependentGateway = outage },
+                                WfpPolicyState = "active", IndependentGateway = outage, ProxyPathSkipped = true, IpReputation = null },
                             Checks = [new(ClaudeDamnCheckIds.DefaultRoute, "Claude 独立网关", CheckStatus.Fail, true,
                                 outage.Detail, new Dictionary<string, string>()),
                                 new(ClaudeDamnCheckIds.WfpPolicy, "WFP 出站锁", CheckStatus.Ok, true,
@@ -278,6 +289,25 @@ internal static class ShellRender
         return errors.Count == 0 ? 0 : 1;
     }
 
+    private static Task<ClaudeDamnReport> GatewayReportAsync(ClaudeDamnConfig config, IpReputationRecord reputation)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var health = new GatewayHealth(true, "测试", "1.1.1.1", "US", Guid.NewGuid(), 146, now, new(now, 200));
+        var observations = new[] { ClaudeDamnCheckIds.ClaudeProcess, ClaudeDamnCheckIds.ProxyClient,
+            ClaudeDamnCheckIds.DefaultRoute, ClaudeDamnCheckIds.ActiveConnections, ClaudeDamnCheckIds.Dns,
+            ClaudeDamnCheckIds.EgressIp, ClaudeDamnCheckIds.WfpPolicy, ClaudeDamnCheckIds.HelperService,
+            ClaudeDamnCheckIds.FirewallReadiness, ClaudeDamnCheckIds.TcpOnlyPolicy, ClaudeDamnCheckIds.Locale }
+            .ToDictionary(id => id, _ => new CollectionObservation(true, now));
+        foreach (var id in ClaudeDamnCheckIds.IpReputationIds) observations[id] = new(true, reputation.CheckedAt);
+        var network = new NetworkSnapshot("", "", "127.0.0.1", "", health.Ip, health.Country, "", "", [], [],
+            ["127.0.0.1:37429"], false, new Dictionary<string, string>(), CurrentLocale: "en-US", ExpectedLocale: "en-US",
+            ProxyClientName: "Claude 独立网关", ExitIpSource: "SOCKS5 上游探测", WfpPolicyState: "active",
+            FirewallPolicyEffective: true, IndependentGateway: health, Observations: observations, IpReputation: reputation,
+            TcpEndpoints: [new(10, "TCP", "127.0.0.1", 50128, "127.0.0.1", ClaudeDamnConfig.IndependentPort)], UdpEndpoints: []);
+        return new ClaudeDamnCheckEngine(new IndependentGatewayTests.Probe(network), new FakeInspector())
+            .RunAsync(config, true, default);
+    }
+
     private static async Task<ClaudeDamnReport> FullReportAsync(ExtendedFakeProbe probe, bool withClaude)
     {
         var config = new ClaudeDamnConfig(ExpectedExitIp: "203.0.113.10", ExpectedExitCountry: "US",
@@ -411,12 +441,8 @@ internal static class ShellRender
         Console.WriteLine("[render] checks scroll verified");
     }
 
-    // Drive the same visible ring through a reversal and a missing result, then restore the report.
-    private static async Task VerifyRingAsync(ShellWindow window)
+    private static async Task<QualityRing> VerifyScoreLayoutAsync(ShellWindow window)
     {
-        var state = window.Coordinator.State;
-        var original = state.Monitor!;
-        var report = state.Presented!;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         var page = Descendants<StatusPage>(window).Single();
         double Top(FrameworkElement element) => element.TranslatePoint(new System.Windows.Point(), page).Y;
@@ -425,7 +451,16 @@ internal static class ShellRender
             Top(page.ProtectionBar) + page.ProtectionBar.ActualHeight > Top(page.QualityCard) ||
             Top(page.QualityCard) + page.QualityCard.ActualHeight > page.ActualHeight)
             throw new InvalidOperationException("最小窗口首屏应从上到下完整显示启动状态、防护开关和 IP 质量");
-        var ring = Descendants<QualityRing>(window).Single();
+        return Descendants<QualityRing>(window).Single();
+    }
+
+    // Drive the same visible ring through a reversal and a missing result, then restore the report.
+    private static async Task VerifyRingAsync(ShellWindow window)
+    {
+        var state = window.Coordinator.State;
+        var original = state.Monitor!;
+        var report = state.Presented!;
+        var ring = await VerifyScoreLayoutAsync(window);
         void Update(ClaudeDamn.App.MonitorSnapshot monitor)
         {
             state.Monitor = monitor;

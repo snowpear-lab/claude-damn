@@ -85,14 +85,36 @@ internal sealed class IndependentGateway : IDisposable
         return false;
     }
 
-    private async Task<GatewayHealth> CheckExitAsync(CancellationToken token)
+    internal static async Task<GatewayDomainProbe> ProbeDomainAsync(HttpClient proxy, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Head, $"https://{GatewayDomainProbe.Host}/");
+            using var response = await proxy.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            // Even a challenge response proves the named HTTPS endpoint answered.
+            return new(DateTimeOffset.UtcNow, (int)response.StatusCode);
+        }
+        catch (OperationCanceledException)
+        {
+            return new(DateTimeOffset.UtcNow, null, "域名连接探测超时");
+        }
+        catch (HttpRequestException ex)
+        {
+            return new(DateTimeOffset.UtcNow, null, ex.HttpRequestError switch
+            {
+                HttpRequestError.SecureConnectionError => "TLS 握手或证书校验失败",
+                HttpRequestError.ProxyTunnelError => "SOCKS5 上游未能建立连接",
+                _ => "未收到有效的 HTTPS 响应"
+            });
+        }
+    }
+
+    private async Task<GatewayHealth> CheckExitAsync(bool heartbeat, GatewayHealth current, CancellationToken token)
     {
         if (!Verified()) return new(false, "独立网关的 WFP 绑定未通过复核");
-        using var proxy = new HttpClient(new SocketsHttpHandler
-        {
-            Proxy = new WebProxy($"socks5://{_upstream.Server}:{_upstream.Port}"),
-            UseProxy = true, AllowAutoRedirect = false
-        }) { Timeout = TimeSpan.FromSeconds(6), MaxResponseContentBufferSize = 16384 };
+        using var proxy = _upstream.CreateProbeClient();
         var trace = await proxy.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace", token);
         string Value(string name) => trace.Split('\n').FirstOrDefault(s => s.StartsWith(name + "="))?.Split('=')[1].Trim() ?? "";
         var ip = Value("ip");
@@ -102,7 +124,14 @@ internal sealed class IndependentGateway : IDisposable
         if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
             config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || config.BlockDesktopTelemetry || !Verified())
             return new(false, "独立网关配置或 WFP 绑定未通过复核");
-        return result.MatchesPolicy(config) ? result : new(false, "上游未返回符合出口策略的公网 IPv4", ip, country);
+        if (!result.MatchesPolicy(config)) return new(false, "上游未返回符合出口策略的公网 IPv4", ip, country);
+        if (config.IsCheckDisabled(ClaudeDamnCheckIds.Dns)) return result;
+        // Heartbeats must not cause repeated requests to Claude or refresh old evidence.
+        if (heartbeat)
+            return current.Ready && current.Ip == ip && current.Country == country
+                ? result with { Domain = current.Domain } : result;
+        var domain = await ProbeDomainAsync(proxy, token);
+        return Verified() ? result with { Domain = domain } : new(false, "独立网关的 WFP 绑定未通过复核");
     }
 
     internal void StartMonitoring(TimeSpan interval)
@@ -159,7 +188,8 @@ internal sealed class IndependentGateway : IDisposable
                     }
                     result = new(false, "独立网关的 WFP 绑定未通过复核");
                 }
-                else result = await (_testProbe ?? CheckExitAsync)(timeout.Token);
+                else result = _testProbe != null ? await _testProbe(timeout.Token)
+                    : await CheckExitAsync(heartbeat, current, timeout.Token);
             }
             catch (Exception)
             {

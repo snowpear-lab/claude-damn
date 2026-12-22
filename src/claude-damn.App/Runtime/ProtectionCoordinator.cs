@@ -395,13 +395,15 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var timeoutMsg = $"监控循环超时（{(full ? "完整检查 >45s" : "轻量检查 >20s")}），已将旧证据标为未验证并执行安全评估";
             RecordNetworkEvent(NetworkEventKind.CheckTimeout);
             State.StatusLine = timeoutMsg;
+            var processes = await CurrentProcessesAfterFailureAsync();
+            if (_exiting || !NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
+            var trigger = full ? "完整检查超时（45 秒），无法确认网络环境" : "轻量检查超时（20 秒），无法确认网络环境";
             if (_lastReport is not null)
             {
-                _lastReport = EvidenceFreshness.AfterTimeout(_lastReport, sw.ElapsedMilliseconds);
+                _lastReport = EvidenceFreshness.AfterTimeout(_lastReport, sw.ElapsedMilliseconds) with { ProtectedProcesses = processes };
                 Present(_lastReport);
-                await ApplyProtectionDecisionAsync(_lastReport, trigger: full
-                    ? "完整检查超时（45 秒），无法确认网络环境" : "轻量检查超时（20 秒），无法确认网络环境");
             }
+            await ProtectAfterFailureAsync(processes, trigger);
 
             if (_blocked)
             {
@@ -420,9 +422,11 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         {
             _fullCheckPending = true;
             RecordNetworkEvent(NetworkEventKind.CheckFailed);
+            var processes = await CurrentProcessesAfterFailureAsync();
+            if (_exiting || !NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
             if (_lastReport is not null)
             {
-                _lastReport = EvidenceFreshness.AfterFailedCheck(_lastReport, sw.ElapsedMilliseconds, false);
+                _lastReport = EvidenceFreshness.AfterFailedCheck(_lastReport, sw.ElapsedMilliseconds, false) with { ProtectedProcesses = processes };
                 Present(_lastReport);
             }
             var detail = $"后台检查失败：{exception.Message}";
@@ -431,12 +435,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 State.StatusLine = "检查失败，请重试完整检查";
                 State.EmptyChecksMessage = State.StatusLine;
             }
-            if (!_blocked && _lastReport is { ProtectedProcesses.Count: > 0 } lastReport)
-            {
-                await BlockAndNotifyAsync(lastReport, Array.Empty<CheckResult>(), detail);
-                return null;
-            }
-            else if (_blocked)
+            await ProtectAfterFailureAsync(processes, detail);
+            if (_blocked)
             {
                 SetBlockedBadge();
             }
@@ -448,6 +448,27 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             State.StatusLine = detail;
             return null;
         }
+    }
+
+    private async Task<IReadOnlyList<ProcessInfo>> CurrentProcessesAfterFailureAsync()
+    {
+        try { return await Task.Run(_services.FindClaudeProcesses); }
+        catch (Exception)
+        {
+            RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
+            return _lastReport?.ProtectedProcesses ?? [];
+        }
+    }
+
+    private async Task ProtectAfterFailureAsync(IReadOnlyList<ProcessInfo> processes, string reason)
+    {
+        if (processes.Count == 0) return;
+        // The helper needs current identities even when the very first check failed.
+        // Never publish this placeholder as a completed network observation.
+        var report = _lastReport ?? new ClaudeDamnReport(DateTimeOffset.UtcNow, [],
+            new NetworkSnapshot("", "", "", "", "", "", "", "", [], [], [], false,
+                new Dictionary<string, string>(), ProxyPathSkipped: true), processes);
+        await BlockAndNotifyAsync(report, [], reason);
     }
 
     /// <summary>Re-runs one check. Not an exclusive operation, but refused while one is running. True when a result was presented.</summary>
@@ -465,17 +486,20 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
         var sw = Stopwatch.StartNew();
         var version = _networkChanges.Version;
+        var checkedConfig = _config;
         try
         {
             SyncExternalConfigIfChanged();
-            var checkedConfig = _config;
+            checkedConfig = _config;
+            // No usable baseline means this is a full cycle, with the same
+            // deadline, stale evidence handling and protection decisions.
+            if (_lastReport is null || _fullCheckPending)
+                return await RunCheckCoreAsync(full: true) is not null;
             var title = State.Monitor?.Rows.FirstOrDefault(row => row.Check.Id == checkId)?.Check.Title ?? checkId;
             State.StatusLine = $"正在复检「{title}」…";
             using var retestTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token, _networkCycle.Token);
             retestTimeout.CancelAfter(TimeSpan.FromSeconds(25));
-            var report = _lastReport is null || _fullCheckPending
-                ? await _checks.RunAsync(_config, full: true, retestTimeout.Token)
-                : await _checks.RunSingleCheckAsync(_lastReport, checkId, _config, retestTimeout.Token);
+            var report = await _checks.RunSingleCheckAsync(_lastReport, checkId, _config, retestTimeout.Token);
             retestTimeout.Token.ThrowIfCancellationRequested();
             if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return false;
             report = report with { Network = report.Network with { LastCycleDurationMs = sw.ElapsedMilliseconds, LastCycleTimedOut = false } };
@@ -501,9 +525,12 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var timedOut = ex is OperationCanceledException or TimeoutException;
             _logger.LogAction("retest-" + checkId, timedOut ? "timeout" : "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
             _fullCheckPending = true;
+            var processes = await CurrentProcessesAfterFailureAsync();
+            if (_exiting || !NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return false;
             if (_lastReport is not null)
             {
-                _lastReport = EvidenceFreshness.AfterSingleCheckFailure(_lastReport, checkId, sw.ElapsedMilliseconds, timedOut);
+                var previous = _lastReport with { ProtectedProcesses = processes };
+                _lastReport = EvidenceFreshness.AfterSingleCheckFailure(previous, checkId, sw.ElapsedMilliseconds, timedOut);
                 Present(_lastReport);
                 var failed = GetEffectiveBlockingFailures(_lastReport).FirstOrDefault(c => c.Id == checkId);
                 await ApplyProtectionDecisionAsync(_lastReport, trigger: failed is null
@@ -562,8 +589,17 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         }
 
         // Fail-Closed fallback: Claude Desktop runs under the current user token, so kill locally if Helper is unavailable
-        foreach (var proc in report.ProtectedProcesses)
+        IReadOnlyList<ProcessInfo> current;
+        try { current = await Task.Run(_services.FindClaudeProcesses); }
+        catch (Exception)
         {
+            RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
+            return;
+        }
+        foreach (var proc in current)
+        {
+            if (string.IsNullOrWhiteSpace(proc.Path) || string.IsNullOrWhiteSpace(proc.UserSid) ||
+                !report.ProtectedProcesses.Contains(proc)) continue;
             try
             {
                 using var process = Process.GetProcessById(proc.ProcessId);
@@ -581,7 +617,10 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         var firewall = await SendHelperAsync("apply-block", report);
         var at = DateTimeOffset.UtcNow;
         await TerminateClaudeWithLocalFallbackAsync(report);
-        _trip = BlockNotice.Create(failures, trigger, firewall.Success ? null : firewall.Detail, at);
+        // A relaunch while locked must not replace the original cause with a
+        // generic failure, especially when the new network checks are healthy.
+        _trip = _trip is { } original && firewall.Success && !original.Unconfirmed
+            ? original : BlockNotice.Create(failures, trigger, firewall.Success ? null : firewall.Detail, at);
         SetBlockedBadge();
 
         SaveClaudeDamnState(report.ObservedAt);
@@ -590,7 +629,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         _logger.LogAction(enforcing ? "enforce-block" : "trip-block", firewall.Success ? "blocked" : "block-failed-terminated",
             0, report.Checks, _config.LoggingEnabled);
         Notifier?.Notify(firewall.Success ? "已触发 Claude 保护阻断" : "已触发 Claude 保护，防火墙阻断未确认",
-            BlockNotice.Notification(failures, trigger), warning: true, timeoutMs: 8000);
+            enforcing ? "阻断尚未解除，已请求终止重新启动的 Claude。请先检查并解除阻断。" :
+                BlockNotice.Notification(failures, trigger), warning: true, timeoutMs: 8000);
     }
 
     private void SetBlockedBadge()
@@ -620,6 +660,15 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         {
             _logger.LogRouteAudit(audit, _config.LoggingEnabled);
             _lastLoggedAudit = _config.LoggingEnabled ? audit.Summary : null;
+        }
+        if (trigger is null && (_blocked || GetEffectiveBlockingFailures(report).Count > 0))
+        {
+            // The initial PID list may be several probes old by the time a hard
+            // failure is known. Keep the sampled report intact for diagnostics.
+            var version = _networkChanges.Version;
+            var current = await CurrentProcessesAfterFailureAsync();
+            if (_exiting || !NetworkCurrent(version) || !ReferenceEquals(report, _lastReport)) return;
+            report = report with { ProtectedProcesses = current };
         }
         var decision = ProtectionPolicyEvaluator.Evaluate(report, _blocked, _ignoreWebRtc, allowClearBlock);
         switch (decision.Action)
@@ -893,18 +942,35 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     // ---------------------------------------------------------------- helper, timezone, state
 
+    internal static async Task<HelperCallResult> ReadHelperStatusAsync(IHelperChannel helper, string adapterGuid,
+        bool allowLoopback, CancellationToken cancellationToken)
+    {
+        // Retry only a broken transport. Never retry a policy verdict, reuse
+        // an earlier success, or extend the existing five-second status budget.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(5));
+        Task<HelperCallResult> Read() => helper.SendAsync("status", null, adapterGuid: adapterGuid,
+            allowLoopback: allowLoopback, timeoutMs: 5_000, cancellationToken: budget.Token);
+        try
+        {
+            budget.Token.ThrowIfCancellationRequested();
+            var result = await Read();
+            if (result.Success || !result.TransportFailure) return result;
+            budget.Token.ThrowIfCancellationRequested();
+            return await Read();
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new(false, "管理员助手状态查询超时（5 秒）", null, TransportFailure: true);
+        }
+    }
+
     private async Task<HelperStatusSnapshot?> QueryHelperStatusAsync(
         string adapterGuid,
         bool allowLoopback,
         CancellationToken cancellationToken)
     {
-        var result = await _helper.SendAsync(
-            "status",
-            null,
-            adapterGuid: adapterGuid,
-            allowLoopback: allowLoopback,
-            timeoutMs: 5_000,
-            cancellationToken: cancellationToken);
+        var result = await ReadHelperStatusAsync(_helper, adapterGuid, allowLoopback, cancellationToken);
         if (result.Success && result.TcpOnlyState == "active") _nextTcpRefresh = 0;
         if (result.Success && result.TcpOnlyState == "stale" && _config.TcpOnlyEnabled &&
             !_exiting && !_allowExit && Environment.TickCount64 >= _nextTcpRefresh)
@@ -913,8 +979,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var refresh = await _helper.SendAsync("tcp-only-refresh", null, cancellationToken: cancellationToken);
             _logger.LogAction("auto-tcp-only-refresh", refresh.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
             if (refresh.Success)
-                result = await _helper.SendAsync("status", null, adapterGuid: adapterGuid,
-                    allowLoopback: allowLoopback, timeoutMs: 5_000, cancellationToken: cancellationToken);
+                result = await ReadHelperStatusAsync(_helper, adapterGuid, allowLoopback, cancellationToken);
         }
         if (!result.Success)
         {

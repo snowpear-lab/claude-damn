@@ -97,6 +97,29 @@ internal static class IpCrossCheckTests
             await service.LookupAsync(ip, custom, now, default);
             Check(custom.EffectiveCacheHours == 168 && handler.RequestCount == beforeCustom + 1,
                 "自定义数据源应保持原缓存时长，且不得向辅助源发送出口 IP");
+            var payload = "";
+            using var customHandler = new MockHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(payload) });
+            using var customHttp = new HttpClient(customHandler);
+            var isolated = new IpReputationService(customHttp, Path.Combine(folder.FullName, "custom.json"));
+            foreach (var invalid in new[]
+            {
+                """{"ip":"203.0.113.10"}""",
+                """{"ip":"203.0.113.11","risk_score":0}""",
+                """{"ip":null,"risk_score":0}""",
+                """{"success":false,"score":0}""",
+                """{"risk_score":-1,"blacklist_count":-1}""",
+                """{"risk_score":101,"indicator":false,"unrelated_score":0}"""
+            })
+            {
+                payload = invalid;
+                var rejected = await isolated.LookupAsync(ip, custom, now, default);
+                Check(rejected.Record == null && rejected.Error.Length > 0, "无效响应、错误 IP 和无关字段不能生成信誉缓存");
+            }
+            payload = """{"riskScore":"0","isProxy":0,"isVpn":1,"isTor":"no","isDatacenter":false}""";
+            Check((await isolated.LookupAsync(ip, custom, now, default)).Record is
+                { Score: 0, IsProxy: false, IsVpn: true, IsTor: false, IsHosting: false } && customHandler.RequestCount == 7,
+                "自定义接口应识别真实零分、驼峰字段、布尔值与 0/1 标记");
             using var cancelled = new CancellationTokenSource();
             cancelled.Cancel();
             try

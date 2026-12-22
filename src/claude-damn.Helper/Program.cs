@@ -3,6 +3,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using ClaudeDamn.Core;
 
 namespace ClaudeDamn.Helper;
 
@@ -30,6 +31,9 @@ internal static class Program
 
             return await dispatcher.RunCleanupAllAsync(statePath);
         }
+
+        using var instance = HelperInstance.TryRegister();
+        if (instance is null) return 0;
 
         // Accept multiple concurrent pipe connections so read-only status polls never stall behind slow mutations
         while (true)

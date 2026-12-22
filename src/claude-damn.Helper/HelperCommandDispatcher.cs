@@ -13,7 +13,8 @@ internal sealed record HelperFirewallStatus(
     bool ApiOk,
     int ActiveRuleCount,
     string Detail,
-    bool? PolicyEffective = null);
+    bool? PolicyEffective = null,
+    HelperTcpOnlyStatus? TcpOnly = null);
 
 internal sealed record HelperTcpOnlyStatus(string State, string Detail, int RuleCount = 0);
 
@@ -77,9 +78,9 @@ internal sealed class HelperCommandDispatcher
     private readonly SemaphoreSlim _testLock = new(1, 1);
     private int _tcpOnlyRefreshPending = 1;
 
-    private HelperTcpOnlyStatus TcpOnlyStatus(string group)
+    private HelperTcpOnlyStatus TcpOnlyStatus(string group, HelperTcpOnlyStatus? sampled = null)
     {
-        var status = _executor.QueryTcpOnlyStatus(group);
+        var status = sampled ?? _executor.QueryTcpOnlyStatus(group);
         return status.State == "active" && Volatile.Read(ref _tcpOnlyRefreshPending) != 0
             ? status with { State = "stale", Detail = "助手重启或刷新尚未完成，需要重新应用并验证旧会话退出" } : status;
     }
@@ -228,7 +229,7 @@ internal sealed class HelperCommandDispatcher
                     ? new HelperWfpStatus(relay.Verified() ? "active" : "unavailable", "独立网关 · 仅专用回环 TCP 端口", 0)
                     : _executor.QueryWfpDetailedSafe(request.AdapterGuid, request.AllowLoopback);
                 var fw = _executor.QueryFirewallGroupStatus(groupName);
-                var tcpOnly = TcpOnlyStatus(groupName + ".TcpOnly");
+                var tcpOnly = TcpOnlyStatus(groupName + ".TcpOnly", fw.TcpOnly);
                 return new
                 {
                     ok = true,
@@ -606,8 +607,13 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
 
     public HelperFirewallStatus QueryFirewallGroupStatus(string groupName)
     {
-        var evidence = _firewall.Read(groupName);
-        return new(evidence.Readable, evidence.Rules.Count(rule => rule.Enabled), evidence.Detail, evidence.Effective);
+        // One COM enumeration per status request. Both decisions must refer to
+        // the same live policy, with separate counts for the two rule groups.
+        var tcpGroup = groupName + ".TcpOnly";
+        var evidence = _firewall.Read(groupName, tcpGroup);
+        var active = evidence.Rules.Count(rule => rule.Enabled &&
+            string.Equals(rule.Group, groupName, StringComparison.OrdinalIgnoreCase));
+        return new(evidence.Readable, active, evidence.Detail, evidence.Effective, QueryTcpOnlyStatus(tcpGroup, evidence));
     }
 
     public Task ClearFirewallGroupAsync(string groupName)

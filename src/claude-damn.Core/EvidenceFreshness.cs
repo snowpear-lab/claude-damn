@@ -26,14 +26,26 @@ public static class EvidenceFreshness
         ClaudeDamnReport previous,
         string checkId,
         long durationMs,
-        bool timedOut) => previous with
+        bool timedOut)
     {
-        Checks = previous.Checks.Select(check =>
-            string.Equals(check.Id, checkId, StringComparison.OrdinalIgnoreCase)
-                ? MarkStale(check, timedOut)
-                : check).ToArray(),
-        Network = previous.Network with { LastCycleDurationMs = durationMs, LastCycleTimedOut = timedOut }
-    };
+        var id = checkId.Trim().ToLowerInvariant();
+        var gatewayPolicy = previous.Network.IndependentGateway != null &&
+            id is ClaudeDamnCheckIds.WfpPolicy or ClaudeDamnCheckIds.HelperService or
+                ClaudeDamnCheckIds.FirewallReadiness or ClaudeDamnCheckIds.DefaultRoute or ClaudeDamnCheckIds.ProxyClient;
+        var reputation = gatewayPolicy || ClaudeDamnCheckIds.IpReputationIds.Contains(id) ||
+            id is ClaudeDamnCheckIds.EgressIp or ClaudeDamnCheckIds.IpConsistency;
+        return previous with
+        {
+            Checks = previous.Checks.Select(check =>
+                string.Equals(check.Id, id, StringComparison.OrdinalIgnoreCase) ||
+                (reputation && ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id)) ||
+                (gatewayPolicy && (check.Id == ClaudeDamnCheckIds.Dns ||
+                    check.Id == ClaudeDamnCheckIds.TcpOnlyPolicy && check.Evidence.GetValueOrDefault("udp_source") == "gateway-wfp"))
+                    ? MarkStale(check, timedOut)
+                    : check).ToArray(),
+            Network = previous.Network with { LastCycleDurationMs = durationMs, LastCycleTimedOut = timedOut }
+        };
+    }
 
     private static CheckResult MarkStale(CheckResult check, bool timedOut)
     {
@@ -42,6 +54,10 @@ public static class EvidenceFreshness
         return check with
         {
             Status = check.Status == CheckStatus.Fail ? CheckStatus.Fail : CheckStatus.Unknown,
+            // These checks set Blocking only on failure. Losing their evidence
+            // must have the same effect as a failed read during a normal check.
+            Blocking = check.Blocking || check.Id is ClaudeDamnCheckIds.ActiveConnections
+                or ClaudeDamnCheckIds.HelperService or ClaudeDamnCheckIds.FirewallReadiness,
             Detail = prefix + StripStalePrefix(check.Detail),
             IsCached = true,
             Evidence = new Dictionary<string, string>(check.Evidence)

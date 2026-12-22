@@ -47,8 +47,6 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
     private HttpsBatch _lastClaudeHttps = new(new Dictionary<string, string>(), null);
     private (string Org, string Type, string Detail) _lastAsn = (string.Empty, string.Empty, string.Empty);
     private ClashAuditResult? _lastClashAudit;
-    private IpReputationRecord? _lastIpReputation;
-    private string _lastIpReputationError = string.Empty;
     private int _lastIpDrift48h;
     private string _lastPreviousExitIp = string.Empty;
 
@@ -132,8 +130,13 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         CancellationToken cancellationToken)
     {
         if (checkId.Equals(ClaudeDamnCheckIds.ClaudeDomains, StringComparison.OrdinalIgnoreCase)) _httpsCooldown.Reset();
-        if (config.IndependentGatewayEnabled || config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || previous.ProxyPathSkipped || previous.LocalPolicyPending)
+        if (config.IndependentGatewayEnabled)
             return await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
+        if (config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || previous.ProxyPathSkipped || previous.LocalPolicyPending)
+        {
+            var full = await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
+            return full with { ContextChanged = true };
+        }
         var (proxyClientName, proxyClientAlive, proxyClientDetail) = DetectProxyClient(config.ProxyClientMode);
         var (adapter, isFakeIp, hasDefaultRoute, adapterDiagnostic) = await FindBestVpnAdapterAsync(config, cancellationToken);
 
@@ -296,12 +299,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                     tz = await new ExitTimezoneResolver(Ipv6Http).ResolveAsync(cancellationToken, country);
                 }
 
-                if (tz is not null)
-                {
-                    _lastTimezone = tz;
-                }
-
-                MarkObserved(ClaudeDamnCheckIds.Timezone, tz is not null, tz is null ? "无法根据当前出口解析时区" : "");
+                RecordTimezone(tz);
                 snapshot = snapshot with
                 {
                     ExitTimezone = tz?.IanaId ?? string.Empty,
@@ -361,10 +359,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             case ClaudeDamnCheckIds.ClashRules:
             {
                 var clash = await _clashInspector.InspectAsync(config, cancellationToken);
-                _lastClashAudit = clash;
-                MarkObserved(ClaudeDamnCheckIds.ClashRules,
-                    !string.Equals(clash.Status, "unknown", StringComparison.OrdinalIgnoreCase),
-                    clash.Detail);
+                RecordClashRules(clash);
                 snapshot = snapshot with
                 {
                     ClashMode = clash.Mode,
@@ -391,14 +386,9 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                     };
                 }
 
-                if (!string.IsNullOrWhiteSpace(exitIp))
-                {
-                    var asn = await ProbeAsnAsync(exitIp, cancellationToken);
-                    _lastAsn = asn;
-                    snapshot = snapshot with { AsnOrg = asn.Org, AsnType = asn.Type, AsnDetail = asn.Detail };
-                }
-
-                MarkObserved(ClaudeDamnCheckIds.Asn, !string.IsNullOrWhiteSpace(snapshot.AsnOrg), snapshot.AsnDetail);
+                RecordAsn(string.IsNullOrWhiteSpace(exitIp) ? ("", "", "未取得出口 IP")
+                    : await ProbeAsnAsync(exitIp, cancellationToken));
+                snapshot = snapshot with { AsnOrg = _lastAsn.Org, AsnType = _lastAsn.Type, AsnDetail = _lastAsn.Detail };
                 break;
             }
             case ClaudeDamnCheckIds.ClaudeDomains:
@@ -432,23 +422,15 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                     };
                 }
 
-                IpReputationRecord? ipRepRec = null;
-                var ipRepErr = config.IpReputation is null || string.IsNullOrWhiteSpace(config.IpReputation.Url)
-                    ? "未配置信誉数据源"
-                    : "缺少出口 IP，无法查询信誉数据源";
-                if (config.IpReputation is not null && !string.IsNullOrWhiteSpace(config.IpReputation.Url) && !string.IsNullOrWhiteSpace(exitIp))
+                var reputation = ClaudeDamnCheckEngine.ExternalPolicyReady(config, snapshot)
+                    ? await CaptureReputationAsync(config, exitIp, true, cancellationToken)
+                    : null;
+                snapshot = snapshot with
                 {
-                    (ipRepRec, ipRepErr) = await _ipReputationService.LookupAsync(exitIp, config.IpReputation, DateTimeOffset.UtcNow, cancellationToken);
-                }
-
-                _lastIpReputation = ipRepRec;
-                _lastIpReputationError = ipRepErr;
-                snapshot = snapshot with { IpReputation = ipRepRec, IpReputationError = ipRepErr };
-
-                foreach (var repId in ClaudeDamnCheckIds.IpReputationIds)
-                    _observations[repId] = new(ipRepRec is not null, ipRepRec?.CheckedAt ?? _clock.UtcNow,
-                        ipRepErr, ipRepRec is not null && ipRepRec.CheckedAt < _cycleStartedAt);
-
+                    IpReputation = reputation?.Record,
+                    IpReputationError = reputation?.Observation.Error ?? "出口未通过核验，已跳过 IP 信誉查询"
+                };
+                RecordReputation(_observations, reputation?.Observation);
                 break;
             }
         }
@@ -457,11 +439,10 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             (snapshot.ExitIp != previous.ExitIp || config.IpReputation is not { } settings ||
              !IpReputationService.IsFresh(last, settings, _clock.UtcNow)))
         {
-            _lastIpReputation = null;
-            _lastIpReputationError = snapshot.ExitIp != previous.ExitIp ? "出口 IP 已变化，请重新检测信誉" : "信誉缓存已过期，请执行完整检查";
-            snapshot = snapshot with { IpReputation = null, IpReputationError = _lastIpReputationError };
-            foreach (var id in ClaudeDamnCheckIds.IpReputationIds)
-                MarkObserved(id, false, _lastIpReputationError);
+            _lastReputation = null;
+            var reason = snapshot.ExitIp != previous.ExitIp ? "出口 IP 已变化，等待重新检测信誉" : "信誉缓存已过期，等待刷新";
+            snapshot = snapshot with { IpReputation = null, IpReputationError = reason };
+            RecordReputation(_observations, new(false, _clock.UtcNow, reason));
         }
         if (normalizedId is not (ClaudeDamnCheckIds.Dns or ClaudeDamnCheckIds.ClaudeDomains or ClaudeDamnCheckIds.EgressIp or
             ClaudeDamnCheckIds.IpConsistency or ClaudeDamnCheckIds.Ipv6 or ClaudeDamnCheckIds.ActiveConnections or ClaudeDamnCheckIds.LiveRoutes or ClaudeDamnCheckIds.DefaultRoute or
@@ -479,7 +460,11 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         CancellationToken cancellationToken)
     {
         if (config.IndependentGatewayEnabled)
+        {
+            if (_gatewaySession is null) InvalidateCachedEvidence();
             return await CaptureIndependentAsync(config, protectedProcesses, full, cancellationToken);
+        }
+        _gatewaySession = null;
         var (proxyClientName, proxyClientAlive, proxyClientDetail) = DetectProxyClient(config.ProxyClientMode);
         var (adapter, isFakeIp, hasDefaultRoute, adapterDiagnostic) = await FindBestVpnAdapterAsync(config, cancellationToken);
 
@@ -678,12 +663,12 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         var clashAudit = await clashTask;
         if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.ClashRules))
         {
-            _lastClashAudit = clashAudit;
+            RecordClashRules(clashAudit);
         }
 
         // Timezone resolution
         var timezone = _lastTimezone;
-        if (full)
+        if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.Timezone))
         {
             timezone = await new ExitTimezoneResolver(Http).ResolveAsync(cancellationToken, trace.Country);
             if (timezone is null && hasAdapterIpv6)
@@ -691,10 +676,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 timezone = await new ExitTimezoneResolver(Ipv6Http).ResolveAsync(cancellationToken, trace.Country);
             }
 
-            if (timezone is not null)
-            {
-                _lastTimezone = timezone;
-            }
+            RecordTimezone(timezone);
         }
 
         // 48h IP drift tracking (only if ip-consistency enabled and we have an exit IP)
@@ -705,47 +687,13 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             _lastIpDrift48h = uniqueCount;
         }
 
-        // ASN & IP Reputation (run in parallel on full check, only when enabled & path still alive)
+        // Refresh the reputation as soon as its TTL expires, even between full checks.
+        var repTask = CaptureReputationAsync(config, trace.Ip, full, cancellationToken);
+        if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.Asn) && !string.IsNullOrWhiteSpace(trace.Ip))
+            RecordAsn(await ProbeAsnAsync(trace.Ip, cancellationToken));
         var asnResult = _lastAsn;
-        var ipRepRecord = _lastIpReputation;
-        var ipRepError = _lastIpReputationError;
-        if (!full && ipRepRecord is not null && config.IpReputation is { } reputation &&
-            !IpReputationService.IsFresh(ipRepRecord, reputation, _clock.UtcNow))
-        {
-            ipRepRecord = null;
-            ipRepError = "信誉缓存已过期，请执行完整检查";
-            foreach (var id in ClaudeDamnCheckIds.IpReputationIds)
-                MarkObserved(id, false, ipRepError);
-        }
-
-        if (full && !string.IsNullOrWhiteSpace(trace.Ip))
-        {
-            var runAsn = !config.IsCheckDisabled(ClaudeDamnCheckIds.Asn);
-            var runRep = config.IpReputation is not null &&
-                         !string.IsNullOrWhiteSpace(config.IpReputation.Url) &&
-                         ClaudeDamnCheckIds.IpReputationIds.Any(id => !config.IsCheckDisabled(id));
-
-            var asnTask = runAsn
-                ? ProbeAsnAsync(trace.Ip, cancellationToken)
-                : Task.FromResult(_lastAsn);
-
-            var repTask = runRep
-                ? _ipReputationService.LookupAsync(trace.Ip, config.IpReputation!, DateTimeOffset.UtcNow, cancellationToken)
-                : Task.FromResult<(IpReputationRecord?, string)>((null,
-                    config.IpReputation is null || string.IsNullOrWhiteSpace(config.IpReputation.Url)
-                        ? "未配置信誉数据源"
-                        : string.Empty));
-
-            if (runAsn)
-            {
-                asnResult = await asnTask;
-                _lastAsn = asnResult;
-            }
-
-            (ipRepRecord, ipRepError) = await repTask;
-            _lastIpReputation = ipRepRecord;
-            _lastIpReputationError = ipRepError;
-        }
+        var reputation = await repTask;
+        RecordReputation(_observations, reputation?.Observation);
 
         var expectedLocale = !string.IsNullOrWhiteSpace(config.ExpectedLocale)
             ? config.ExpectedLocale
@@ -754,15 +702,6 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                     ? config.ExpectedExitCountry
                     : trace.Country);
 
-        if (full)
-        {
-            foreach (var id in new[] { ClaudeDamnCheckIds.Timezone,
-                         ClaudeDamnCheckIds.ClashRules, ClaudeDamnCheckIds.Asn })
-                MarkObserved(id, true);
-            foreach (var id in ClaudeDamnCheckIds.IpReputationIds)
-                _observations[id] = new(ipRepRecord is not null, ipRepRecord?.CheckedAt ?? _clock.UtcNow,
-                    ipRepError, ipRepRecord is not null && ipRepRecord.CheckedAt < _cycleStartedAt);
-        }
         return CompleteEvidence(new NetworkSnapshot(
             adapter.Name,
             adapter.Description,
@@ -808,8 +747,8 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             ClashRulesLoaded: clashAudit?.PinnedRulesLoaded,
             WfpPolicyState: helper.WfpState ?? "unavailable",
             WfpPolicyDetail: helper.WfpDetail ?? string.Empty,
-            IpReputation: ipRepRecord,
-            IpReputationError: ipRepError,
+            IpReputation: reputation?.Record,
+            IpReputationError: reputation?.Observation.Error ?? "",
             IpDriftCount48h: _lastIpDrift48h,
             PreviousExitIp: _lastPreviousExitIp,
             HelperAlive: helper.HelperAlive,
@@ -1327,9 +1266,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                         }
                     }
 
-                    if (IPAddress.TryParse(ip, out var parsed) &&
-                        parsed.AddressFamily == AddressFamily.InterNetwork &&
-                        Regex.IsMatch(country, "^[A-Z]{2}$"))
+                    if (ClaudeEgress.IsPublicTarget(ip) && ValidCountryCode(country))
                     {
                         return new TraceResolution(ip, country, string.Empty, name);
                     }
@@ -1355,7 +1292,19 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             string.Empty);
     }
 
-    private static async Task<TraceResolution> TryGetCloudflareTraceAsync(
+    internal static bool ValidCountryCode(string? country) =>
+        country is { Length: 2 } && country.All(char.IsAsciiLetterUpper) && country != "XX";
+
+    private static bool ValidTraceAddress(string text, IPAddress address)
+    {
+        if (address.AddressFamily == AddressFamily.InterNetwork) return ClaudeEgress.IsPublicTarget(text);
+        var bytes = address.GetAddressBytes();
+        // Global unicast (2000::/3), excluding documentation prefixes.
+        return address.ScopeId == 0 && (bytes[0] & 0xe0) == 0x20 &&
+            bytes is not ([0x20, 0x01, 0x0d, 0xb8, ..] or [0x3f, 0xff, < 0x10, ..]);
+    }
+
+    internal static async Task<TraceResolution> TryGetCloudflareTraceAsync(
         HttpClient client,
         AddressFamily addressFamily,
         CancellationToken cancellationToken)
@@ -1365,6 +1314,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             using var request = new HttpRequestMessage(HttpMethod.Get, "https://www.cloudflare.com/cdn-cgi/trace");
             request.Headers.UserAgent.ParseAdd("claude-damn/2.0");
             using var response = await client.SendAsync(request, cancellationToken);
+            response.EnsureSuccessStatusCode();
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
             var values = body.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(line => line.Split('=', 2))
@@ -1372,11 +1322,11 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 .ToDictionary(parts => parts[0].Trim(), parts => parts[1].Trim());
             var ip = values.GetValueOrDefault("ip", string.Empty);
             var country = values.GetValueOrDefault("loc", string.Empty).ToUpperInvariant();
-            if (!IPAddress.TryParse(ip, out var parsedIp) ||
-                (addressFamily == AddressFamily.InterNetworkV6 &&
-                 parsedIp.AddressFamily != AddressFamily.InterNetworkV6) ||
-                (addressFamily == AddressFamily.InterNetwork &&
-                 parsedIp.AddressFamily != AddressFamily.InterNetwork))
+            // Only a genuine IPv4 trace on the IPv6 path can support the no-IPv6 verdict.
+            if (!ValidCountryCode(country) || !IPAddress.TryParse(ip, out var parsedIp) ||
+                !ValidTraceAddress(ip, parsedIp))
+                return new TraceResolution("", "", "出口服务未返回有效的公网地址和国家代码", "cloudflare");
+            if (parsedIp.AddressFamily != addressFamily)
             {
                 var familyName = addressFamily == AddressFamily.InterNetworkV6 ? "IPv6" : "IPv4";
                 return new TraceResolution(
@@ -1394,13 +1344,14 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                     : string.Empty,
                 "cloudflare");
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception)
         {
             var familyName = addressFamily == AddressFamily.InterNetworkV6 ? "IPv6" : "IPv4";
             return new TraceResolution(
                 string.Empty,
                 string.Empty,
-                $"{familyName} 出口探测失败：{exception.GetType().Name} {exception.Message}",
+                $"{familyName} 出口探测失败：{exception.GetType().Name}",
                 string.Empty);
         }
     }
@@ -1954,7 +1905,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
     }
 
-    private sealed record TraceResolution(string Ip, string Country, string Detail, string Source = "")
+    internal sealed record TraceResolution(string Ip, string Country, string Detail, string Source = "")
     {
         public static TraceResolution Empty { get; } = new(string.Empty, string.Empty, string.Empty, string.Empty);
     }

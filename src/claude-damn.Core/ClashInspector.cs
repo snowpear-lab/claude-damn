@@ -710,7 +710,7 @@ public sealed partial class ClashInspector
             "rule",
             "fail",
             $"未验证到置顶规则（{hint}）",
-            false,
+            null,
             endpoint?.Source ?? string.Empty,
             endpoint?.BaseUrl ?? string.Empty,
             Array.Empty<string>());

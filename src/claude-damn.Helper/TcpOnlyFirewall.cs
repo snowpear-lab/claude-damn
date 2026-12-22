@@ -16,7 +16,7 @@ internal sealed record FirewallPolicyEvidence(bool Readable, bool? Effective,
 
 internal interface IFirewallPolicyStore
 {
-    FirewallPolicyEvidence Read(string group);
+    FirewallPolicyEvidence Read(string group, string? additionalGroup = null);
     void Add(FirewallRuleEvidence rule);
     void Remove(string name);
 }
@@ -69,13 +69,16 @@ internal sealed partial class WindowsHelperSystemExecutor
         name.StartsWith(group + ".", StringComparison.OrdinalIgnoreCase) &&
         Regex.IsMatch(name[(group.Length + 1)..], "\\A[0-9A-F]{16}\\z", RegexOptions.IgnoreCase);
 
-    public HelperTcpOnlyStatus QueryTcpOnlyStatus(string groupName)
+    public HelperTcpOnlyStatus QueryTcpOnlyStatus(string groupName) => QueryTcpOnlyStatus(groupName, null);
+
+    private HelperTcpOnlyStatus QueryTcpOnlyStatus(string groupName, FirewallPolicyEvidence? snapshot)
     {
         try
         {
-            var policy = _firewall.Read(groupName);
+            var policy = snapshot ?? _firewall.Read(groupName);
             if (!policy.Readable) return new("unknown", policy.Detail);
-            var owned = policy.Rules.Where(rule => IsManagedUdpRule(rule.Name, groupName)).ToArray();
+            var owned = policy.Rules.Where(rule => string.Equals(rule.Group, groupName, StringComparison.OrdinalIgnoreCase)
+                && IsManagedUdpRule(rule.Name, groupName)).ToArray();
             if (owned.Length == 0) return new("off", "Claude TCP-only 托管规则未启用");
             if (policy.Effective != true) return new(policy.Effective == false ? "invalid" : "unknown", policy.Detail);
             var expected = ExpectedTcpOnlyRules(groupName);
@@ -136,7 +139,7 @@ internal sealed class WindowsFirewallPolicyStore : IFirewallPolicyStore
     // 1 = NET_FW_MODIFY_STATE_GP_OVERRIDE (Group Policy overrides local rules).
     internal static bool IsLocalPolicyStateEffective(int modifyState) => modifyState is 0 or 2;
 
-    public FirewallPolicyEvidence Read(string group)
+    public FirewallPolicyEvidence Read(string group, string? additionalGroup = null)
     {
         object? instance = null;
         try
@@ -163,9 +166,11 @@ internal sealed class WindowsFirewallPolicyStore : IFirewallPolicyStore
             {
                 try
                 {
-                    if (!string.Equals((string)rule.Grouping, group, StringComparison.OrdinalIgnoreCase)) continue;
+                    string? ruleGroup = rule.Grouping;
+                    if (ruleGroup == null || !(ruleGroup.Equals(group, StringComparison.OrdinalIgnoreCase) ||
+                        ruleGroup.Equals(additionalGroup, StringComparison.OrdinalIgnoreCase))) continue;
                     var protocol = (int)rule.Protocol;
-                    rules.Add(new((string)rule.Name, (string)rule.Grouping, (string?)rule.ApplicationName ?? "",
+                    rules.Add(new((string)rule.Name, ruleGroup, (string?)rule.ApplicationName ?? "",
                         (string?)rule.LocalAppPackageId ?? "", (bool)rule.Enabled, (int)rule.Direction, (int)rule.Action,
                         protocol, (int)rule.Profiles, protocol is 6 or 17 ? (string?)rule.LocalPorts ?? "" : "",
                         protocol is 6 or 17 ? (string?)rule.RemotePorts ?? "" : "", (string?)rule.LocalAddresses ?? "",
