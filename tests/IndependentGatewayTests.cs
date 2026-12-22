@@ -339,12 +339,32 @@ internal static class IndependentGatewayTests
                 [ClaudeDamnCheckIds.ActiveConnections] = new(true, DateTimeOffset.UtcNow)
             },
             IndependentGateway: new(true, "ok", "1.1.1.1", "US", Guid.NewGuid(), CheckedAt: new FakeClock().UtcNow));
-        async Task<bool> Gate(NetworkSnapshot snapshot)
-        {
-            var report = await new ClaudeDamnCheckEngine(new Probe(snapshot), new FakeInspector(), new FakeClock())
+        Task<ClaudeDamnReport> Report(NetworkSnapshot snapshot) =>
+            new ClaudeDamnCheckEngine(new Probe(snapshot), new FakeInspector(), new FakeClock())
                 .RunAsync(cfg, true, CancellationToken.None);
-            return ProtectionPolicyEvaluator.EvaluateLaunchGate(report, false, false).Allowed;
+        async Task<bool> Gate(NetworkSnapshot snapshot) =>
+            ProtectionPolicyEvaluator.EvaluateLaunchGate(await Report(snapshot), false, false).Allowed;
+
+        var allowedEndpoint = network.TcpEndpoints!.Single();
+        var mixed = network with { TcpEndpoints = [allowedEndpoint, allowedEndpoint with { RemotePort = 7890 },
+            allowedEndpoint with { RemoteAddress = "203.0.113.10" }] };
+        foreach (var incomplete in new[] { network with { TcpEndpoints = null }, mixed with { Observations = null },
+            mixed with { Observations = new Dictionary<string, CollectionObservation>
+                { [ClaudeDamnCheckIds.ActiveConnections] = new(false, new FakeClock().UtcNow) } } })
+        {
+            var failure = (await Report(incomplete)).BlockingFailures.Single(c => c.Id == ClaudeDamnCheckIds.ActiveConnections);
+            var notice = BlockNotice.Create([failure], null, null, new FakeClock().UtcNow);
+            Check(failure.Status == CheckStatus.Fail && failure.Evidence["unexpected"] == "unknown" &&
+                notice.Reason.Contains("采集失败") && !notice.Reason.Contains("异常连接"),
+                "采集不完整时应阻断，不能根据部分连接断言存在异常");
         }
+        var unexpected = (await Report(mixed)).BlockingFailures.Single(c => c.Id == ClaudeDamnCheckIds.ActiveConnections);
+        var reason = BlockNotice.Create([unexpected], null, null, new FakeClock().UtcNow).Reason;
+        Check(unexpected.Status == CheckStatus.Fail && unexpected.Evidence["unexpected"] == "nonzero" &&
+            reason.Contains("2 条异常连接") && reason.Contains(ClaudeDamnConfig.IndependentPort.ToString()) &&
+            !reason.Contains("采集失败") && !reason.Contains("203.0.113.10"),
+            "仅统计目标地址或端口不符的连接，阻断提示不显示远端地址");
+        Check(await Gate(network with { TcpEndpoints = [] }), "成功采集到空连接表时应允许启动");
         await VerifyDomainAsync(Check, network, cfg);
         await VerifyUdpAsync(Check, network, cfg);
         Check(await Gate(network), "independent mode does not need TUN");
@@ -352,8 +372,7 @@ internal static class IndependentGatewayTests
         foreach (var at in new DateTimeOffset?[] { null, observed.AddSeconds(-46), observed.AddSeconds(1) })
             Check(!await Gate(network with { IndependentGateway = network.IndependentGateway! with { CheckedAt = at } }),
                 "missing, expired or future gateway evidence must deny launch");
-        var readyReport = await new ClaudeDamnCheckEngine(new Probe(network), new FakeInspector(), new FakeClock())
-            .RunAsync(cfg, true, default);
+        var readyReport = await Report(network);
         Check(ProtectionPolicyEvaluator.RoutingEvidenceCurrent(cfg, readyReport, observed) &&
               !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(cfg, readyReport, observed.AddSeconds(46)),
               "gateway evidence must still be current at launch or recovery");

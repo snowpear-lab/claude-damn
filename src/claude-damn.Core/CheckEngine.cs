@@ -433,10 +433,7 @@ public sealed class ClaudeDamnCheckEngine
             checks.Add(config.TcpOnlyEnabled ? EvaluateTcpOnly(config, network) : EvaluateGatewayUdp(network, ready));
             checks.Add(EvaluateEgressIp(config, network));
             checks.Add(EvaluateLocale(config, network));
-            var valid = Collected(network, ClaudeDamnCheckIds.ActiveConnections) && network.TcpEndpoints is { } endpoints &&
-                endpoints.All(e => e.RemoteAddress == "127.0.0.1" && e.RemotePort == ClaudeDamnConfig.IndependentPort);
-            checks.Add(Result(ClaudeDamnCheckIds.ActiveConnections, "独立网关连接", valid ? CheckStatus.Ok : CheckStatus.Fail,
-                true, valid ? $"专用端口连接 {network.TcpEndpoints!.Count} 条" : "端点采集失败或存在专用端口以外的连接"));
+            checks.Add(EvaluateGatewayConnections(network));
             checks.Add(EvaluateGatewayDomain(config, network, ready));
             // The independent gateway's launch gate enforces the gateway and exit
             // policy. Reputation is diagnostic here and must not terminate Claude.
@@ -620,6 +617,20 @@ public sealed class ClaudeDamnCheckEngine
             CheckStatus.Ok,
             blocking: true,
             $"当前出口 {network.ExitIp}，国家 {network.ExitCountry}{sourceSuffix}");
+    }
+
+    private static CheckResult EvaluateGatewayConnections(NetworkSnapshot network)
+    {
+        const string id = ClaudeDamnCheckIds.ActiveConnections;
+        const string title = "独立网关连接";
+        if (!Collected(network, id) || network.TcpEndpoints is not { } endpoints)
+            return Result(id, title, CheckStatus.Fail, true, "连接信息采集失败，无法确认 Claude 的连接是否都经过独立网关。请重新自检")
+                with { Evidence = new Dictionary<string, string> { ["unexpected"] = "unknown" } };
+
+        var unexpected = endpoints.Count(e => e.RemoteAddress != "127.0.0.1" || e.RemotePort != ClaudeDamnConfig.IndependentPort);
+        return unexpected == 0
+            ? Result(id, title, CheckStatus.Ok, true, $"专用端口连接 {endpoints.Count} 条")
+            : Result(id, title, CheckStatus.Fail, true, $"发现 {unexpected} 条异常连接，未使用独立网关（本机端口 {ClaudeDamnConfig.IndependentPort}）");
     }
 
     private static CheckResult EvaluateActiveConnections(ClaudeDamnConfig config, NetworkSnapshot network)
@@ -1762,7 +1773,7 @@ public sealed class ClaudeDamnCheckEngine
                         ev["total"] = network.ActiveConnections.Count.ToString();
                         ev["udp_bound_endpoints"] = (network.UdpEndpoints?.Count ?? 0).ToString();
                         ev["udp_semantics"] = "bound endpoints; not observed sends";
-                        ev["unexpected"] = check.Status == CheckStatus.Ok ? "0" : "nonzero";
+                        ev.TryAdd("unexpected", check.Status == CheckStatus.Ok ? "0" : "nonzero");
                         break;
                     case ClaudeDamnCheckIds.HelperService:
                         ev["alive"] = network.HelperAlive ? "true" : "false";
