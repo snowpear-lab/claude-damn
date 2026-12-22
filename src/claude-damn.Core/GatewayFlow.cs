@@ -1,10 +1,15 @@
 namespace ClaudeDamn.Core;
 
-public sealed record GatewayEvent(DateTimeOffset At, long Id, string Stage, string Target, long? Milliseconds);
+public sealed record GatewayEvent(DateTimeOffset At, long Id, string Stage, string Target, long? Milliseconds,
+    string Reason = "")
+{
+    public bool IsFailure() => Stage is "协商失败" or "传输中断" or "上游失败" or "策略拒绝" or "上游策略阻断";
+}
 
 public sealed record GatewayFlow(Guid Session, DateTimeOffset At, long Attempts, int Active, long Connected,
     long Errors, long Upload, long Download, long? ConnectMs, IReadOnlyList<GatewayEvent> Events,
-    string Upstream = "", GatewayHealth? Health = null, int Reconnects = 0, int[]? ClientPorts = null);
+    string Upstream = "", GatewayHealth? Health = null, int Reconnects = 0, int[]? ClientPorts = null,
+    GatewayEvent? LastFailure = null);
 
 public sealed record GatewayDomainProbe(DateTimeOffset CheckedAt, int? HttpStatus, string Error = "")
 {

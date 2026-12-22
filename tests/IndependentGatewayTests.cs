@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Windows.Threading;
 using ClaudeDamn.App;
+using ClaudeDamn.App.Shell;
 using ClaudeDamn.App.Shell.Pages;
 using ClaudeDamn.App.Runtime;
 using ClaudeDamn.Core;
@@ -191,6 +192,7 @@ internal static class IndependentGatewayTests
         check(await Heartbeat(0) == first, "heartbeat cannot extend the age of the verified public exit");
         var failed = await Heartbeat(2);
         check(!failed.Ready && failed.Session != first.Session, "authentication change pauses forwarding");
+        check(failed.Detail.Contains("免认证"), "上游拒绝免认证握手时，心跳应保留明确的失败原因");
         exit = new(false, "unexpected country", "1.1.1.1", "FR");
         check(!(await gateway.ProbeAsync(heartbeat: true)).Ready && gateway.Snapshot().Reconnects == 0,
             "handshake alone cannot restore traffic after a policy failure");
@@ -324,6 +326,143 @@ internal static class IndependentGatewayTests
             "enabled firewall rule has independent evidence");
     }
 
+    private static void VerifyConnectionNotices(Action<bool, string> check, ClaudeDamnConfig config, GatewayFlow sample)
+    {
+        var interrupted = JsonSerializer.Deserialize<GatewayEvent>(JsonSerializer.Serialize(new
+        {
+            At = sample.At.AddSeconds(-17), Id = 13, Stage = "传输中断", Target = "域名 · TCP 443", Milliseconds = (int?)null
+        }))!;
+        var flow = sample with { Active = 8, Errors = 4, Events = [interrupted] };
+        FlowView View(GatewayFlow current) => FlowView.Compose(config, null, current, null);
+        var live = View(flow);
+        check(live is { State: "已连接", Tone: Tone.Ok, NoticeTone: Tone.Warn, ShowNotice: true } &&
+            live.Note.Contains("#13") && live.Note.Contains("传输中断") && live.Note.Contains("未记录") &&
+            live.Note.Contains("8 条") && live.Note.Contains("未触发全局阻断"), "旧助手的单条中断须说明范围，不误报网关故障");
+        var active = FlowView.Compose(config, null, flow with { Upload = flow.Upload + 10, At = flow.At.AddSeconds(1) }, flow);
+        check(active.State == "传输中" && active.Tone == Tone.Ok && active.ShowNotice, "单条中断不能覆盖其他连接的实时传输");
+        var idle = View(flow with { Active = 0 });
+        check(idle.Tone == Tone.Warn && idle.Note.Contains("当前无活跃连接"), "无其他连接时只提示单条失败");
+        var later = View(flow with { At = flow.At.AddSeconds(13) });
+        check(!later.ShowNotice && later.State == "已连接" && later.History.Single().HasReason,
+            "旧事件不能持续告警，详情应保留原因");
+        var future = View(flow with { Events = [interrupted with { At = flow.At.AddSeconds(1) }] });
+        check(!future.ShowNotice, "时钟回拨时不能用未来的事件告警");
+        var superseded = View(flow with { Events = [new(flow.At, 14, "已连接", "TCP", 12), interrupted] });
+        check(superseded.State == "已连接" && superseded.ShowNotice && superseded.Note.Contains("#13"),
+            "同一轮出现新连接时仍应说明此前中断的原因");
+        var lost = View(flow with { Health = flow.Health! with { Ready = false, Detail = "上游失联" } });
+        check(lost.Tone == Tone.Error && lost.Note.Contains("上游失联") && !lost.Note.Contains("#13"),
+            "上游中断优先于历史连接告警");
+        var stale = View(flow with { At = flow.At.AddSeconds(46) });
+        check(stale.ShowNotice && stale.State == "等待复核" && !stale.Note.Contains("网关在线"), "过期出口不能显示网关在线");
+        var trip = new BlockNotice("WFP 核验失败", sample.At);
+        var blocked = FlowView.Compose(config, null, flow, null, trip);
+        check(blocked.State == "已阻断" && blocked.Note.Contains(trip.Summary) && !blocked.Note.Contains("未触发"),
+            "全局锁定应显示真实阻断原因");
+        var unconfirmed = FlowView.Compose(config, null, flow, null, trip with { Unconfirmed = true });
+        check(unconfirmed.State == "阻断未确认" && unconfirmed.PathCheck.Contains("阻断未确认") &&
+            unconfirmed.Note.Contains(trip.Summary) && !unconfirmed.Note.Contains("未触发"),
+            "防火墙未确认阻断时，标题、提示与详情不能声称已阻断或未触发");
+        var reset = new IOException("sensitive.invalid", new SocketException((int)SocketError.ConnectionReset));
+        var reason = IndependentGateway.ConnectionError(reset, "上游端");
+        check(reason.Contains("上游端") && reason.Contains("重置") && !reason.Contains("sensitive"),
+            "保留断开侧与网络错误类别，不传播原始异常");
+    }
+
+    private static async Task VerifyRelayFailuresAsync(Action<bool, string> check, ClaudeDamnConfig config)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = timeout.Token;
+        using var upstream = new TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        var profile = new GatewayProfile("127.0.0.1", ((IPEndPoint)upstream.LocalEndpoint).Port);
+        using var gateway = new IndependentGateway(profile, _ => true, 0,
+            _ => Task.FromResult(new GatewayHealth(true, "ok", "1.1.1.1", "US")));
+        var initial = await gateway.ProbeAsync();
+        async Task<TcpClient> OpenAsync(TcpClient local, byte method = 0)
+        {
+            await local.ConnectAsync(IPAddress.Loopback, gateway.Port, token);
+            var front = local.GetStream();
+            await front.WriteAsync(new byte[] { 5, 1, 0 }, token);
+            await front.ReadExactlyAsync(new byte[2], token);
+            byte[] connect = [5, 1, 0, 1, 203, 0, 113, 8, 1, 187];
+            await front.WriteAsync(connect, token);
+            var peer = await upstream.AcceptTcpClientAsync(token);
+            var back = peer.GetStream();
+            await back.ReadExactlyAsync(new byte[3], token);
+            await back.WriteAsync(new byte[] { 5, method }, token);
+            if (method != 0) return peer;
+            await back.ReadExactlyAsync(new byte[connect.Length], token);
+            await back.WriteAsync(new byte[] { 5, 0, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
+            await front.ReadExactlyAsync(new byte[10], token);
+            await front.WriteAsync("test"u8.ToArray(), token);
+            await back.ReadExactlyAsync(new byte[4], token);
+            return peer;
+        }
+        using var healthy = new TcpClient();
+        using var healthyServer = await OpenAsync(healthy);
+        foreach (var localReset in new[] { false, true })
+        {
+            using var local = new TcpClient();
+            using var peer = await OpenAsync(local);
+            var reset = localReset ? local : peer;
+            var opposite = (localReset ? peer : local).GetStream();
+            // TcpClient.Dispose can send a graceful FIN via NetworkStream first.
+            reset.Client.Close(0);
+            await opposite.ReadAsync(new byte[1], token);
+            var flow = gateway.Snapshot();
+            var side = localReset ? "Claude 端" : "上游端";
+            check(flow is { Active: 1, Health.Ready: true } && flow.Session == initial.Session &&
+                flow.Events[0] is { Stage: "传输中断" } failure && failure.Reason.Contains(side) &&
+                failure.Reason.Contains("重置") && !JsonSerializer.Serialize(flow).Contains("203.0.113.8"),
+                $"{side}重置应记录脱敏原因，保留原会话及其他连接");
+        }
+        await healthyServer.GetStream().WriteAsync("ok"u8.ToArray(), token);
+        var reply = new byte[2];
+        await healthy.GetStream().ReadExactlyAsync(reply, token);
+        check(reply.AsSpan().SequenceEqual("ok"u8), "单条连接重置后，其他连接仍可实际传输");
+        // A burst of successful short connections can replace all eight events between polls.
+        for (var i = 0; i < 3; i++)
+        {
+            using var local = new TcpClient();
+            using var peer = await OpenAsync(local);
+            peer.Client.Shutdown(SocketShutdown.Send);
+            await local.GetStream().ReadAsync(new byte[1], token);
+        }
+        var busy = JsonSerializer.Deserialize<GatewayFlow>(JsonSerializer.Serialize(gateway.Snapshot()))!;
+        var notice = FlowView.Compose(config, null, busy, null);
+        check(busy.Errors == 2 && busy.Events.All(e => e.Stage != "传输中断") &&
+            notice.ShowNotice && notice.Note.Contains("#3") && notice.Note.Contains("Claude 端"),
+            "短连接挤出最近 8 条事件时，轮询仍可读到最近一次中断原因");
+        var history = FlowView.Compose(config, null, busy with { At = busy.At.AddSeconds(30) }, null);
+        check(!history.ShowNotice && history.Note.Contains("上次异常") && history.Note.Contains("#3"),
+            "提示到期后，已移出最近 8 条记录的异常仍可在展开详情中查看");
+        using (var ipv6 = new TcpClient())
+        {
+            await ipv6.ConnectAsync(IPAddress.Loopback, gateway.Port, token);
+            var stream = ipv6.GetStream();
+            await stream.WriteAsync(new byte[] { 5, 1, 0 }, token);
+            await stream.ReadExactlyAsync(reply, token);
+            await stream.WriteAsync(new byte[] { 5, 1, 0, 4 }, token);
+            var refused = new byte[10];
+            await stream.ReadExactlyAsync(refused, token);
+            await stream.ReadAsync(new byte[1], token);
+            var policy = FlowView.Compose(config, null, gateway.Snapshot(), null);
+            check(refused[1] == 7 && !upstream.Pending() && policy.State == "已连接" &&
+                policy.Note.Contains("IPv6") && policy.Note.Contains("未触发全局阻断"),
+                "未启用 IPv6 转发时只拒绝该请求，并标明具体策略");
+        }
+        using var denied = new TcpClient();
+        using var auth = await OpenAsync(denied, 2);
+        await denied.GetStream().ReadAsync(new byte[1], token);
+        var down = gateway.Snapshot();
+        check(down is { Health.Ready: false, Active: 0 } && down.Health.Detail.Contains("免认证") &&
+            down.Events[0].Reason.Contains("免认证"), "上游拒绝握手应暂停网关，并在详情和提示中说明原因");
+        await gateway.ProbeAsync();
+        check(!FlowView.Compose(config, null, gateway.Snapshot(), null).ShowNotice,
+            "新会话不应显示上个会话的失败提示");
+    }
+
     public static async Task RunAsync(List<string> failures)
     {
         void Check(bool ok, string message) { if (!ok) failures.Add("Independent: " + message); }
@@ -331,6 +470,7 @@ internal static class IndependentGatewayTests
         await VerifyHeartbeatAsync(Check);
         await GatewayRouteTests.RunAsync(Check);
         var cfg = new ClaudeDamnConfig(IndependentGatewayEnabled: true, WfpStrictEnabled: true);
+        await VerifyRelayFailuresAsync(Check, cfg);
         var network = new NetworkSnapshot("", "", "127.0.0.1", "", "1.1.1.1", "US", "", "", [], [], [],
             false, new Dictionary<string, string>(), FirewallPolicyEffective: true, WfpPolicyState: "active",
             TcpEndpoints: [new(10, "TCP", "127.0.0.1", 63412, "127.0.0.1", ClaudeDamnConfig.IndependentPort)],
@@ -476,14 +616,15 @@ internal static class IndependentGatewayTests
         }
         while (gateway.Snapshot().Download != 15) await Task.Delay(5, token);
         var sample = gateway.Snapshot();
+        VerifyConnectionNotices(Check, cfg, sample);
         await VerifyProbeAsync(Check, sample, token);
         var report = new ClaudeDamnReport(DateTimeOffset.UtcNow, [], network with
         {
             IndependentGateway = sample.Health,
             TcpEndpoints = [network.TcpEndpoints![0] with { LocalPort = sample.ClientPorts!.Single() }]
         }, [new ProcessInfo(10, 0, "Claude", "Claude.exe", "sid")]);
-        Check(FlowView.Compose(cfg, report, sample, before, false).PathCheck == "已核对 Claude 连接" &&
-            FlowView.Compose(cfg, report, sample with { ClientPorts = [] }, before, false).PathCheck != "已核对 Claude 连接",
+        Check(FlowView.Compose(cfg, report, sample, before).PathCheck == "已核对 Claude 连接" &&
+            FlowView.Compose(cfg, report, sample with { ClientPorts = [] }, before).PathCheck != "已核对 Claude 连接",
             "self-check needs a live matching port");
         foreach (var invalid in new[]
         {
@@ -494,26 +635,26 @@ internal static class IndependentGatewayTests
             report with { Network = report.Network with { Observations = new Dictionary<string, CollectionObservation>
                 { [ClaudeDamnCheckIds.ActiveConnections] = new(true, sample.At.AddSeconds(-46)) } } }
         })
-            Check(FlowView.Compose(cfg, invalid, sample, before, false).PathCheck != "已核对 Claude 连接", "reject mismatched process evidence");
-        Check(FlowView.Compose(cfg, report, sample with { Health = null }, before, false) is
+            Check(FlowView.Compose(cfg, invalid, sample, before).PathCheck != "已核对 Claude 连接", "reject mismatched process evidence");
+        Check(FlowView.Compose(cfg, report, sample with { Health = null }, before) is
             { State: "助手需更新", PathCheck: "未核验", Ingress.Pulse: null }, "legacy helper is not verified");
         Check(sample is { Active: 1, Attempts: 1, Connected: 1, Upload: 12, Download: 15, Errors: 0 },
             "real counts exclude handshake");
         Check(!JsonSerializer.Serialize(sample).Contains("never-resolve") && !JsonSerializer.Serialize(sample).Contains("hello"),
             "no destination or content captured");
-        var view = FlowView.Compose(cfg, null, sample, before with { At = sample.At.AddSeconds(-1) }, false);
+        var view = FlowView.Compose(cfg, null, sample, before with { At = sample.At.AddSeconds(-1) });
         Check(view.Ingress.Pulse is { Send: true, Receive: true } && view.State == "传输中" &&
             view.Ingress.Up.Contains("12 B/s") && view.Ingress.Down.Contains("15 B/s"), "both animation lanes");
         var next = sample with { At = sample.At.AddSeconds(1), Upload = 24, Download = 30 };
-        var continued = FlowView.Compose(cfg, null, next, sample, false);
+        var continued = FlowView.Compose(cfg, null, next, sample);
         Check(continued.Ingress.Pulse is { Send: true, Receive: true } && continued.Ingress.Pulse != view.Ingress.Pulse &&
             continued.Egress.Pulse == continued.Ingress.Pulse, "consecutive samples refresh both links");
-        Check(FlowView.Compose(cfg, null, next with { Upload = sample.Upload }, sample, false).Ingress.Pulse is { Send: false, Receive: true } &&
-            FlowView.Compose(cfg, null, next with { Download = sample.Download }, sample, false).Ingress.Pulse is { Send: true, Receive: false } &&
-            FlowView.Compose(cfg, null, next, sample, true).Ingress.Pulse == null, "single direction and blocked flow");
-        Check(FlowView.Compose(cfg, null, sample, sample, false).Ingress.Pulse == null &&
-            FlowView.Compose(cfg, null, sample, before with { Session = Guid.NewGuid() }, false).Ingress.Pulse == null &&
-            FlowView.Compose(cfg, null, null, sample, false).Metrics[0].Value == "—", "idle, reset and missing sample");
+        Check(FlowView.Compose(cfg, null, next with { Upload = sample.Upload }, sample).Ingress.Pulse is { Send: false, Receive: true } &&
+            FlowView.Compose(cfg, null, next with { Download = sample.Download }, sample).Ingress.Pulse is { Send: true, Receive: false } &&
+            FlowView.Compose(cfg, null, next, sample, new BlockNotice("WFP", sample.At)).Ingress.Pulse == null, "single direction and blocked flow");
+        Check(FlowView.Compose(cfg, null, sample, sample).Ingress.Pulse == null &&
+            FlowView.Compose(cfg, null, sample, before with { Session = Guid.NewGuid() }).Ingress.Pulse == null &&
+            FlowView.Compose(cfg, null, null, sample).Metrics[0].Value == "—", "idle, reset and missing sample");
         using var rejected = new IndependentGateway(endpoint, _ => false, 0, _ => Task.FromResult(allowed));
         await rejected.ProbeAsync();
         using var stranger = new TcpClient();
@@ -537,6 +678,11 @@ internal static class IndependentGatewayTests
             Check((await Read(request, 10))[1] == 5, "target refused");
             await request.ReadAsync(new byte[1], token);
             Check(gateway.Snapshot() is { Health.Ready: true, Active: 1, Errors: 1 }, "target refusal keeps other connections");
+            var refused = JsonSerializer.Deserialize<GatewayFlow>(JsonSerializer.Serialize(gateway.Snapshot()))!;
+            var notice = FlowView.Compose(cfg, report, refused, null);
+            Check(notice.State == "已连接" && notice.ShowNotice && notice.Note.Contains("目标拒绝连接") &&
+                notice.History.First().Reason.Contains("目标拒绝连接") && !JsonSerializer.Serialize(refused).Contains("never-resolve"),
+                "目标拒绝应通过助手传递脱敏原因，折叠和展开均可读");
         }
         pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var earlierProbe = gateway.ProbeAsync();

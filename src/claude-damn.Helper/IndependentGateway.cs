@@ -15,6 +15,8 @@ internal sealed class IndependentGateway : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(128);
     private readonly Queue<GatewayEvent> _events = new();
+    // Several short connections can evict the failure between two UI polls.
+    private GatewayEvent? _lastFailure;
     private readonly HashSet<int> _clientPorts = new();
     private readonly Task _accept;
     private Guid _session = Guid.NewGuid();
@@ -167,10 +169,10 @@ internal sealed class IndependentGateway : IDisposable
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private void BlockRoute(Guid session, Exception error)
+    private void BlockRoute(Guid session, Exception error, GatewayEvent? failure = null)
     {
         var detail = error is GatewayRouteException ? error.Message : "无法确认 Clash 代理路径，已暂停转发";
-        UpdateHealth(session, new(false, detail, CheckedAt: DateTimeOffset.UtcNow));
+        UpdateHealth(session, new(false, detail, CheckedAt: DateTimeOffset.UtcNow), failure);
     }
 
     private async Task MonitorAsync(TimeSpan interval)
@@ -228,7 +230,10 @@ internal sealed class IndependentGateway : IDisposable
                 if (result.Ready && _checkRoute != null)
                     await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
             }
-            catch (GatewayRouteException ex) { result = new(false, ex.Message); }
+            catch (Exception ex) when (ex is GatewayRouteException or GatewayHandshakeException)
+            {
+                result = new(false, ex.Message);
+            }
             catch (Exception)
             {
                 token.ThrowIfCancellationRequested();
@@ -243,7 +248,7 @@ internal sealed class IndependentGateway : IDisposable
         finally { _probing.Release(); }
     }
 
-    private GatewayHealth UpdateHealth(Guid expectedSession, GatewayHealth result)
+    private GatewayHealth UpdateHealth(Guid expectedSession, GatewayHealth result, GatewayEvent? failure = null)
     {
         CancellationTokenSource? previous = null;
         lock (_events)
@@ -251,6 +256,7 @@ internal sealed class IndependentGateway : IDisposable
             _stop.Token.ThrowIfCancellationRequested();
             // A live connection may have detected a newer outage while an HTTPS probe was in flight.
             if (_session != expectedSession) return _health;
+            if (failure != null) Record(failure);
             if (!result.Ready && _traffic != null)
             {
                 previous = _traffic;
@@ -264,6 +270,7 @@ internal sealed class IndependentGateway : IDisposable
                 {
                     _reconnects++;
                     _events.Clear();
+                    _lastFailure = null;
                     _latency = null;
                 }
                 _traffic = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
@@ -281,16 +288,20 @@ internal sealed class IndependentGateway : IDisposable
         lock (_events)
             return new(_session, DateTimeOffset.UtcNow, _attempts, _clientPorts.Count, _connected, _errors,
                 Interlocked.Read(ref _upload), Interlocked.Read(ref _download), _latency, _events.Reverse().ToArray(),
-                $"{_upstream.Server}:{_upstream.Port}", _health, _reconnects, _clientPorts.ToArray());
+                $"{_upstream.Server}:{_upstream.Port}", _health, _reconnects, _clientPorts.ToArray(), _lastFailure);
     }
 
-    private void Record(long id, string stage, string target, long? ms = null)
+    // Call under the same lock as the health or active-port change. A snapshot must
+    // never describe a gateway outage as an isolated failure on a healthy relay.
+    private void Record(GatewayEvent item)
     {
-        lock (_events)
+        if (item.IsFailure())
         {
-            if (_events.Count == 8) _events.Dequeue();
-            _events.Enqueue(new(DateTimeOffset.UtcNow, id, stage, target, ms));
+            _errors++;
+            _lastFailure = item;
         }
+        if (_events.Count == 8) _events.Dequeue();
+        _events.Enqueue(item);
     }
 
     private async Task AcceptAsync(CancellationToken token)
@@ -347,6 +358,42 @@ internal sealed class IndependentGateway : IDisposable
         return await ReadAsync(stream, type switch { 1 => 6, 4 => 18, _ => throw new InvalidDataException() }, token);
     }
 
+    // Never put raw exception text, addresses or hostnames in the event stream.
+    private static string ConnectFailure(byte reply) => reply switch
+    {
+        1 => "SOCKS5 上游返回一般错误",
+        2 => "上游规则不允许连接该目标",
+        3 => "上游无法到达目标网络",
+        4 => "上游无法到达目标主机",
+        5 => "上游报告目标拒绝连接",
+        6 => "上游报告连接 TTL 已过期",
+        7 => "上游不支持此 SOCKS5 命令",
+        8 => "上游不支持此地址类型",
+        _ => $"SOCKS5 上游返回错误码 {reply}"
+    };
+
+    private sealed class TransferException(string reason) : IOException(reason);
+
+    internal static string ConnectionError(Exception error, string side)
+    {
+        var socket = error as SocketException ?? error.InnerException as SocketException;
+        return socket?.SocketErrorCode switch
+        {
+            SocketError.ConnectionReset => $"{side}连接被重置",
+            SocketError.ConnectionAborted => $"{side}连接被中止",
+            SocketError.ConnectionRefused => $"{side}拒绝连接",
+            SocketError.TimedOut => $"{side}连接超时",
+            SocketError.NetworkUnreachable or SocketError.HostUnreachable => $"{side}网络不可达",
+            SocketError.Shutdown or SocketError.NotConnected => $"{side}连接已关闭",
+            _ when error is OperationCanceledException => $"{side}协商超时",
+            _ when error is EndOfStreamException => $"{side}提前关闭连接",
+            _ when error is GatewayHandshakeException => error.Message,
+            _ when error is InvalidDataException => $"{side}的 SOCKS5 报文无效",
+            _ when socket != null => $"{side}网络错误（{socket.ErrorCode}）",
+            _ => $"{side}通信失败，未取得具体原因"
+        };
+    }
+
     private async Task RelayAsync(TcpClient local, CancellationToken shutdown)
     {
         long id;
@@ -359,7 +406,12 @@ internal sealed class IndependentGateway : IDisposable
             id = ++_attempts;
         }
         var target = "TCP";
+        GatewayEvent Event(string phase, long? ms = null, string reason = "") =>
+            new(DateTimeOffset.UtcNow, id, phase, target, ms, reason);
+        GatewayEvent? completed = null;
         var stage = "协商失败";
+        var reason = "";
+        var side = "Claude 端";
         var started = Stopwatch.GetTimestamp();
         var established = false;
         var negotiatingUpstream = false;
@@ -377,14 +429,20 @@ internal sealed class IndependentGateway : IDisposable
             var head = await ReadAsync(front, 4, token);
             if (head is not [5, 1, 0, _] || (head[3] == 4 && !_upstream.ForwardIpv6))
             {
-                await front.WriteAsync(new byte[] { 5, 7, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
                 stage = "策略拒绝";
+                reason = head is [5, 1, 0, 4] ? "未启用显式 IPv6 目标转发" : "网关仅支持 SOCKS5 TCP CONNECT";
+                await front.WriteAsync(new byte[] { 5, 7, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
                 throw new InvalidDataException();
             }
             var address = await AddressAsync(front, head[3], token);
             target = (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + (address[^2] * 256 + address[^1]);
-            Record(id, "连接上游", target);
+            lock (_events)
+            {
+                if (_session != session) return;
+                Record(Event("连接上游"));
+            }
             stage = "上游失败";
+            side = "上游端";
             negotiatingUpstream = true;
             await _upstream.ConnectAsync(remote, token);
             // A failed CONNECT to an individual target must not tear down unrelated streams.
@@ -398,7 +456,10 @@ internal sealed class IndependentGateway : IDisposable
             await back.WriteAsync(address, token);
             var reply = await ReadAsync(back, 4, token);
             if (reply is not [5, _, 0, _]) throw new InvalidDataException();
+            if (reply[1] != 0) reason = ConnectFailure(reply[1]);
             var bound = await AddressAsync(back, reply[3], token);
+            side = "Claude 端";
+            if (reply[1] == 0) stage = "协商失败";
             await front.WriteAsync(reply, token);
             await front.WriteAsync(bound, token);
             if (reply[1] != 0) throw new IOException();
@@ -409,10 +470,11 @@ internal sealed class IndependentGateway : IDisposable
                 _connected++;
                 _latency = ms;
                 _clientPorts.Add(sourcePort);
+                Record(Event("已连接", ms));
             }
             established = true;
-            Record(id, "已连接", target, ms);
             stage = "传输中断";
+            side = "上游端";
             deadline.CancelAfter(Timeout.Infinite);
             var send = PumpAsync(front, back, true, token, host);
             var receive = PumpAsync(back, front, false, token);
@@ -428,44 +490,61 @@ internal sealed class IndependentGateway : IDisposable
                 try { await Task.WhenAll(send, receive); } catch (OperationCanceledException) { }
                 await finished;
             }
-            Record(id, "已结束", target);
+            completed = Event("已结束");
         }
         catch (GatewayRouteException ex)
         {
             if (shutdown.IsCancellationRequested) return;
-            lock (_events) _errors++;
-            Record(id, "上游策略阻断", target);
-            BlockRoute(session, ex);
+            BlockRoute(session, ex, Event("上游策略阻断", reason: ex.Message));
         }
-        catch (Exception)
+        catch (Exception error)
         {
             if (!shutdown.IsCancellationRequested)
             {
-                lock (_events) _errors++;
-                Record(id, stage, target);
+                if (reason.Length == 0)
+                    reason = error is TransferException transfer ? transfer.Message : ConnectionError(error, side);
+                var failure = Event(stage, reason: reason);
                 if (negotiatingUpstream)
-                    UpdateHealth(session, new(false, "上游建连或 SOCKS5 握手失败", CheckedAt: DateTimeOffset.UtcNow));
+                    UpdateHealth(session, new(false, reason, CheckedAt: failure.At), failure);
+                else completed = failure;
             }
         }
         finally
         {
-            if (established) lock (_events) { if (_session == session) _clientPorts.Remove(sourcePort); }
+            lock (_events)
+            {
+                if (_session == session)
+                {
+                    if (established) _clientPorts.Remove(sourcePort);
+                    if (completed != null) Record(completed);
+                }
+            }
         }
     }
 
     private async Task PumpAsync(Stream source, Stream destination, bool upload, CancellationToken token, string? firstHost = null)
     {
         var buffer = new byte[16384];
-        int count;
-        while ((count = await source.ReadAsync(buffer, token)) > 0)
+        while (true)
         {
+            int count;
+            try { count = await source.ReadAsync(buffer, token); }
+            catch (Exception error) when (error is IOException or SocketException)
+            {
+                throw new TransferException(ConnectionError(error, upload ? "Claude 端" : "上游端"));
+            }
+            if (count == 0) return;
             // Mihomo can defer route selection until the first bytes arrive.
             if (firstHost != null && _checkRoute != null)
             {
                 await _checkRoute(firstHost, token);
                 firstHost = null;
             }
-            await destination.WriteAsync(buffer.AsMemory(0, count), token);
+            try { await destination.WriteAsync(buffer.AsMemory(0, count), token); }
+            catch (Exception error) when (error is IOException or SocketException)
+            {
+                throw new TransferException(ConnectionError(error, upload ? "上游端" : "Claude 端"));
+            }
             if (upload) Interlocked.Add(ref _upload, count);
             else Interlocked.Add(ref _download, count);
         }

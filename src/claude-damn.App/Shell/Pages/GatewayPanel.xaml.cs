@@ -13,12 +13,16 @@ internal sealed record FlowSegment(string Up, string Down, FlowPulse? Pulse, boo
     public string SubLabel => RatesShownBelow ? "" : Down;
 }
 internal sealed record FlowMetric(string Label, string Value, Tone Tone = Tone.Default);
-internal sealed record FlowRow(string Time, string Id, string Target, string Stage, string Delay, Tone Tone);
+internal sealed record FlowRow(string Time, string Id, string Target, string Stage, string Delay, Tone Tone, string Reason)
+{
+    public bool HasReason => Reason.Length > 0;
+}
 internal sealed record FlowView(string State, Tone Tone, string Note, string Client, string Gateway, string Address,
     string Destination, string Exit, FlowSegment Ingress, FlowSegment Egress, FlowMetric[] Metrics,
     string HistoryTitle, FlowRow[] History, string Hint, string Action, bool CanSwitch, bool Retry)
 {
-    public bool ShowNotice => Tone is Tone.Error or Tone.Warn || Independent && Tone == Tone.Neutral;
+    public Tone NoticeTone { get; init; }
+    public bool ShowNotice => NoticeTone is Tone.Error or Tone.Warn || Independent && NoticeTone == Tone.Neutral;
     public bool Independent { get; init; }
     public string Upstream { get; init; } = "";
     public string HealthText { get; init; } = "";
@@ -38,9 +42,36 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
         _ => $"{bytes:0} B"
     };
 
-    public static FlowView Compose(ClaudeDamnConfig config, ClaudeDamnReport? report, GatewayFlow? flow,
-        GatewayFlow? previous, bool blocked)
+    // Older helpers only report the stage. Don't infer who closed a connection.
+    private static string Reason(GatewayEvent item) => !string.IsNullOrWhiteSpace(item.Reason) ? item.Reason : item.Stage switch
     {
+        "传输中断" => "未记录断开原因",
+        "协商失败" => "本机 SOCKS5 握手未完成",
+        "上游失败" => "未能通过上游建立目标连接",
+        "策略拒绝" => "请求不符合网关转发策略",
+        "上游策略阻断" => "上游路由未通过核验",
+        _ => ""
+    };
+
+    private static string FlowNote(GatewayFlow flow, GatewayEvent? failure, bool recent)
+    {
+        if (failure != null && failure.At <= flow.At)
+        {
+            var detail = $"{failure.At.ToLocalTime():HH:mm:ss}  #{failure.Id} {failure.Stage} · {Reason(failure)}";
+            if (recent)
+            {
+                var remaining = flow.Active > 0 ? $"仍有 {flow.Active} 条活跃连接" : "网关在线，当前无活跃连接";
+                return $"{detail}。仅影响该连接，未触发全局阻断。{remaining}。";
+            }
+            if (!flow.Events.Contains(failure)) return $"上次异常   ·   {detail}";
+        }
+        return $"每秒更新   ·   {flow.At.ToLocalTime():HH:mm:ss}   ·   网关仅转发 TCP，限制直连及 UDP";
+    }
+
+    public static FlowView Compose(ClaudeDamnConfig config, ClaudeDamnReport? report, GatewayFlow? flow,
+        GatewayFlow? previous, BlockNotice? trip = null)
+    {
+        var blocked = trip != null;
         var independent = config.IndependentGatewayEnabled;
         var network = report?.Network;
         var client = report == null ? "待检测" : report.ProtectedProcesses.Count == 0 ? "未运行" : $"{report.ProtectedProcesses.Count} 个进程";
@@ -48,41 +79,49 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
         var legacy = flow is { Health: null };
         var starting = flow?.Health is { Ready: false, CheckedAt: null };
         var down = flow != null && flow.Health is not { Ready: true };
-        var same = !blocked && !down && flow != null && previous?.Health is { Ready: true } && previous.Session == flow.Session &&
+        var stale = flow?.Health is { Ready: true } liveHealth &&
+            (liveHealth.Session != flow.Session || flow.Session == Guid.Empty || !liveHealth.IsFresh(flow.At));
+        var same = !blocked && !down && !stale && flow != null && previous?.Health is { Ready: true } && previous.Session == flow.Session &&
             flow.Upload >= previous.Upload && flow.Download >= previous.Download && previous.At < flow.At &&
             (flow.At - previous.At).TotalSeconds <= 5;
         var sent = same ? Math.Max(0, flow!.Upload - previous!.Upload) : 0;
         var received = same ? Math.Max(0, flow!.Download - previous!.Download) : 0;
         var seconds = same ? (flow!.At - previous!.At).TotalSeconds : 1;
-        var failure = flow?.Events.FirstOrDefault()?.Stage is "协商失败" or "传输中断" or "上游失败" or "策略拒绝";
-        var state = blocked ? "已阻断" : legacy ? "助手需更新" : starting ? "正在核验" : down ? "等待恢复"
-            : !independent ? config.ManagedGatewayEnabled ? "系统 TUN" : "连接概览"
-            : flow == null ? "未连接" : failure ? "连接异常" : sent + received > 0 ? "传输中" :
-            flow.Active > 0 ? "已连接" : "等待连接";
-        var tone = blocked || failure || down && !starting ? Tone.Error : starting ? Tone.Neutral
-            : flow != null ? Tone.Ok : independent ? Tone.Warn : Tone.Neutral;
-        var note = blocked ? "保护策略已阻断 Claude，解除阻断前请检查失败项。"
-            : !independent ? "显示最近一次检查结果。启用独立网关后可查看实时速率和连接记录。"
-            : flow == null ? "未取得转发数据。请检查管理员助手和上游配置，完全退出 Claude 后重试。"
-            : legacy ? GatewayHealth.UpdateHelper
-            : starting ? "正在验证上游出口，核验通过后开始转发。"
-            : down ? flow.Health!.Detail + "。仅重试当前上游，暂不转发。"
-            : $"每秒更新   ·   {flow.At.ToLocalTime():HH:mm:ss}   ·   仅转发 TCP，直连及 UDP 已阻断";
+        // Older helpers only have the rolling eight-event history.
+        var failure = flow?.LastFailure ?? flow?.Events.FirstOrDefault(e => e.IsFailure());
+        var recent = !blocked && !down && !stale && flow != null && failure is { Stage: not "上游策略阻断" } &&
+            failure.At <= flow.At && flow.At - failure.At < TimeSpan.FromSeconds(30);
+        var idleFailure = recent && flow!.Active == 0 && sent + received == 0 && failure == flow.Events.FirstOrDefault();
+        var (state, tone, note) = trip switch
+        {
+            { Unconfirmed: true } => ("阻断未确认", Tone.Error, $"{trip.Summary}。未能确认防火墙阻断，请检查管理员助手。"),
+            not null => ("已阻断", Tone.Error, $"{trip.Summary}。请检查并解除阻断。"),
+            _ when !independent => (config.ManagedGatewayEnabled ? "系统 TUN" : "连接概览", Tone.Neutral,
+                "显示最近一次检查结果。启用独立网关后可查看实时速率和连接记录。"),
+            _ when flow == null => ("未连接", Tone.Warn, "未取得转发数据。请检查管理员助手和上游配置，完全退出 Claude 后重试。"),
+            _ when legacy => ("助手需更新", Tone.Error, GatewayHealth.UpdateHelper),
+            _ when starting => ("正在核验", Tone.Neutral, "正在验证上游出口，核验通过后开始转发。"),
+            _ when down => ("等待恢复", Tone.Error, $"{flow.Health!.Detail}。网关暂停转发，自动重试当前上游。"),
+            _ when stale => ("等待复核", Tone.Warn, "当前会话的出口探测已失效，请运行网关自检。"),
+            _ => (sent + received > 0 ? "传输中" : flow.Active > 0 ? "已连接" : "等待连接",
+                idleFailure ? Tone.Warn : Tone.Ok, FlowNote(flow, failure, recent))
+        };
         var activity = same && (sent + received > 0 || flow!.Connected > previous!.Connected);
         var pulse = activity ? new FlowPulse(sent > 0 || flow!.Connected > previous!.Connected, received > 0, flow!.At) : null;
-        var dimmed = blocked || down || (independent && (flow == null || flow.Active == 0 && !activity));
+        var dimmed = blocked || down || stale || (independent && (flow == null || flow.Active == 0 && !activity));
         var first = new FlowSegment(same ? "↑ " + Size(sent / seconds) + "/s" : independent ? "TCP" : "端点",
             same ? "↓ " + Size(received / seconds) + "/s" : "", pulse, dimmed) { RatesShownBelow = same };
         var second = new FlowSegment(independent ? "SOCKS5" : "出口探测",
             flow?.ConnectMs is { } ms ? $"{ms} ms" : "", pulse, dimmed);
         var history = flow?.Events.Select(e => new FlowRow(e.At.ToLocalTime().ToString("HH:mm:ss"), $"#{e.Id}", e.Target,
             e.Stage, e.Milliseconds is { } elapsed ? $"{elapsed} ms" : "—",
-            e.Stage == "已连接" ? Tone.Ok : e.Stage is "已结束" or "连接上游" ? Tone.Default : Tone.Error)).ToArray() ?? [];
+            e.Stage == "已连接" ? Tone.Ok : e.Stage is "已结束" or "连接上游" ? Tone.Default :
+                e.Stage == "上游策略阻断" ? Tone.Error : Tone.Warn, Reason(e))).ToArray() ?? [];
         var observed = network?.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.ActiveConnections);
         var endpoints = observed?.Succeeded == true;
-        var verified = !independent || (flow?.Health is { Ready: true } current && network?.IndependentGateway is { Ready: true } health &&
-            health.Session == flow.Session && flow.Session != Guid.Empty && current.Session == flow.Session &&
-            current.Ip == health.Ip && current.Country == health.Country && current.IsFresh(flow.At));
+        var verified = !independent || (!stale && flow?.Health is { Ready: true } current &&
+            network?.IndependentGateway is { Ready: true } health && health.Session == flow.Session &&
+            current.Ip == health.Ip && current.Country == health.Country);
         var check = !independent || flow == null || legacy ? "未核验" : !verified ? "等待出口复核" : network?.WfpPolicyState != "active" ? "WFP 未核验"
             : !endpoints || network.TcpEndpoints == null ? "未取得进程端点"
             : observed!.IsCached || (flow.At - observed.ObservedAt).Duration() > TimeSpan.FromSeconds(45) ||
@@ -101,7 +140,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             first, second,
             independent ?
             [new("尝试连接", flow?.Attempts.ToString() ?? "—"), new("活跃 TCP", flow?.Active.ToString() ?? "—"),
-             new("连接成功", flow?.Connected.ToString() ?? "—"), new("失败", flow?.Errors.ToString() ?? "—", flow?.Errors > 0 ? Tone.Error : Tone.Default),
+             new("连接成功", flow?.Connected.ToString() ?? "—"), new("累计异常", flow?.Errors.ToString() ?? "—", flow?.Errors > 0 ? Tone.Warn : Tone.Default),
              new("累计上传", flow == null ? "—" : Size(flow.Upload)), new("累计下载", flow == null ? "—" : Size(flow.Download))]
             : [new("活跃 TCP", endpoints ? network?.TcpEndpoints?.Count.ToString() ?? "—" : "—"),
                new("UDP 绑定", endpoints ? network?.UdpEndpoints?.Count.ToString() ?? "—" : "—"),
@@ -114,10 +153,11 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             !config.ManagedGatewayEnabled, independent && flow == null)
         {
             Independent = independent,
+            NoticeTone = recent ? Tone.Warn : tone,
             Upstream = string.IsNullOrWhiteSpace(flow?.Upstream) ? "待连接" : flow.Upstream,
-            HealthText = legacy ? "助手需更新" : starting ? "正在探测" : flow?.Health is { Ready: true } live
+            HealthText = legacy ? "助手需更新" : starting ? "正在探测" : stale ? "等待出口复核" : flow?.Health is { Ready: true } live
                 ? $"{live.Ip} · {live.Country}  /  {live.ProbeMs} ms" : down ? "暂停转发 · 自动重试" : "等待探测",
-            PathCheck = blocked ? "已阻断 · 需手动解除" : check,
+            PathCheck = blocked ? state : check,
             Upload = same ? sent / seconds : null,
             Download = same ? received / seconds : null
         };
@@ -169,7 +209,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
                     catch (Exception) { /* No sample is distinct from an idle relay. */ }
                 }
                 if (poll.IsCancellationRequested) break;
-                var view = FlowView.Compose(state.Config, state.Presented, sample, _previous, state.Blocked);
+                var view = FlowView.Compose(state.Config, state.Presented, sample, _previous, state.Trip);
                 if (view.Upload is { } up && view.Download is { } down)
                 {
                     _rates.Enqueue((up, down));

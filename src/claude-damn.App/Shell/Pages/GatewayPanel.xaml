@@ -61,6 +61,9 @@
                     </Border>
                 </StackPanel>
             </DockPanel>
+            <TextBlock x:Name="FlowNotice" Text="{Binding Note}" Margin="22,3,22,6" TextWrapping="Wrap" Style="{StaticResource ShellCaption}"
+                       Foreground="{Binding NoticeTone, Converter={StaticResource ToneBrush}}" AutomationProperties.LiveSetting="Polite"
+                       Visibility="{Binding ShowNotice, Converter={StaticResource BoolToVisibility}}"/>
             <StackPanel x:Name="Setup" Visibility="Collapsed" Margin="22,0,22,18">
                 <DockPanel LastChildFill="False">
                     <TextBlock Text="本机 SOCKS5" VerticalAlignment="Center" FontWeight="SemiBold"/>
@@ -125,8 +128,6 @@
                 </StackPanel>
                 <local:RateGraph Grid.Column="3" Margin="12,2,0,2" Samples="{Binding DownloadHistory}" Foreground="{StaticResource ShellDownloadBrush}"/>
             </Grid>
-            <TextBlock Text="{Binding Note}" Margin="22,0,22,14" TextWrapping="Wrap" Style="{StaticResource ShellCaption}"
-                       Visibility="{Binding ShowNotice, Converter={StaticResource BoolToVisibility}}"/>
             <StackPanel x:Name="Details" Visibility="Collapsed" Margin="0,0,0,18">
                 <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource ShellDividerBrush}" Padding="8,15,8,13">
                     <ItemsControl ItemsSource="{Binding Metrics}">
@@ -168,6 +169,9 @@
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Grid Margin="0,7,0,0">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="92"/><ColumnDefinition Width="*"/><ColumnDefinition Width="1.5*"/>
                                             <ColumnDefinition Width="*"/><ColumnDefinition Width="84"/>
@@ -177,6 +181,9 @@
                                         <TextBlock Grid.Column="2" Text="{Binding Target}"/>
                                         <TextBlock Grid.Column="3" Text="{Binding Stage}" Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}"/>
                                         <TextBlock Grid.Column="4" Text="{Binding Delay}" HorizontalAlignment="Right"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="4" Text="{Binding Reason}"
+                                                   TextWrapping="Wrap" Style="{StaticResource ShellCaption}" Margin="0,3,0,2"
+                                                   Visibility="{Binding HasReason, Converter={StaticResource BoolToVisibility}}"/>
                                     </Grid>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>

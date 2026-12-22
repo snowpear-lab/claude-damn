@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace ClaudeDamn.Core;
 
+public sealed class GatewayHandshakeException() : IOException("上游未接受免认证 SOCKS5 握手");
+
 public record GatewayUpstream(string Server, int Port, bool ForwardIpv6 = false)
 {
     public static string ProfilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
@@ -69,7 +71,7 @@ public record GatewayUpstream(string Server, int Port, bool ForwardIpv6 = false)
         await stream.WriteAsync(new byte[] { 5, 1, 0 }, token).ConfigureAwait(false);
         var reply = new byte[2];
         await stream.ReadExactlyAsync(reply, token).ConfigureAwait(false);
-        if (reply is not [5, 0]) throw new IOException("上游未接受免认证 SOCKS5 握手");
+        if (reply is not [5, 0]) throw new GatewayHandshakeException();
     }
 }
 

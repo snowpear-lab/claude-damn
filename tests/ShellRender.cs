@@ -69,9 +69,9 @@ internal static class ShellRender
                             if (panel.GatewayIcon.Source is not BitmapSource { PixelWidth: >= 128 } || window.BrandIcon.Source != panel.GatewayIcon.Source)
                                 throw new InvalidOperationException("流量路径中间应显示橙发人物盾牌图标");
                             var now = DateTimeOffset.UtcNow;
-                            var flow = new GatewayFlow(Guid.NewGuid(), now, 19, 3, 18, 1, 102401, 850006, 82,
+                            var flow = new GatewayFlow(Guid.NewGuid(), now, 19, 8, 19, 1, 102401, 850006, 82,
                                 [new(now, 19, "已连接", "域名 · TCP 443", 82), new(now, 19, "连接上游", "域名 · TCP 443", null),
-                                 new(now.AddSeconds(-1), 18, "上游失败", "IPv4 · TCP 443", null)]);
+                                 new(now.AddSeconds(-17), 13, "传输中断", "域名 · TCP 443", null, "上游端连接被重置")]);
                             var report = gatewayReport;
                             var health = report.Network.IndependentGateway!;
                             flow = flow with { Session = health.Session, Upstream = "127.0.0.1:7897", Health = health, ClientPorts = [50128] };
@@ -85,7 +85,7 @@ internal static class ShellRender
                             if (window.Settings.Quick is not { TcpOnly: false, TcpTitle: "额外 UDP 阻断", TcpStatus: "网关已核验" })
                                 throw new InvalidOperationException("首页应区分网关 UDP 核验结果和额外防火墙开关");
                             panel.ShowSample(FlowView.Compose(new(IndependentGatewayEnabled: true), report, flow,
-                                flow with { At = now.AddSeconds(-1), Upload = 60000, Download = 280000 }, false) with
+                                flow with { At = now.AddSeconds(-1), Upload = 60000, Download = 280000 }) with
                             {
                                 UploadHistory = [3000, 5200, 12200, 6700, 9200, 30500, 15000, 9400, 15000, 5100, 6000, 12500, 9800, 33100, 45000, 25200, 26000, 42401],
                                 DownloadHistory = [40000, 230000, 90000, 85000, 30000, 168000, 402000, 348000, 195000, 290000, 475000, 340000, 235000, 250000, 397000, 223000, 470000, 570006]
@@ -143,7 +143,7 @@ internal static class ShellRender
                             if (selfChecks != 1 || state.Badge?.Label == "正常" || state.Presented?.Network.IndependentGateway != outage)
                                 throw new InvalidOperationException("网关自检必须发起一次完整检查，并更新首页状态");
                             panel.ShowSample(FlowView.Compose(state.Config, state.Presented, new GatewayFlow(session, DateTimeOffset.UtcNow,
-                                19, 0, 18, 1, 102401, 850006, null, [], "127.0.0.1:7897", outage), null, false));
+                                19, 0, 18, 1, 102401, 850006, null, [], "127.0.0.1:7897", outage), null));
                             Console.WriteLine("[render] gateway self-check verified");
                         });
                         await RenderAsync(Path.Combine(outputFolder, "gateway-light.png"), (_, _, _) => Task.FromResult(healthy), false, window =>
@@ -160,12 +160,18 @@ internal static class ShellRender
                             window.Height = window.MinHeight;
                             ShowFlow(window);
                             var panel = Descendants<GatewayPanel>(window).Single();
-                            if (panel.Details.Visibility != Visibility.Collapsed)
-                                throw new InvalidOperationException("网关统计应默认折叠");
+                            window.UpdateLayout();
+                            if (panel.Details.Visibility != Visibility.Collapsed || !panel.FlowNotice.IsVisible ||
+                                !panel.FlowNotice.Text.Contains("#13 传输中断") || !panel.FlowNotice.Text.Contains("上游端连接被重置") ||
+                                !panel.FlowNotice.Text.Contains("未触发全局阻断") || panel.Card.DataContext is not FlowView { State: "传输中" })
+                                throw new InvalidOperationException("网关统计默认折叠时，流量卡应同时展示传输状态、单条异常原因和阻断状态");
                             panel.ExpandButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                            if (panel.Details.Visibility != Visibility.Visible)
-                                throw new InvalidOperationException("网关详情按钮不能展开统计");
+                            window.UpdateLayout();
+                            if (!panel.Details.IsVisible || !Descendants<System.Windows.Controls.TextBlock>(panel.Details)
+                                .Any(t => t.IsVisible && t.Text == "上游端连接被重置"))
+                                throw new InvalidOperationException("网关详情展开后应保留对应事件的具体原因");
                             panel.Details.BringIntoView();
+                            Console.WriteLine("[render] connection notice and event details verified");
                         });
                         await RenderAsync(Path.Combine(outputFolder, "status-ok.png"), (_, _, _) => Task.FromResult(healthy), activity: false,
                             window =>
