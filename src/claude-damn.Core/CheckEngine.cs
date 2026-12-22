@@ -433,8 +433,21 @@ public sealed class ClaudeDamnCheckEngine
             checks.Add(config.TcpOnlyEnabled ? EvaluateTcpOnly(config, network) : EvaluateGatewayUdp(network, ready));
             checks.Add(EvaluateEgressIp(config, network));
             checks.Add(EvaluateLocale(config, network));
-            checks.Add(EvaluateGatewayConnections(network));
+            // These checks remain useful in independent mode, but they are
+            // diagnostic only. The gateway/WFP evidence above is the launch
+            // gate and must be the only source that can stop Claude here.
+            checks.Add(EvaluateIpConsistency(config, network) with { Blocking = false });
+            checks.Add(EvaluateTimezone(config, network) with { Blocking = false });
+            checks.Add(EvaluateIpv6(config, network) with { Blocking = false });
+            checks.Add(EvaluateWebRtc(config, network) with { Blocking = false });
+            checks.Add(EvaluateGatewayConnections(network, processes));
             checks.Add(EvaluateGatewayDomain(config, network, ready));
+            if (includeFullChecks)
+            {
+                checks.Add(EvaluateClashRules(config, network) with { Blocking = false });
+                checks.Add(EvaluateClientLanguage(config, network) with { Blocking = false });
+                checks.Add(EvaluateAsn(config, network) with { Blocking = false });
+            }
             // The independent gateway's launch gate enforces the gateway and exit
             // policy. Reputation is diagnostic here and must not terminate Claude.
             if (ready)
@@ -619,7 +632,7 @@ public sealed class ClaudeDamnCheckEngine
             $"当前出口 {network.ExitIp}，国家 {network.ExitCountry}{sourceSuffix}");
     }
 
-    private static CheckResult EvaluateGatewayConnections(NetworkSnapshot network)
+    private static CheckResult EvaluateGatewayConnections(NetworkSnapshot network, IReadOnlyList<ProcessInfo> processes)
     {
         const string id = ClaudeDamnCheckIds.ActiveConnections;
         const string title = "独立网关连接";
@@ -627,10 +640,57 @@ public sealed class ClaudeDamnCheckEngine
             return Result(id, title, CheckStatus.Fail, true, "连接信息采集失败，无法确认 Claude 的连接是否都经过独立网关。请重新自检")
                 with { Evidence = new Dictionary<string, string> { ["unexpected"] = "unknown" } };
 
-        var unexpected = endpoints.Count(e => e.RemoteAddress != "127.0.0.1" || e.RemotePort != ClaudeDamnConfig.IndependentPort);
-        return unexpected == 0
-            ? Result(id, title, CheckStatus.Ok, true, $"专用端口连接 {endpoints.Count} 条")
-            : Result(id, title, CheckStatus.Fail, true, $"发现 {unexpected} 条异常连接，未使用独立网关（本机端口 {ClaudeDamnConfig.IndependentPort}）");
+        var unexpectedEndpoints = endpoints
+            .Where(e => e.RemoteAddress != "127.0.0.1" || e.RemotePort != ClaudeDamnConfig.IndependentPort)
+            .ToArray();
+        var internalDetail = network.InternalSocketPairs > 0 ? $"，已核实进程内部回环通信 {network.InternalSocketPairs} 对" : "";
+        if (unexpectedEndpoints.Length == 0)
+            return Result(id, title, CheckStatus.Ok, true, $"专用端口连接 {endpoints.Count} 条{internalDetail}");
+
+        static string Mismatch(TransportEndpoint endpoint)
+        {
+            if (!IPAddress.TryParse(endpoint.RemoteAddress, out var address))
+                return "目标地址未知，无法核对入口";
+            if (!IPAddress.IsLoopback(address))
+                return "目标为非回环地址";
+            if (endpoint.RemoteAddress != "127.0.0.1")
+                return "本机回环地址与入口不符";
+            return "本机端口与入口不符";
+        }
+
+        // BlockNotice uses the first line as a summary. Keep individual endpoints in the details.
+        const int limit = 6;
+        var gateway = $"127.0.0.1:{ClaudeDamnConfig.IndependentPort}";
+        var causes = unexpectedEndpoints.GroupBy(Mismatch).Select(group => $"{group.Key} {group.Count()} 条");
+        var lines = new List<string>
+        {
+            $"发现 {unexpectedEndpoints.Length} 条异常连接（入口 {gateway}）。{string.Join("，", causes)}{internalDetail}"
+        };
+        foreach (var endpoint in unexpectedEndpoints.Take(limit))
+        {
+            var name = processes.FirstOrDefault(p => p.ProcessId == endpoint.ProcessId)?.Name;
+            var owner = string.IsNullOrWhiteSpace(name) ? $"PID {endpoint.ProcessId}" : $"{name}（PID {endpoint.ProcessId}）";
+            var port = endpoint.RemotePort > 0 ? $"TCP {endpoint.RemotePort}" : "目标端口未知";
+            var local = IPAddress.TryParse(endpoint.RemoteAddress, out var address) && IPAddress.IsLoopback(address);
+            var target = local ? $"{address} · {port}" : port;
+            lines.Add($"{owner} → {target}，{Mismatch(endpoint)}" + (local ? "，未能核实为进程内部通信" : ""));
+        }
+        if (unexpectedEndpoints.Length > limit)
+            lines.Add($"其余 {unexpectedEndpoints.Length - limit} 条未展开");
+
+        return Result(id, title, CheckStatus.Fail, true, string.Join("\n", lines)) with
+        {
+            Evidence = new Dictionary<string, string>
+            {
+                ["unexpected"] = "nonzero",
+                ["unexpected_count"] = unexpectedEndpoints.Length.ToString(),
+                ["nonloopback_count"] = unexpectedEndpoints.Count(t =>
+                    IPAddress.TryParse(t.RemoteAddress, out var ip) && !IPAddress.IsLoopback(ip)).ToString(),
+                ["loopback_count"] = unexpectedEndpoints.Count(t =>
+                    IPAddress.TryParse(t.RemoteAddress, out var ip) && IPAddress.IsLoopback(ip)).ToString(),
+                ["gateway_endpoint"] = gateway
+            }
+        };
     }
 
     private static CheckResult EvaluateActiveConnections(ClaudeDamnConfig config, NetworkSnapshot network)
@@ -1770,6 +1830,8 @@ public sealed class ClaudeDamnCheckEngine
                         ev["proxy_connect_verified"] = live.ConnectVerified?.ToString() ?? "not-tested";
                         break;
                     case ClaudeDamnCheckIds.ActiveConnections:
+                        if (network.InternalSocketPairs > 0)
+                            ev["internal_pairs"] = network.InternalSocketPairs.ToString();
                         ev["total"] = network.ActiveConnections.Count.ToString();
                         ev["udp_bound_endpoints"] = (network.UdpEndpoints?.Count ?? 0).ToString();
                         ev["udp_semantics"] = "bound endpoints; not observed sends";

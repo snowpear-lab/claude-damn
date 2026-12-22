@@ -77,6 +77,7 @@ internal static class GatewayTests
         Check(!await Send("gateway-start") && !gateway.HasSession, "running client must exit first");
         executor.NoProcesses = true;
         Check(!await Send("gateway-start-claude") && !gateway.HasSession, "independent command cannot launch a system TUN");
+        Check(!await Send("gateway-status-retry"), "status retry requires a live independent gateway");
         Check(await Send("gateway-start") && executor.GatewayBlocks == 1 && await Send("gateway-status"), "start behind WFP");
         Check(!await Send("wfp-enable", Guid.NewGuid()) && !await Send("wfp-enable", gateway.Adapter, true) &&
             !await Send("wfp-disable") && await Send("wfp-enable", gateway.Adapter), "only exact adapter can rebind");

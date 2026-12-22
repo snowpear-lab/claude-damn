@@ -159,7 +159,9 @@ internal static class HelperPipeClient
             using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             using (var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ioTimeout.Token))
             {
-                connectTimeout.CancelAfter(ConnectTimeoutMs);
+                // Do not spend the firewall recheck budget waiting for an
+                // unreachable helper that cannot pause its relay.
+                connectTimeout.CancelAfter(command == "gateway-status-retry" ? 300 : ConnectTimeoutMs);
                 await pipe.ConnectAsync(connectTimeout.Token);
             }
 

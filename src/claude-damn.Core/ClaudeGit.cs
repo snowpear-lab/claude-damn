@@ -36,18 +36,4 @@ public static class ClaudeGit
         }
         return false;
     }
-
-    // Git for Windows uses two ends of a connected socket pair in the very same
-    // process. Never suppress a single-ended connection or a second process's socket.
-    internal static IReadOnlyList<TransportEndpoint> WithoutSocketPairs(
-        IReadOnlyList<TransportEndpoint> tcp, IReadOnlySet<int> gitIds)
-    {
-        if (gitIds.Count == 0) return tcp;
-        var all = tcp.ToHashSet();
-        return tcp.Where(t => !(gitIds.Contains(t.ProcessId) && t.Protocol == "TCP" &&
-            t.LocalAddress == "127.0.0.1" && t.RemoteAddress == "127.0.0.1" &&
-            t.LocalPort != t.RemotePort && t.LocalPort != ClaudeDamnConfig.IndependentPort &&
-            t.RemotePort != ClaudeDamnConfig.IndependentPort &&
-            all.Contains(t with { LocalPort = t.RemotePort, RemotePort = t.LocalPort }))).ToArray();
-    }
 }

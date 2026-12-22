@@ -950,26 +950,33 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     // ---------------------------------------------------------------- helper, timezone, state
 
     internal static async Task<HelperCallResult> ReadHelperStatusAsync(IHelperChannel helper, string adapterGuid,
-        bool allowLoopback, CancellationToken cancellationToken)
+        bool allowLoopback, CancellationToken cancellationToken, bool independent = false)
     {
-        // Retry only a broken transport. Never retry a policy verdict, reuse
-        // an earlier success, or extend the existing five-second status budget.
+        // Other modes share a five-second budget. In independent mode only
+        // the authenticated command that pauses the relay gets its own retry.
+        async Task<HelperCallResult> Read(string command, int timeoutMs, CancellationToken token)
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                return await helper.SendAsync(command, null, adapterGuid: adapterGuid, allowLoopback: allowLoopback,
+                    timeoutMs: timeoutMs, cancellationToken: token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return new(false, "管理员助手状态查询超时", null, TransportFailure: true);
+            }
+        }
+
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budget.CancelAfter(TimeSpan.FromSeconds(5));
-        Task<HelperCallResult> Read() => helper.SendAsync("status", null, adapterGuid: adapterGuid,
-            allowLoopback: allowLoopback, timeoutMs: 5_000, cancellationToken: budget.Token);
-        try
-        {
-            budget.Token.ThrowIfCancellationRequested();
-            var result = await Read();
-            if (result.Success || !result.TransportFailure) return result;
-            budget.Token.ThrowIfCancellationRequested();
-            return await Read();
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new(false, "管理员助手状态查询超时（5 秒）", null, TransportFailure: true);
-        }
+        budget.CancelAfter(5_000);
+        var first = await Read("status", 5_000, budget.Token);
+        if (first.Success || !first.TransportFailure) return first;
+        if (!independent) return await Read("status", 5_000, budget.Token);
+
+        using var retry = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        retry.CancelAfter(3_000);
+        return await Read("gateway-status-retry", 3_000, retry.Token);
     }
 
     private async Task<HelperStatusSnapshot?> QueryHelperStatusAsync(
@@ -977,7 +984,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         bool allowLoopback,
         CancellationToken cancellationToken)
     {
-        var result = await ReadHelperStatusAsync(_helper, adapterGuid, allowLoopback, cancellationToken);
+        var result = await ReadHelperStatusAsync(_helper, adapterGuid, allowLoopback, cancellationToken,
+            _config.IndependentGatewayEnabled);
         if (result.Success && result.TcpOnlyState == "active") _nextTcpRefresh = 0;
         if (result.Success && result.TcpOnlyState == "stale" && _config.TcpOnlyEnabled &&
             !_exiting && !_allowExit && Environment.TickCount64 >= _nextTcpRefresh)
@@ -986,7 +994,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var refresh = await _helper.SendAsync("tcp-only-refresh", null, cancellationToken: cancellationToken);
             _logger.LogAction("auto-tcp-only-refresh", refresh.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
             if (refresh.Success)
-                result = await ReadHelperStatusAsync(_helper, adapterGuid, allowLoopback, cancellationToken);
+                result = await ReadHelperStatusAsync(_helper, adapterGuid, allowLoopback, cancellationToken,
+                    _config.IndependentGatewayEnabled);
         }
         if (!result.Success)
         {

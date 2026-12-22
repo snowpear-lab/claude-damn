@@ -334,6 +334,9 @@ internal static class IndependentGatewayTests
         }))!;
         var flow = sample with { Active = 8, Errors = 4, Events = [interrupted] };
         FlowView View(GatewayFlow current) => FlowView.Compose(config, null, current, null);
+        var recovered = View(flow with { Events = [], LastFailure = null, Reconnects = 1 });
+        check(recovered.Hint.Contains("当前没有可用的异常明细") && !recovered.ShowNotice,
+            "重连后只保留累计异常次数时应说明明细缺失，不推断故障原因");
         var live = View(flow);
         check(live is { State: "已连接", Tone: Tone.Ok, NoticeTone: Tone.Warn, ShowNotice: true } &&
             live.Note.Contains("#13") && live.Note.Contains("传输中断") && live.Note.Contains("未记录") &&
@@ -500,11 +503,25 @@ internal static class IndependentGatewayTests
                 "采集不完整时应阻断，不能根据部分连接断言存在异常");
         }
         var unexpected = (await Report(mixed)).BlockingFailures.Single(c => c.Id == ClaudeDamnCheckIds.ActiveConnections);
-        var reason = BlockNotice.Create([unexpected], null, null, new FakeClock().UtcNow).Reason;
+        var trip = BlockNotice.Create([unexpected], null, null, new FakeClock().UtcNow);
+        var reason = trip.Reason;
         Check(unexpected.Status == CheckStatus.Fail && unexpected.Evidence["unexpected"] == "nonzero" &&
-            reason.Contains("2 条异常连接") && reason.Contains(ClaudeDamnConfig.IndependentPort.ToString()) &&
-            !reason.Contains("采集失败") && !reason.Contains("203.0.113.10"),
-            "仅统计目标地址或端口不符的连接，阻断提示不显示远端地址");
+            trip.Summary.Contains("2 条异常连接") && trip.Summary.Contains(ClaudeDamnConfig.IndependentPort.ToString()) &&
+            trip.Summary.Contains("本机端口与入口不符 1 条") && trip.Summary.Contains("非回环地址 1 条") &&
+            !reason.Contains("采集失败") && !reason.Contains("203.0.113.10") && !trip.Summary.Contains("PID") &&
+            reason.Contains("TCP 7890") && reason.Contains("Claude.exe（PID 10）") &&
+            FlowView.Compose(cfg, null, null, null, trip).Note.Contains(reason),
+            "异常连接应分类汇总，在网关页逐条显示进程、端口和原因，隐藏外部地址");
+        var otherTargets = network with { TcpEndpoints = [
+            allowedEndpoint with { ProcessId = 404, RemoteAddress = "::1" },
+            allowedEndpoint with { RemoteAddress = "127.0.0.2" },
+            allowedEndpoint with { RemoteAddress = "", RemotePort = 0 },
+            .. Enumerable.Repeat(allowedEndpoint with { RemoteAddress = "2001:db8::1", RemotePort = 443 }, 5)] };
+        var other = (await Report(otherTargets)).BlockingFailures.Single(c => c.Id == ClaudeDamnCheckIds.ActiveConnections);
+        Check(other.Detail.Contains("本机回环地址与入口不符 2 条") && other.Detail.Contains("PID 404 → ::1") &&
+            other.Detail.Contains("目标端口未知，目标地址未知") && other.Detail.Contains("非回环地址 5 条") &&
+            !other.Detail.Contains("2001:db8") && other.Detail.Contains("其余 2 条未展开") &&
+            other.Evidence["unexpected_count"] == "8", "区分其他回环地址、地址未知和外部地址，限制明细行数");
         Check(await Gate(network with { TcpEndpoints = [] }), "成功采集到空连接表时应允许启动");
         await VerifyDomainAsync(Check, network, cfg);
         await VerifyUdpAsync(Check, network, cfg);
@@ -517,6 +534,25 @@ internal static class IndependentGatewayTests
         Check(ProtectionPolicyEvaluator.RoutingEvidenceCurrent(cfg, readyReport, observed) &&
               !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(cfg, readyReport, observed.AddSeconds(46)),
               "gateway evidence must still be current at launch or recovery");
+        var restoredDiagnostics = await Report(network with
+        {
+            ExitTimezone = "America/New_York",
+            ExitWindowsTimezone = "Eastern Standard Time",
+            CurrentWindowsTimezone = "UTC",
+            ClashRulesStatus = "fail",
+            ClashRulesDetail = "diagnostic failure"
+        });
+        var restoredIds = new[]
+        {
+            ClaudeDamnCheckIds.IpConsistency, ClaudeDamnCheckIds.Timezone,
+            ClaudeDamnCheckIds.Ipv6, ClaudeDamnCheckIds.WebRtc,
+            ClaudeDamnCheckIds.ClashRules, ClaudeDamnCheckIds.ClientLanguage,
+            ClaudeDamnCheckIds.Asn
+        };
+        Check(restoredIds.All(id => restoredDiagnostics.Checks.Any(check => check.Id == id)),
+            "独立网关应恢复必要的诊断指标");
+        Check(!restoredDiagnostics.BlockingFailures.Any(check => restoredIds.Contains(check.Id)),
+            "独立网关诊断指标异常不得阻断网关安全门禁");
         Check(!await Gate(network with { IndependentGateway = null }) &&
               !await Gate(network with { WfpPolicyState = "off" }) &&
               !await Gate(network with { HelperAlive = false }) &&
@@ -541,12 +577,37 @@ internal static class IndependentGatewayTests
         var first = new TransportEndpoint(203, "TCP", "127.0.0.1", 51000, "127.0.0.1", 51001);
         var second = first with { LocalPort = 51001, RemotePort = 51000 };
         var external = first with { RemoteAddress = "203.0.113.7", RemotePort = 443 };
-        var gitIds = new HashSet<int> { 203 };
-        Check(ClaudeGit.WithoutSocketPairs([first, second, external], gitIds).SequenceEqual([external]) &&
-            ClaudeGit.WithoutSocketPairs([first, second with { ProcessId = 204 }], gitIds).Count == 2 &&
-            ClaudeGit.WithoutSocketPairs([first], gitIds).Count == 1 &&
-            ClaudeGit.WithoutSocketPairs([first, second], new HashSet<int>()).Count == 2,
-            "only paired internal Git sockets may be omitted from outbound checks");
+        IReadOnlyList<TransportEndpoint> Filter(params TransportEndpoint[] rows) =>
+            WindowsEnvironmentProbe.WithoutInternalPairs(rows, [child], _ => (child.Path, child.UserSid));
+        Check(Filter(first, second, external).SequenceEqual([external]) &&
+            Filter(first, second with { ProcessId = 204 }).Count == 2 &&
+            Filter(first).Count == 1 && Filter(first, first, second).Count == 3 &&
+            WindowsEnvironmentProbe.WithoutInternalPairs([first, second], [], _ => ("", "")).Count == 2 &&
+            WindowsEnvironmentProbe.WithoutInternalPairs([first, second], [child], _ => (child.Path, "other")).Count == 2 &&
+            WindowsEnvironmentProbe.WithoutInternalPairs([first, second], [child], _ => ("other.exe", child.UserSid)).Count == 2,
+            "只有同一进程双向匹配且身份复核通过的回环连接才属于内部通信");
+        var tool = child with { Name = "node.exe", Path = @"C:\tools\node.exe" };
+        var ipv6 = new[] { first, second }.Select(t => t with { LocalAddress = "::1", RemoteAddress = "::1" }).ToArray();
+        Check(WindowsEnvironmentProbe.WithoutInternalPairs(ipv6, [tool], _ => (tool.Path, tool.UserSid)).Count == 0 &&
+            Filter(first with { LocalPort = ClaudeDamnConfig.IndependentPort },
+                second with { RemotePort = ClaudeDamnConfig.IndependentPort }).Count == 2 &&
+            Filter(first with { Protocol = "UDP" }, second with { Protocol = "UDP" }).Count == 2 &&
+            Filter(first with { LocalAddress = "::1" }, second with { RemoteAddress = "::1" }).Count == 2,
+            "识别同进程 IPv6 回环对，不排除网关端口、UDP 或地址不匹配的端点");
+        var pairCheck = (await Report(network with { InternalSocketPairs = 2 })).Checks
+            .Single(c => c.Id == ClaudeDamnCheckIds.ActiveConnections);
+        var log = new ClaudeDamnLogger(Path.GetTempFileName());
+        try
+        {
+            log.LogAction("trip-block", "blocked", 0, [unexpected]);
+            log.LogAction("full-check", "ok", 0, [pairCheck]);
+            var recorded = log.ReadSanitizedTail();
+            Check(recorded.Count == 2 && recorded[0].Contains("tcp-unexpected=2 tcp-local=1 tcp-nonlocal=1") &&
+                !recorded[0].Contains("7890") && !recorded[0].Contains("Claude.exe") &&
+                recorded[1].Contains("tcp-pairs=2") && pairCheck.Detail.Contains("内部回环通信 2 对"),
+                "仅记录异常分类及已核实的内部通信数量");
+        }
+        finally { File.Delete(log.LogPath); }
         Check(args.SequenceEqual(new[] { "--proxy-server=http://127.0.0.1:37429", "--disable-quic",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" }),
             "独立网关应保留代理和 UDP 限制，不能传入导致 Claude 立即退出的域名覆盖参数");

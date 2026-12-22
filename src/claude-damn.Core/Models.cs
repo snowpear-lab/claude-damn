@@ -349,7 +349,8 @@ public sealed record NetworkSnapshot(
     IReadOnlyList<TransportEndpoint>? TcpEndpoints = null,
     LiveRouteAudit? LiveRoutes = null,
     DomainExitEvidence? DomainExits = null,
-    GatewayHealth? IndependentGateway = null);
+    GatewayHealth? IndependentGateway = null,
+    int InternalSocketPairs = 0);
 
 public sealed record LaunchGateDecision(
     bool Allowed,

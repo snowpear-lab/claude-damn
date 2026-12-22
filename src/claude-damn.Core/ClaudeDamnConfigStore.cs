@@ -567,7 +567,7 @@ public sealed class ClaudeDamnLogger
     private static readonly Regex SafeLinePattern = new(
         @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z action=[a-z0-9-]+ status=[a-z0-9-]+ duration_ms=\d+" +
         @"(?: (?!https-)[a-z0-9-]+=(?:ok|warn|fail|unknown|skip)| https-state=(?:blocked|cached|stale|not-collected|truncated)" +
-        @"| (?:proxied|direct|unverified|sentry|desktop-ingest|analytics)=[0-9]{1,7}" +
+        @"| (?:proxied|direct|unverified|sentry|desktop-ingest|analytics|tcp-unexpected|tcp-local|tcp-nonlocal|tcp-pairs)=[0-9]{1,7}" +
         @"| https-blocked-by=" + HttpsBlocker + @"| https-(?:api|platform|web|claude|anthropic|custom-[1-9][0-9]?)=" + HttpsCode + @")*\z",
         RegexOptions.Compiled);
 
@@ -624,6 +624,19 @@ public sealed class ClaudeDamnLogger
                     builder.Append(' ').Append(safeId).Append('=').Append(check.Status.ToString().ToLowerInvariant());
                     if (check.Id == ClaudeDamnCheckIds.ClaudeDomains && check.Status != CheckStatus.Skip)
                         AppendHttpsSummary(builder, check);
+                    if (check.Id == ClaudeDamnCheckIds.ActiveConnections && check.Evidence.GetValueOrDefault("stale") != "true")
+                    {
+                        // Aggregate counts only. Never persist addresses, ports, PIDs or paths here.
+                        void Count(string key, string label)
+                        {
+                            if (int.TryParse(check.Evidence.GetValueOrDefault(key), out var count) && count is >= 0 and <= 9999999)
+                                builder.Append(' ').Append(label).Append('=').Append(count);
+                        }
+                        Count("unexpected_count", "tcp-unexpected");
+                        Count("loopback_count", "tcp-local");
+                        Count("nonloopback_count", "tcp-nonlocal");
+                        Count("internal_pairs", "tcp-pairs");
+                    }
                 }
             }
         }

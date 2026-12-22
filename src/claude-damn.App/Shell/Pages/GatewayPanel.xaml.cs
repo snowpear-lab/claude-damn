@@ -94,8 +94,8 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
         var idleFailure = recent && flow!.Active == 0 && sent + received == 0 && failure == flow.Events.FirstOrDefault();
         var (state, tone, note) = trip switch
         {
-            { Unconfirmed: true } => ("阻断未确认", Tone.Error, $"{trip.Summary}。未能确认防火墙阻断，请检查管理员助手。"),
-            not null => ("已阻断", Tone.Error, $"{trip.Summary}。请检查并解除阻断。"),
+            { Unconfirmed: true } => ("阻断未确认", Tone.Error, $"{trip.Reason}\n未能确认防火墙阻断，请检查管理员助手。"),
+            not null => ("已阻断", Tone.Error, $"{trip.Reason}\n请检查并解除阻断。"),
             _ when !independent => (config.ManagedGatewayEnabled ? "系统 TUN" : "连接概览", Tone.Neutral,
                 "显示最近一次检查结果。启用独立网关后可查看实时速率和连接记录。"),
             _ when flow == null => ("未连接", Tone.Warn, "未取得转发数据。请检查管理员助手和上游配置，完全退出 Claude 后重试。"),
@@ -147,7 +147,9 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
                new("目标路由匹配", network?.DestinationRoutes is { Count: > 0 } routes ? $"{routes.Count(r => r.Matches)}/{routes.Count}" : "—"),
                new("最后采集", report?.ObservedAt.ToLocalTime().ToString("HH:mm:ss") ?? "—")],
             !independent ? "关于独立网关" : history.Length > 0 ? "最近连接事件" : "暂无连接记录", history,
-            independent ? (flow?.Health == null ? "" : $"已恢复 {flow.Reconnects} 次。") + "网关自检核对进程和转发端口，短连接可能已结束。探测耗时不代表模型响应时间。"
+            independent ? (flow?.Health == null ? "" : $"已恢复 {flow.Reconnects} 次。") +
+                (flow?.Errors > 0 && failure == null ? "累计异常包含之前的连接事件，当前没有可用的异常明细。" : "") +
+                "网关自检核对进程和转发端口，短连接可能已结束。探测耗时不代表模型响应时间。"
                 : "首次启用会识别本机 SOCKS5 上游，确认后申请管理员授权。仅转发 Claude 的代理 TCP 连接，阻断直连、UDP 和 QUIC。",
             !independent ? "启用独立网关" : flow == null ? "重启独立网关" : "停用独立网关",
             !config.ManagedGatewayEnabled, independent && flow == null)

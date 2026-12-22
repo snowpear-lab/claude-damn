@@ -26,6 +26,7 @@ internal sealed class IndependentGateway : IDisposable
     private readonly GatewayRouteCheck? _checkRoute;
     private GatewayHealth _health;
     private CancellationTokenSource? _traffic;
+    private bool _statusPending;
     private int _reconnects;
     private WfpNetworkPolicy? _permit;
     private bool _managesPermit;
@@ -321,7 +322,13 @@ internal sealed class IndependentGateway : IDisposable
     {
         GatewayHealth result;
         GatewayHealth current;
-        lock (_events) current = _health;
+        lock (_events)
+        {
+            // Check on every attempt, including retries of a probe that started
+            // before the status request invalidated its session.
+            if (_statusPending) return _health;
+            current = _health;
+        }
         var started = Stopwatch.GetTimestamp();
         var budget = TimeSpan.FromSeconds(retry ? 5 : 7);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -364,14 +371,17 @@ internal sealed class IndependentGateway : IDisposable
         catch (Exception ex)
         {
             token.ThrowIfCancellationRequested();
-            var transient = ex is OperationCanceledException or SocketException or EndOfStreamException
+            // A failed TLS handshake never contributes exit evidence. Retry only
+            // the exit request with a new client and normal certificate validation.
+            var transient = stage == ProbeStage.Exit && ex is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
+                || ex is OperationCanceledException or SocketException or EndOfStreamException
                 or HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded }
                 or HttpRequestException { StatusCode: HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout };
             var recheck = !retry && current.Ready && transient && stage is ProbeStage.Exit or ProbeStage.Handshake;
             var reason = ex switch
             {
                 OperationCanceledException => "超时",
-                HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => "TLS 校验失败",
+                HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => "的 TLS 握手或证书校验失败",
                 HttpRequestException { StatusCode: { } code } => $"收到 HTTP {(int)code}",
                 _ => "失败"
             };
@@ -386,14 +396,40 @@ internal sealed class IndependentGateway : IDisposable
         });
     }
 
-    private GatewayHealth UpdateHealth(Guid expectedSession, GatewayHealth result, GatewayEvent? failure = null)
+    // A slow status read must not let a heartbeat or an old in-flight probe
+    // reopen the relay before firewall and WFP have both been read back.
+    internal Guid PauseForStatus()
+    {
+        return UpdateHealth(null, new GatewayHealth(false, "助手通信中断，已暂停转发并复核防护",
+            CheckedAt: DateTimeOffset.UtcNow) { Rechecking = true }).Session;
+    }
+
+    internal Guid? PendingStatus
+    {
+        get { lock (_events) return _statusPending ? _session : null; }
+    }
+
+    internal bool ConfirmStatus(Guid session)
+    {
+        lock (_events)
+        {
+            if (!_statusPending || _session != session || !Online) return false;
+            _statusPending = false;
+            // Still paused. Only a new route and HTTPS exit probe can issue a permit.
+            _health = _health with { Rechecking = true, CheckedAt = DateTimeOffset.UtcNow, Detail = "防护已核验，等待出口复核" };
+            return true;
+        }
+    }
+
+    private GatewayHealth UpdateHealth(Guid? expectedSession, GatewayHealth result, GatewayEvent? failure = null)
     {
         CancellationTokenSource? previous = null;
         lock (_events)
         {
             _stop.Token.ThrowIfCancellationRequested();
             // A live connection may have detected a newer outage while an HTTPS probe was in flight.
-            if (_session != expectedSession) return _health;
+            if (expectedSession == null) _statusPending = true;
+            else if (_session != expectedSession || _statusPending) return _health;
             if (failure != null) Record(failure);
             if (!result.Ready && (_traffic != null || result.Rechecking))
             {

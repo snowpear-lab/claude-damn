@@ -20,6 +20,7 @@ internal static class GatewayLatencyTests
         var profile = new GatewayProfile("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
         await VerifyOwnerAsync(check, listener, profile.Port, token);
         await VerifyRecoveryAsync(check, profile, token);
+        await VerifyStatusPauseAsync(check, profile, token);
         await VerifyRebindAsync(check, profile, token);
         await VerifyBufferedUploadAsync(check, listener, profile, token);
     }
@@ -33,6 +34,14 @@ internal static class GatewayLatencyTests
         using var peer = await listener.AcceptTcpClientAsync(token);
         int client = ((IPEndPoint)peer.Client.RemoteEndPoint!).Port;
         check(api.GatewayClient([owner], client, port) == owner, "live IPv4 TCP owner must match");
+        var identity = ProcessSnapshot.InspectProcess(owner.ProcessId);
+        var actual = owner with { Path = identity.Path, UserSid = identity.Sid };
+        var table = api.CaptureConnections([actual], DateTimeOffset.UtcNow);
+        var pair = table.Tcp.Where(t => (t.LocalPort == client && t.RemotePort == port) ||
+            (t.LocalPort == port && t.RemotePort == client)).ToArray();
+        check(table.Observation.Succeeded && pair.Length == 2 &&
+            WindowsEnvironmentProbe.WithoutInternalPairs(pair, [actual], ProcessSnapshot.InspectProcess).Count == 0,
+            "live socket pair must have two matching rows and a verified process identity");
         check(api.GatewayClient([owner with { ProcessId = -1 }], client, port) == null &&
               api.GatewayClient([owner], client, 0) == null &&
               api.GatewayClient([owner], client, port == 443 ? 444 : 443) == null &&
@@ -85,7 +94,7 @@ internal static class GatewayLatencyTests
         {
             (new TaskCanceledException(), 2),
             (new HttpRequestException(HttpRequestError.ConnectionError), 2),
-            (new HttpRequestException(HttpRequestError.SecureConnectionError), 1),
+            (new HttpRequestException(HttpRequestError.SecureConnectionError), 2),
             (new GatewayHandshakeException(), 1),
             (new GatewayRouteException("DIRECT"), 1),
             (new InvalidDataException("sensitive"), 1)
@@ -106,11 +115,43 @@ internal static class GatewayLatencyTests
         {
             if (probes++ == 0) return Task.FromResult(Good);
             routeBlocked = true;
-            throw new TaskCanceledException();
+            throw new HttpRequestException(HttpRequestError.SecureConnectionError);
         }, (_, _) => routeBlocked ? throw new GatewayRouteException("DIRECT") : Task.CompletedTask);
         await switched.ProbeAsync();
         check(await switched.ProbeAsync() is { Ready: false, Detail: "DIRECT" } && probes == 2,
             "a route change blocks the retry before contacting the exit provider");
+
+        int tlsCalls = 0;
+        using var tls = new IndependentGateway(profile, _ => true, 0, _ => ++tlsCalls == 2
+            ? throw new HttpRequestException(HttpRequestError.SecureConnectionError)
+            : Task.FromResult(Good));
+        var before = await tls.ProbeAsync();
+        var after = await tls.ProbeAsync();
+        check(after.Ready && tlsCalls == 3 && before.Session != after.Session && tls.Snapshot().Reconnects == 1,
+            "TLS recovery requires a new verified session");
+    }
+
+    private static async Task VerifyStatusPauseAsync(Action<bool, string> check, GatewayProfile profile, CancellationToken token)
+    {
+        var slow = new TaskCompletionSource<GatewayHealth>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        using var relay = new IndependentGateway(profile, _ => true, 0,
+            _ => ++calls == 2 ? slow.Task : Task.FromResult(Good));
+        var ready = await relay.ProbeAsync();
+        var oldProbe = relay.ProbeAsync();
+        var ticket = relay.PauseForStatus();
+        slow.SetResult(Good);
+        check(ticket != ready.Session && !(await oldProbe.WaitAsync(token)).Ready &&
+            !(await relay.ProbeAsync(heartbeat: true)).Ready && !relay.ConfirmStatus(ready.Session) &&
+            relay.PendingStatus == ticket, "old evidence and heartbeats cannot release a pending status check");
+        using var local = new TcpClient();
+        await local.ConnectAsync(IPAddress.Loopback, relay.Port, token);
+        check(await local.GetStream().ReadAsync(new byte[1], token) == 0, "deny clients during status verification");
+        var latest = relay.PauseForStatus();
+        check(!relay.ConfirmStatus(ticket) && relay.ConfirmStatus(latest) && !relay.ConfirmStatus(latest) &&
+            relay.Snapshot().Health is { Ready: false, Rechecking: true } &&
+            (await relay.ProbeAsync(recheckOnly: true)).Ready && calls == 3,
+            "only the latest status plus a fresh route and exit check can resume traffic");
     }
 
     private static async Task VerifyRebindAsync(Action<bool, string> check, GatewayProfile profile, CancellationToken token)
@@ -202,6 +243,9 @@ internal static class GatewayLatencyTests
                 await back.ReadExactlyAsync(received, token);
                 check(Encoding.ASCII.GetString(received) == "firstsecond" && calls == 2,
                     "preserve fragmented headers and early bytes exactly once, in order");
+                relay.PauseForStatus();
+                check(await back.ReadAsync(new byte[1], token) == 0 && relay.Snapshot().Active == 0,
+                    "status pause tears down existing upstream streams");
             }
         }
     }

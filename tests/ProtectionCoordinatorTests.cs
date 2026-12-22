@@ -38,6 +38,20 @@ internal static class ProtectionCoordinatorTests
         pipe.Reads.Enqueue(disconnected);
         if ((await ProtectionCoordinator.ReadHelperStatusAsync(pipe, "adapter", false, default)).Success || pipe.Commands.Count != 2)
             failures.Add("助手持续离线仍必须拒绝放行");
+        foreach (var next in new[] { verified, disconnected, verified with { WfpState = "off" } })
+        {
+            pipe.Clear();
+            pipe.Reads.Enqueue(disconnected);
+            pipe.Reads.Enqueue(next);
+            var result = await ProtectionCoordinator.ReadHelperStatusAsync(pipe, "", false, default, independent: true);
+            if (result != next || !pipe.Commands.SequenceEqual(["status", "gateway-status-retry"]))
+                failures.Add("独立网关通信失败只允许一次暂停复核，不能覆盖新的失败结果");
+        }
+        pipe.Clear();
+        pipe.Reads.Enqueue(verified with { WfpState = "off" });
+        if ((await ProtectionCoordinator.ReadHelperStatusAsync(pipe, "", false, default, independent: true)).WfpState != "off" ||
+            !pipe.Commands.SequenceEqual(["status"]))
+            failures.Add("独立网关不得重试已确认的 WFP 失效");
         await OnDispatcherAsync(() => BlockOnFailureAsync(healthy, failures));
         await OnDispatcherAsync(() => TimeoutMarksStaleAndReevaluatesAsync(healthy, failures));
         await OnDispatcherAsync(() => FailureUsesCurrentProcessesAsync(healthy, failures));
@@ -290,7 +304,7 @@ internal static class ProtectionCoordinatorTests
             int? timeoutMs = null, CancellationToken cancellationToken = default)
         {
             _calls.Add((command, timezoneId));
-            if (command == "status" && Reads.TryDequeue(out var reply)) return Task.FromResult(reply);
+            if (command is "status" or "gateway-status-retry" && Reads.TryDequeue(out var reply)) return Task.FromResult(reply);
             if (command == FailCommand) return Task.FromResult(new HelperCallResult(false, "模拟助手失败", "unknown"));
             return Task.FromResult(new HelperCallResult(true, "ok", "off"));
         }

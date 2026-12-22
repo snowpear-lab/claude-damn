@@ -78,15 +78,19 @@ internal sealed class HelperCommandDispatcher
     private readonly object _statusGate = new();
     private Task<HelperFirewallStatus>? _firewallRead;
     private string? _readingGroup;
+    private Guid? _readingSession;
 
     // Concurrent CLI and monitor polls share an in-flight COM scan. Never reuse
     // a completed scan, even when the previous request was only milliseconds ago.
-    private Task<HelperFirewallStatus> ReadFirewallAsync(string group)
+    private Task<HelperFirewallStatus> ReadFirewallAsync(string group, Guid? pending)
     {
         lock (_statusGate)
         {
-            if (_readingGroup == group && _firewallRead is { IsCompleted: false }) return _firewallRead;
+            // Never use a scan started before a transport failure to release its hold.
+            if (_readingGroup == group && _readingSession == pending && _firewallRead is { IsCompleted: false })
+                return _firewallRead;
             _readingGroup = group;
+            _readingSession = pending;
             return _firewallRead = Task.Run(() => _executor.QueryFirewallGroupStatus(group));
         }
     }
@@ -195,6 +199,7 @@ internal sealed class HelperCommandDispatcher
                     "gateway-flow" or
                     "gateway-probe" or
                     "gateway-recheck" or
+                    "gateway-status-retry" or
                     "gateway-stop" or
                     "gateway-disable" or
                     "tcp-only-enable" or
@@ -241,20 +246,36 @@ internal sealed class HelperCommandDispatcher
                 return new { ok = online && state.State == "active", online, adapterGuid = id,
                     wfpState = state.State, detail = online ? state.Detail : "托管网关未就绪" };
             }
-            if (request.Command == "status")
+            if (request.Command is "status" or "gateway-status-retry")
             {
-                var wfp = _gateway?.Independent is { } relay
+                var relay = _gateway?.Independent;
+                var retry = request.Command == "gateway-status-retry";
+                if (retry && relay == null)
+                    return new { ok = false, error = "独立网关未运行，无法暂停复核" };
+                var started = Stopwatch.GetTimestamp();
+                var pending = retry ? relay!.PauseForStatus() : relay?.PendingStatus;
+                var scan = ReadFirewallAsync(groupName, pending);
+                if (pending.HasValue) await scan;
+                var wfp = relay != null
                     ? relay.Verified() ? new HelperWfpStatus("active", "独立网关 · 仅专用回环 TCP 端口", 0)
                         : new HelperWfpStatus("unavailable", "独立网关的 WFP 绑定未通过复核，已暂停转发", 0)
                     : _executor.QueryWfpDetailedSafe(request.AdapterGuid, request.AllowLoopback);
-                var fw = await ReadFirewallAsync(groupName);
+                var fw = await scan;
                 var tcpOnly = TcpOnlyStatus(groupName + ".TcpOnly", fw.TcpOnly);
+                var timezone = await _executor.ReadTimezoneAsync();
+                if (pending is { } session && wfp.State == "active" && fw.ApiOk && fw.PolicyEffective == true)
+                {
+                    if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(retry ? 3 : 5))
+                        return new { ok = false, error = "防护复核超时，保持暂停转发" };
+                    if (relay != _gateway?.Independent || !relay!.ConfirmStatus(session))
+                        return new { ok = false, error = "防护复核期间网关会话已变化" };
+                }
                 return new
                 {
                     ok = true,
                     command = request.Command,
                     group = groupName,
-                    timezoneId = await _executor.ReadTimezoneAsync(),
+                    timezoneId = timezone,
                     wfpState = wfp.State,
                     wfpDetail = wfp.Detail,
                     supportsGatewayMonitoring = true,
