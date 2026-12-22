@@ -32,6 +32,7 @@ internal sealed class TrayHost : INotifier, IDisposable
         };
         _trayIcon.ContextMenuStrip.Items.Add("打开面板", null, (_, _) => _showWindow());
         _trayIcon.ContextMenuStrip.Items.Add("安全启动 Claude", null, (_, _) => _ = _coordinator.LaunchClaudeAsync());
+        _trayIcon.ContextMenuStrip.Items.Add("启动 T3 Code（Claude CLI）", null, (_, _) => _ = _coordinator.LaunchT3CodeAsync());
         _compactWindowMenuItem = new ToolStripMenuItem("保留右下角小窗口", null, CompactWindowMenuItem_Click)
         {
             CheckOnClick = true,
@@ -43,7 +44,7 @@ internal sealed class TrayHost : INotifier, IDisposable
         _trayIcon.BalloonTipClicked += (_, _) =>
         {
             _showWindow();
-            if (_coordinator.State.Blocked) _showTripReason();
+            if (_coordinator.State.Blocked || _coordinator.State.CliBlocked) _showTripReason();
         };
     }
 

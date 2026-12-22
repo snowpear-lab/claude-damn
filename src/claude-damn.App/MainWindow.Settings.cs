@@ -71,6 +71,8 @@ public partial class MainWindow
         WebRtcPolicyCombo.SelectedValue = WebRtcPolicies.Normalize(cfg.WebRtcPolicy);
         ExpectedCountryBox.Text = cfg.ExpectedExitCountry ?? string.Empty;
         ExpectedIpBox.Text = cfg.ExpectedExitIp ?? string.Empty;
+        ExitIpAllowlistCheckBox.IsChecked = cfg.ExitIpAllowlistEnabled;
+        ExitIpAllowlistBox.Text = string.Join(Environment.NewLine, cfg.ExitIpAllowlist ?? []);
         ExpectedLocaleBox.Text = cfg.ExpectedLocale ?? string.Empty;
         VpnPatternBox.Text = cfg.VpnAdapterPattern ?? string.Empty;
         FlClashControllerBox.Text = cfg.FlClashController ?? string.Empty;
@@ -138,6 +140,8 @@ public partial class MainWindow
         if (!string.Equals(ProxyClientModeCombo.SelectedValue?.ToString(), ProxyClientModes.Normalize(baseline.ProxyClientMode), StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(WebRtcPolicyCombo.SelectedValue?.ToString(), WebRtcPolicies.Normalize(baseline.WebRtcPolicy), StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(ExpectedCountryBox.Text, baseline.ExpectedExitCountry ?? string.Empty, StringComparison.Ordinal) ||
+            (ExitIpAllowlistCheckBox.IsChecked == true) != baseline.ExitIpAllowlistEnabled ||
+            !SettingsService.ParseExitIps(ExitIpAllowlistBox.Text).SequenceEqual(baseline.ExitIpAllowlist ?? []) ||
             !string.Equals(ExpectedIpBox.Text, baseline.ExpectedExitIp ?? string.Empty, StringComparison.Ordinal) ||
             !string.Equals(ExpectedLocaleBox.Text, baseline.ExpectedLocale ?? string.Empty, StringComparison.Ordinal) ||
             !string.Equals(VpnPatternBox.Text, baseline.VpnAdapterPattern ?? string.Empty, StringComparison.Ordinal) ||
@@ -291,6 +295,8 @@ public partial class MainWindow
         {
             WebRtcPolicy = WebRtcPolicyCombo.SelectedValue?.ToString() ?? WebRtcPolicies.Proxy,
             ExpectedExitCountry = ExpectedCountryBox.Text.Trim(),
+            ExitIpAllowlistEnabled = ExitIpAllowlistCheckBox.IsChecked == true,
+            ExitIpAllowlist = SettingsService.ParseExitIps(ExitIpAllowlistBox.Text),
             ExpectedLocale = ExpectedLocaleBox.Text.Trim(),
             LightIntervalSeconds = lightSec,
             FullIntervalMinutes = fullMin,

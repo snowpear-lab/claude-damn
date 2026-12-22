@@ -742,9 +742,12 @@ finally
 var histDir = Path.Combine(Path.GetTempPath(), "cdg-hist-" + Guid.NewGuid().ToString("N"));
 try
 {
+    Directory.CreateDirectory(histDir);
     var hist = new IpHistoryStore(histDir);
     var t0 = new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero);
-    hist.RecordAndInspect("198.51.100.1", t0);
+    File.WriteAllText(Path.Combine(histDir, "iphistory.log"), $"8.8.8.8 {t0.ToUnixTimeSeconds()}");
+    File.WriteAllText(Path.Combine(histDir, "lastip.txt"), "8.8.8.8");
+    Assert(hist.RecordAndInspect("198.51.100.1", t0) == ("", 1), "旧版混合历史不能计入 Claude 使用统计", failures);
     hist.RecordAndInspect("198.51.100.2", t0.AddHours(10));
     var (prev, unique3) = hist.RecordAndInspect("198.51.100.3", t0.AddHours(20));
     Assert(prev == "198.51.100.2", "应记录上一次出口 IP", failures);
@@ -753,6 +756,21 @@ try
     // 60 hours later -> first two pruned, only 198.51.100.3 + new IP remain
     var (_, uniquePruned) = hist.RecordAndInspect("198.51.100.4", t0.AddHours(60));
     Assert(uniquePruned == 2, "超过 48 小时的旧记录应被自动裁剪", failures);
+    Assert(hist.RecordAndInspect("198.51.100.5", t0.AddHours(110)) == ("", 1),
+        "超过 48 小时的上次出口不应造成误警", failures);
+
+    var store = new ClaudeDamnConfigStore(Path.Combine(histDir, "config.json"));
+    var allow = new ClaudeDamnConfig(ExitIpAllowlistEnabled: true, ExitIpAllowlist: ["1.1.1.1", " 8.8.8.8 ", "1.1.1.1"]);
+    store.Save(allow);
+    var loaded = store.Load();
+    Assert(loaded.ExitIpAllowlistEnabled && loaded.ExitIpAllowlist!.SequenceEqual(["1.1.1.1", "8.8.8.8"]) &&
+        loaded.AllowsExitIp("1.1.1.1") && !loaded.AllowsExitIp("1.1.1.10"), "白名单持久化、去重并精确匹配", failures);
+    foreach (var invalid in new[] { "", "127.0.0.1", "192.168.0.1", "1.1.1.1/24", "1.1.1", "::1", "bad" })
+        AssertThrows<ArgumentException>(() => store.Save(allow with { ExitIpAllowlist = [invalid] }), "拒绝无效白名单 " + invalid, failures);
+    AssertThrows<ArgumentException>(() => store.Save(allow with { ExitIpAllowlist = [] }), "拒绝开启空名单", failures);
+    AssertThrows<ArgumentException>(() => store.Save(allow with { ExpectedExitIp = "9.9.9.9" }), "固定 IP 与名单冲突", failures);
+    Assert(!ClaudeDamnConfigStore.SanitizeAndValidate(allow with { ExitIpAllowlist = ["bad"] }, false).AllowsExitIp("8.8.8.8"),
+        "损坏的启用名单不能自动变为无限制", failures);
 }
 finally
 {
@@ -919,6 +937,11 @@ Assert(skipReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ClashRules && c.Sta
 Assert(skipReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.EgressIp && c.Status == CheckStatus.Ok), "硬检查 egress-ip 不应被跳过", failures);
 
 // 6f. 48h Drift Warning + RunSingleCheckAsync
+var allowConfig = new ClaudeDamnConfig(ExitIpAllowlistEnabled: true, ExitIpAllowlist: ["1.1.1.1", "8.8.8.8"],
+    DisabledOptionalChecks: [ClaudeDamnCheckIds.IpConsistency], AllowOptionalFailures: true);
+var deniedExit = await extEngine.RunAsync(allowConfig, true, default);
+Assert(deniedExit.BlockingFailures.Any(c => c.Id == ClaudeDamnCheckIds.EgressIp && c.Detail.Contains("白名单")),
+    "关闭稳定性和允许可选失败不能放过名单外的出口", failures);
 extProbe.IpDriftCount48h = 3;
 var driftReport = await extEngine.RunAsync(new ClaudeDamnConfig(), true, CancellationToken.None);
 Assert(driftReport.Checks.Any(c => c.Id == ClaudeDamnCheckIds.IpConsistency && c.Status == CheckStatus.Warn && c.Detail.Contains("48h", StringComparison.Ordinal)),
@@ -1051,9 +1074,10 @@ try
         zipPath,
         new ClaudeDamnConfig(
             ExpectedExitIp: "203.0.113.77",
+            ExitIpAllowlistEnabled: true, ExitIpAllowlist: ["203.0.113.78"],
             IpReputation: new IpReputationConfig("https://rep.secret.example/v1", "SUPER-SECRET-TOKEN-999", 25, 7)),
-        new ClaudeDamnState(false, string.Empty, null, DateTimeOffset.UtcNow),
-        driftReport,
+        new ClaudeDamnState(false, string.Empty, null, DateTimeOffset.UtcNow, CliBlocked: true, CliTripReason: "private-cli-reason"),
+        driftReport with { Cli = driftReport },
         logger);
 
     Assert(File.Exists(zipPath), "诊断包 zip 应成功生成", failures);
@@ -1068,6 +1092,14 @@ try
         using var sr = new StreamReader(entry.Open(), Encoding.UTF8);
         var content = sr.ReadToEnd();
         Assert(!content.Contains("203.0.113.77", StringComparison.Ordinal), $"诊断包 {entry.FullName} 不得泄漏明文期望 IP", failures);
+        Assert(!content.Contains("203.0.113.78") && !content.Contains("private-cli-reason"), "诊断包不得导出白名单地址或 CLI 阻断原文", failures);
+        if (entry.FullName == "recent-status.json")
+        {
+            using var recent = JsonDocument.Parse(content);
+            Assert(recent.RootElement.GetProperty("cli_blocked").GetBoolean() && !recent.RootElement.GetProperty("blocked").GetBoolean() &&
+                recent.RootElement.GetProperty("checks").TryGetProperty("cli-" + ClaudeDamnCheckIds.ActiveConnections, out _),
+                "诊断包应区分双端阻断状态和连接检查", failures);
+        }
         Assert(!content.Contains("SUPER-SECRET-TOKEN-999", StringComparison.Ordinal), $"诊断包 {entry.FullName} 不得泄漏 API Key", failures);
         Assert(!content.Contains("private.example") && !content.Contains("raw-error") && !content.Contains("https-private"),
             $"诊断包 {entry.FullName} 不得泄漏自定义主机或异常原文", failures);
@@ -1609,6 +1641,21 @@ Assert(fakeExec.ActiveFirewallRules.All(r => !r.ProgramPath.EndsWith("cmd.exe", 
 Assert(fakeExec.ActiveFirewallRules.Count == 2,
     $"重复触发 apply-block 不得堆积重复规则（期望 2 条，实际 {fakeExec.ActiveFirewallRules.Count} 条）", failures);
 
+var desktopRules = fakeExec.ActiveFirewallRules.ToArray();
+var cliPayload = JsonSerializer.Serialize(new { token = fakeExec.Token, command = "cli-block",
+    paths = new[] { @"C:\other.exe" }, processIds = new[] { 1001 } });
+var blockedCli = ParseResp(await dispatcher.HandleLineAsync(cliPayload));
+await dispatcher.HandleLineAsync(cliPayload);
+Assert(GatewayHealth.CliIssue(statusResp) == null && blockedCli.GetProperty("ok").GetBoolean() &&
+    fakeExec.ActiveFirewallRules.Count == 3 && desktopRules.All(fakeExec.ActiveFirewallRules.Contains) &&
+    fakeExec.ActiveFirewallRules.Last().Group == "claude-damn.S-1-5-21-fake.Cli" &&
+    fakeExec.ActiveFirewallRules.Last().ProgramPath == fakeExec.DiscoverCliExecutablePaths()[0] &&
+    fakeExec.TerminatedPids.Count == 0 && fakeExec.CliTerminationPasses == 4,
+    "CLI 阻断只能操作助手核实的 CLI 路径和会话，且不改变 Desktop 规则", failures);
+var clearedCli = ParseResp(await dispatcher.HandleLineAsync(JsonSerializer.Serialize(new { token = fakeExec.Token, command = "cli-clear-block" })));
+Assert(clearedCli.GetProperty("ok").GetBoolean() && fakeExec.ActiveFirewallRules.SequenceEqual(desktopRules),
+    "恢复 CLI 不得清除 Desktop 阻断", failures);
+
 // clear-block clears only current user's group
 fakeExec.ActiveFirewallRules.Add(("OtherApp.Rule", "OtherGroup", @"C:\Other\app.exe"));
 var clearResp = ParseResp(await dispatcher.HandleLineAsync(
@@ -1897,6 +1944,17 @@ try
     Assert(await ClaudeDamnCliRunner.RunAsync(new[] { "set-check-config", """{"tcpOnlyEnabled":false}""" },
         MakeCliCtx(new StringWriter(), new StringWriter())) == 0 && cliHelperCommands.Last() == "tcp-only-disable",
         "CLI 关闭配置应清理专用托管策略", failures);
+
+    var allowArgs = new[] { "set-check-config", """{"exitIpAllowlistEnabled":true,"exitIpAllowlist":["1.1.1.1","8.8.8.8"]}""" };
+    Assert(await ClaudeDamnCliRunner.RunAsync(allowArgs, MakeCliCtx(new StringWriter(), new StringWriter())) == 0,
+        "CLI 应能开启出口白名单", failures);
+    var allowOut = new StringWriter();
+    _ = await ClaudeDamnCliRunner.RunAsync(["get-check-config"], MakeCliCtx(allowOut, new StringWriter()));
+    Assert(allowOut.ToString().Contains("\"exitIpAllowlistEnabled\":true") &&
+        allowOut.ToString().Contains("\"exitIpAllowlistCount\":2") && !allowOut.ToString().Contains("8.8.8.8"),
+        "CLI 只回显白名单状态与数量", failures);
+    Assert(await ClaudeDamnCliRunner.RunAsync(["set-check-config", """{"exitIpAllowlistEnabled":false,"exitIpAllowlist":[]}"""],
+        MakeCliCtx(new StringWriter(), new StringWriter())) == 0, "CLI 应能关闭并清空出口白名单", failures);
 
     // 19b2. set-check-config supports proxyClientMode / wfpStrictEnabled / wfpAllowLoopback / blockOnWarning
     Assert(await ClaudeDamnCliRunner.RunAsync(
@@ -2266,6 +2324,8 @@ using (var pipeCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
 await WebRtcStatusTests.RunAsync(failures);
 await UiResponsivenessTests.RunAsync(failures);
 await DetectionEvidenceTests.RunAsync(failures);
+await BlockDecisionTests.RunAsync(failures);
+await DualProtectionTests.RunAsync(failures);
 await ProtectionCoordinatorTests.RunAsync(failures);
 await StatusViewTests.RunAsync(failures);
 await IpCrossCheckTests.RunAsync(failures);
@@ -2499,6 +2559,13 @@ sealed class ExtendedFakeProbe : IEnvironmentProbe
 
 sealed class FakeHelperExecutor : IHelperSystemExecutor
 {
+    public int CliTerminationPasses { get; private set; }
+    public IReadOnlyList<string> DiscoverCliExecutablePaths() => [@"C:\Users\Test\.local\bin\claude.exe"];
+    public Task<(int Terminated, int Remaining)> TerminateCliProcessesAsync()
+    {
+        CliTerminationPasses++;
+        return Task.FromResult((1, 0));
+    }
     public string Token { get; } = "fake-helper-token-1234567890abcdef";
     public string CurrentUserSid => "S-1-5-21-fake";
     public int CurrentProcessId => 4242;

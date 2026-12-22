@@ -44,6 +44,8 @@
 
 ## Key Capabilities
 
+The [independent gateway](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code) can also protect standalone Claude CLI sessions. Update and restart the Helper, opt in from the T3 Code card, then copy the three proxy variables into the Claude provider and start a new session. Desktop and the CLI have separate connection checks, blocks and recovery controls. Terminal and T3 Code Claude sessions form one CLI group. A shared exit policy failure can affect both groups.
+
 ### 1. Kernel-Level Dual-Layer Defense & Fail-Closed Gate
 
 | Mechanism | Description |
@@ -61,7 +63,7 @@
 - **Route Verification & Evidence Freshness**: Resolves exact Windows best routes for specific probe targets and active Claude connections to catch split default routes and more-specific physical bypasses (excluding loopback/private/link-local connections while enforcing `198.18.*` and public destinations, and avoiding false positives on ULA-only IPv6 TUNs); direct TUN HTTP probes verify the egress interface prior to connecting. Network context changes trigger full re-checks; same-adapter egress baselines refresh at most every **60 s**. Every `Evidence` payload records `observed_at`, `cached`, `collection_state`, and `collection_error`—collection failures or empty readouts never fake green.
 - **Policy & Optional Checks *(True Single-Item Recheck, Per-Item `Skip`, Optional `Warn` Downgrade)***:
   - Claude process tree & active dual-stack connections (allows TCP `443` and loopback; flags non-443 remote ports)
-  - Egress IP stability & 48-hour drift history (`iphistory.log`)
+  - 48-hour egress IP history while Claude is running (`claude-usage-ips.log`)
   - Real `claude.ai` DNS resolution & Fake-IP tunnel verification
   - Dual-layer WebRTC leak detection: native UDP STUN (`stun.cloudflare.com`, `stun.l.google.com`, `stun.miwifi.com`, `stun.chat.bilibili.com`) + embedded WebView2 browser ICE (`proxy` / `reject` policies; confirmed non-VPN public IP leaks are **never** downgraded)
   - Automatic exit timezone sync & restore on exit + system locale + Claude `config.json` language audit
@@ -142,8 +144,8 @@ flowchart TB
 | 2 | `proxy-client` | Proxy Client | 5 s | **Hard** | Target or auto-detected proxy client/service online; failure blocks & skips external probes |
 | 3 | `vpn-adapter` | VPN/TUN Adapter | 5 s | **Hard** | Virtual adapter `Up` with non-APIPA IPv4; failure blocks & skips external probes |
 | 4 | `default-route` | Target Best Route | 5 s | **Hard** | Best route for probe targets & active Claude destinations uses TUN (split-route aware); bypass/read error blocks |
-| 5 | `egress-ip` | Egress IP | ≤ 60 s / Context | **Hard** | Non-`CN`, matches target region, and agrees between system proxy and direct TUN paths |
-| 6 | `ip-consistency` | IP Stability | 30 min / Manual | Optional | Matches previous IP with &lt; 3 distinct exits in 48 h (`Warn`) |
+| 5 | `egress-ip` | Egress IP | ≤ 60 s / Context | **Hard** | Non-`CN`, matches country, fixed IP and optional IPv4 allowlist rules, and agrees between system proxy and direct TUN paths |
+| 6 | `ip-consistency` | IP Stability | While running | Optional | Warns on a change or 3+ exits in 48 hours. Switching between allowed IPs is exempt. |
 | 7 | `timezone` | Timezone Sync | Startup / 30 min | Optional | Windows timezone matches exit IANA mapping; auto-synced & restored on exit/uninstall |
 | 8 | `locale` | System Locale | 30 min / Manual | Optional | `CurrentCulture.Name` matches expected region (`Warn`) |
 | 9 | `dns` | DNS Resolution | 30 min / Context | Optional | Valid resolution collected; Fake-IP TUN matches `198.18.*` (`Unknown` on empty/error) |

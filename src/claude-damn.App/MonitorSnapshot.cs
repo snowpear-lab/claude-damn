@@ -88,9 +88,10 @@ internal sealed class MonitorSnapshot
     public MonitorSnapshot(ClaudeDamnReport report, ClaudeDamnConfig config)
     {
         _network = report.Network;
-        _checks = report.Checks.ToDictionary(check => check.Id, StringComparer.OrdinalIgnoreCase);
-        Passed = report.Checks.Count(check => check.Status == CheckStatus.Ok);
-        Skipped = report.Checks.Count(check => check.Status == CheckStatus.Skip);
+        var all = report.AllChecks;
+        _checks = all.ToDictionary(check => check.Id, StringComparer.OrdinalIgnoreCase);
+        Passed = all.Count(check => check.Status == CheckStatus.Ok);
+        Skipped = all.Count(check => check.Status == CheckStatus.Skip);
         if (Available(ClaudeDamnCheckIds.ActiveConnections))
         {
             TcpCount = _network.ActiveConnections.Count;
@@ -111,7 +112,7 @@ internal sealed class MonitorSnapshot
                 (IpQuality.ReputationQuality.HasValue, IpQuality.ProxyQuality.HasValue,
                  IpQuality.HostingQuality.HasValue, IpQuality.BlacklistQuality.HasValue))
             : null;
-        Rows = report.Checks.Select(check => new MonitorRow(check, Reading(check, report, config), Source(check), Value(check, report))).ToArray();
+        Rows = all.Select(check => new MonitorRow(check, Reading(check, report, config), Source(check), Value(check, report))).ToArray();
     }
 
     private IpQualitySnapshot BuildIpQuality()
@@ -200,12 +201,12 @@ internal sealed class MonitorSnapshot
             : flags.All(flag => flag == false) ? 100d
             : null;
     }
-
     private static double? AverageQuality(params double?[] values)
     {
         var available = values.Where(value => value.HasValue).Select(value => value!.Value).ToArray();
         return available.Length == 0 ? null : Math.Round(available.Average(), 1);
     }
+
 
     private static string FlagValue(IpReputationRecord record)
     {
@@ -322,6 +323,8 @@ internal sealed class MonitorSnapshot
         return check.Id switch
         {
             ClaudeDamnCheckIds.ClaudeProcess => $"{report.ProtectedProcesses.Count} 个",
+            ClaudeDamnCheckIds.CliProcess => $"{report.Cli?.ProtectedProcesses.Count} 个",
+            ClaudeDamnCheckIds.CliConnections => $"TCP {report.Cli?.Network.ActiveConnections.Count}",
             ClaudeDamnCheckIds.ProxyClient => _network.ProxyClientAlive ? "运行中" : "未运行",
             ClaudeDamnCheckIds.VpnAdapter => _network.AdapterName,
             ClaudeDamnCheckIds.EgressIp => _network.ExitCountry,
@@ -388,11 +391,13 @@ internal sealed class MonitorSnapshot
             ClaudeDamnCheckIds.ClaudeRouting when _network.ClaudeEgress is { } egress =>
                 $"通过路由 {egress.Routes.Count(route => route.Status == CheckStatus.Ok)}/{egress.Routes.Count} · 连接记录 {egress.Flows.Count} 条",
             ClaudeDamnCheckIds.Timezone => $"{TimezoneDifference(check.ObservedAt ?? report.ObservedAt)} · {check.Detail}",
-            ClaudeDamnCheckIds.IpConsistency when UniqueIps.HasValue => $"48 小时内 {UniqueIps} 个不同出口 IP",
+            ClaudeDamnCheckIds.IpConsistency => check.Detail,
             ClaudeDamnCheckIds.Dns when check.Evidence.ContainsKey("domain_target") => check.Detail,
             ClaudeDamnCheckIds.Dns => $"{_network.DnsServers.Count} 个 DNS · 解析地址 {Number(_network.ResolvedClaudeIps?.Count)} 个",
             ClaudeDamnCheckIds.Ipv6 when _network.PublicIpv6Routes is { } adapters => $"旁路网卡 {adapters.Count} 个 · IPv6 {(_network.HasIpv6 ? "启用" : "未启用")}",
+            ClaudeDamnCheckIds.ActiveConnections when check.Status == CheckStatus.Fail => check.Detail,
             ClaudeDamnCheckIds.ActiveConnections => Connections,
+            ClaudeDamnCheckIds.CliConnections or ClaudeDamnCheckIds.CliProcess => check.Detail,
             ClaudeDamnCheckIds.FirewallReadiness => FirewallRules,
             ClaudeDamnCheckIds.WebRtc when check.Evidence.TryGetValue("udp_ice", out var summary) => summary,
             ClaudeDamnCheckIds.WebRtc when StunTotal > 0 =>

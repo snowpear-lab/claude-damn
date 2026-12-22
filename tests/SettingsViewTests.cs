@@ -82,6 +82,14 @@ internal static class SettingsViewTests
             IpReputation = new IpReputationConfig("https://rep.example/{ip}", "secret", 30, 5)
         };
         var form = new SettingsForm();
+        form.ExitIpAllowlistEnabled = true;
+        form.ExitIpAllowlist = "1.1.1.1，8.8.8.8\r\n1.1.1.1";
+        var policy = form.Read();
+        if (!form.IsDirty || !policy.ExitIpAllowlistEnabled || policy.ExitIpAllowlist?.SequenceEqual(["1.1.1.1", "8.8.8.8"]) != true)
+            failures.Add("设置应支持多行、逗号和去重");
+        form.Load(policy, asBaseline: true);
+        if (form.IsDirty || !form.ExitIpAllowlistEnabled || !form.ExitIpAllowlist.Contains("8.8.8.8"))
+            failures.Add("白名单载入应保留开关和地址");
         form.Load(saved, asBaseline: true);
 
         if (form.Changes().Count != 0 || form.IsDirty)

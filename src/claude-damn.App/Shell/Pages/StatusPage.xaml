@@ -2,50 +2,101 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:ClaudeDamn.App.Shell.Pages"
+             xmlns:shell="clr-namespace:ClaudeDamn.App.Shell"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="32,10,32,36" MaxWidth="1160">
 
-            <Grid x:Name="StatusHeader" Margin="0,0,0,18">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <Border Width="46" Height="46" CornerRadius="14" VerticalAlignment="Center" Margin="0,0,15,0"
-                        Background="{Binding View.Tone, Converter={StaticResource ToneSoftBrush}}">
-                    <ui:SymbolIcon Symbol="{Binding View.Symbol}" FontSize="25" Foreground="{Binding View.Tone, Converter={StaticResource ToneBrush}}"/>
-                </Border>
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding View.Title}" FontSize="26" FontWeight="SemiBold"/>
-                    <TextBlock Visibility="{Binding HasTrip, Converter={StaticResource InverseBoolToVisibility}}" Text="{Binding View.Detail}" Margin="0,4,0,0" FontSize="13"
-                               Style="{StaticResource ShellMutedText}" MaxHeight="58" TextTrimming="CharacterEllipsis"/>
-                </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,0,0">
-                    <Button Style="{StaticResource ShellSecondaryButton}" Command="{Binding FullCheckCommand}" Margin="0,0,10,0"
-                            Padding="14,9"
-                            Visibility="{Binding View.ShowFullCheck, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel x:Name="StatusHeader" Margin="0,0,0,12">
+                <DockPanel Margin="0,0,0,14">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}" Command="{Binding FullCheckCommand}"
+                            VerticalAlignment="Center" Padding="14,8" Margin="16,0,0,0">
                         <StackPanel Orientation="Horizontal">
-                            <ui:SymbolIcon Symbol="ArrowClockwise24" FontSize="14"/>
-                            <TextBlock Text="完整检查" Margin="6,0,0,0"/>
+                            <ui:SymbolIcon Symbol="ArrowClockwise24" FontSize="15"/>
+                            <TextBlock Text="完整检查" Margin="7,0,0,0"/>
                         </StackPanel>
                     </Button>
-                    <Button Style="{StaticResource ShellPrimaryButton}" Content="{Binding View.ActionText}"
-                            Command="{Binding PrimaryCommand}"/>
-                </StackPanel>
-            </Grid>
-
-            <!-- Why Claude was stopped -->
-            <Border Margin="0,0,0,14" Padding="20,14" CornerRadius="10"
-                    Background="{Binding View.Tone, Converter={StaticResource ToneSoftBrush}}"
-                    Visibility="{Binding HasTrip, Converter={StaticResource BoolToVisibility}}">
-                <StackPanel>
-                    <TextBlock Text="{Binding View.Detail}" TextWrapping="Wrap" FontWeight="SemiBold"
-                               Foreground="{Binding View.Tone, Converter={StaticResource ToneBrush}}"/>
-                    <TextBlock Text="{Binding View.TripReason}" Margin="0,6,0,0" TextWrapping="Wrap" FontSize="12"
+                    <Grid Width="58" Height="58" VerticalAlignment="Center" Margin="-2,-2,14,-2">
+                        <shell:StatusBeacon Ink="{Binding Overview.Tone, Converter={StaticResource ToneBrush}}" Busy="{Binding State.IsBusy}"/>
+                        <ui:SymbolIcon Symbol="{Binding Overview.Symbol}" FontSize="23" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Foreground="{Binding Overview.Tone, Converter={StaticResource ToneBrush}}"/>
+                    </Grid>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Overview.Title}" Style="{StaticResource ShellPageTitle}" AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock Text="{Binding Overview.Detail}" Margin="0,3,0,0" FontSize="13" TextWrapping="NoWrap"
+                                   Style="{StaticResource ShellMutedText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Overview.Detail}"/>
+                    </StackPanel>
+                </DockPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <shell:HudCard Grid.Column="0" Style="{StaticResource ShellHudCard}" Padding="14,12"
+                                   Accent="{Binding Overview.Desktop.Tone, Converter={StaticResource ToneBrush}}">
+                        <DockPanel VerticalAlignment="Center">
+                            <Button x:Name="DesktopAction" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center"
+                                    Style="{StaticResource ShellPrimaryButton}" Padding="13,8" MinWidth="98"
+                                    Command="{Binding PrimaryCommand}" Content="{Binding Overview.Desktop.Action}"
+                                    AutomationProperties.Name="{Binding Overview.Desktop.Action, StringFormat=Claude Desktop · {0}}"/>
+                            <Border Width="36" Height="36" VerticalAlignment="Center" Margin="0,0,11,0" CornerRadius="10"
+                                    Background="{Binding Overview.Desktop.Tone, Converter={StaticResource ToneSoftBrush}}">
+                                <ui:SymbolIcon Symbol="Desktop24" FontSize="21"
+                                               Foreground="{Binding Overview.Desktop.Tone, Converter={StaticResource ToneBrush}}"/>
+                            </Border>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="Claude Desktop" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <DockPanel Margin="0,4,0,0">
+                                    <TextBlock Text="{Binding Overview.Desktop.Label}" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{Binding Overview.Desktop.Tone, Converter={StaticResource ToneBrush}}"/>
+                                    <TextBlock Text="{Binding Overview.Desktop.Detail}" Margin="9,0,0,0" Style="{StaticResource ShellCaption}"
+                                               FontSize="12" TextTrimming="CharacterEllipsis" ToolTip="{Binding Overview.Desktop.Detail}"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </DockPanel>
+                    </shell:HudCard>
+                    <shell:HudCard Grid.Column="2" Style="{StaticResource ShellHudCard}" Padding="14,12"
+                                   Accent="{Binding Overview.Cli.Tone, Converter={StaticResource ToneBrush}}">
+                        <DockPanel VerticalAlignment="Center">
+                            <Button x:Name="CliAction" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center"
+                                    Style="{StaticResource ShellSecondaryButton}" Padding="13,8" MinWidth="98"
+                                    Command="{Binding CliCommand}" Content="{Binding Overview.Cli.Action}"
+                                    AutomationProperties.Name="{Binding Overview.Cli.Action, StringFormat=T3 Code · {0}}"/>
+                            <Border Width="36" Height="36" VerticalAlignment="Center" Margin="0,0,11,0" CornerRadius="10"
+                                    Background="{Binding Overview.Cli.Tone, Converter={StaticResource ToneSoftBrush}}">
+                                <ui:SymbolIcon Symbol="WindowConsole20" FontSize="21"
+                                               Foreground="{Binding Overview.Cli.Tone, Converter={StaticResource ToneBrush}}"/>
+                            </Border>
+                            <StackPanel VerticalAlignment="Center">
+                                <DockPanel LastChildFill="False">
+                                    <TextBlock Text="T3 Code" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Text="CLI" FontSize="12" Margin="6,2,0,0" Style="{StaticResource ShellMonoText}"
+                                               VerticalAlignment="Center" Foreground="{StaticResource ShellTextTertiaryBrush}"/>
+                                    <Button x:Name="CliSetup" Click="OpenCliSettings" Margin="3,0,0,0" Padding="2" Width="26" Height="24"
+                                            ToolTip="配置 Claude CLI 防护与代理变量" AutomationProperties.Name="配置 Claude CLI 防护"
+                                            Style="{StaticResource ShellGhostButton}">
+                                        <ui:SymbolIcon Symbol="Settings24" FontSize="15"/>
+                                    </Button>
+                                </DockPanel>
+                                <DockPanel Margin="0,4,0,0">
+                                    <TextBlock Text="{Binding Overview.Cli.Label}" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{Binding Overview.Cli.Tone, Converter={StaticResource ToneBrush}}"/>
+                                    <TextBlock Text="{Binding Overview.Cli.Detail}" Margin="9,0,0,0" Style="{StaticResource ShellCaption}"
+                                               FontSize="12" TextTrimming="CharacterEllipsis" ToolTip="{Binding Overview.Cli.Detail}"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </DockPanel>
+                    </shell:HudCard>
+                </Grid>
+                <Border Margin="0,12,0,0" Padding="16,12" CornerRadius="10"
+                        Background="{Binding Overview.Tone, Converter={StaticResource ToneSoftBrush}}"
+                        BorderBrush="{Binding Overview.Tone, Converter={StaticResource ToneBrush}}" BorderThickness="3,0,0,0"
+                        Visibility="{Binding Overview.ShowBlock, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding Overview.BlockDetails}" TextWrapping="Wrap" FontSize="13"
                                Style="{StaticResource ShellMonoText}"/>
-                </StackPanel>
-            </Border>
+                </Border>
+            </StackPanel>
 
             <Border x:Name="ProtectionBar" Style="{StaticResource ShellCard}" Margin="0,0,0,14" Padding="0,12">
                 <StackPanel>
@@ -208,7 +259,7 @@
                 </StackPanel>
             </Border>
 
-            <local:GatewayPanel/>
+            <local:GatewayPanel x:Name="Gateway"/>
 
             <!-- Issues -->
             <DockPanel Margin="2,22,2,10">

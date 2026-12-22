@@ -47,8 +47,51 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
     private HttpsBatch _lastClaudeHttps = new(new Dictionary<string, string>(), null);
     private (string Org, string Type, string Detail) _lastAsn = (string.Empty, string.Empty, string.Empty);
     private ClashAuditResult? _lastClashAudit;
-    private int _lastIpDrift48h;
-    private string _lastPreviousExitIp = string.Empty;
+    private (string Previous, int Count) _usageHistory = (string.Empty, 0);
+    private DateTimeOffset? _usageSampleAt;
+    private DateTimeOffset? _usageStartedAt;
+
+    private NetworkSnapshot WithUsageHistory(ClaudeDamnConfig config, bool running, NetworkSnapshot snapshot)
+    {
+        if (!running && config.IndependentGatewayEnabled && config.GatewayCliEnabled &&
+            !config.IsCheckDisabled(ClaudeDamnCheckIds.IpConsistency))
+        {
+            // Keep standalone CLI processes out of Desktop termination and account switching.
+            try { running = new WindowsProcessInspector().FindCliProcessTree().Any(process => !process.UncoveredCli); }
+            catch (Exception) { running = false; } // The independent CLI check reports collection errors.
+        }
+        var observation = snapshot.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.EgressIp);
+        if (!running || config.IsCheckDisabled(ClaudeDamnCheckIds.IpConsistency))
+        {
+            _usageStartedAt = _usageSampleAt = null;
+            _usageHistory = (string.Empty, 0);
+        }
+        else if (!snapshot.ProxyPathSkipped && !snapshot.LocalPolicyPending &&
+                 ClaudeEgress.IsPublicTarget(snapshot.ExitIp) && config.AllowsExitIp(snapshot.ExitIp) &&
+                 observation is { Succeeded: true })
+        {
+            // A light poll may still be showing a pre-launch probe. Only a new
+            // measurement may add a record or extend the 48-hour window.
+            _usageStartedAt ??= _clock.UtcNow;
+            var at = observation.ObservedAt;
+            if (!observation.IsCached || (at > _usageStartedAt && at != _usageSampleAt))
+            {
+                try
+                {
+                    _usageHistory = _ipHistoryStore.RecordAndInspect(snapshot.ExitIp, at);
+                    _usageSampleAt = at;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Diagnostic history must never interrupt protection.
+                    _usageHistory = (string.Empty, 0);
+                }
+            }
+        }
+        else _usageHistory = (string.Empty, 0);
+        return snapshot with { PreviousExitIp = _usageHistory.Previous, IpDriftCount48h = _usageHistory.Count,
+            ClaudeUsageActive = running };
+    }
 
     public WindowsEnvironmentProbe(
         IpHistoryStore? ipHistoryStore = null,
@@ -122,7 +165,12 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         return new RegionAdaptProbeResult(true, country, ianaTz, winTz, locale, trace.Source, string.Empty);
     }
 
-    public async Task<NetworkSnapshot> CaptureSingleCheckAsync(
+    public async Task<NetworkSnapshot> CaptureSingleCheckAsync(NetworkSnapshot previous, string checkId,
+        ClaudeDamnConfig config, IReadOnlyList<ProcessInfo> protectedProcesses, CancellationToken cancellationToken) =>
+        WithUsageHistory(config, protectedProcesses.Count > 0,
+            await CaptureSingleCheckCoreAsync(previous, checkId, config, protectedProcesses, cancellationToken));
+
+    private async Task<NetworkSnapshot> CaptureSingleCheckCoreAsync(
         NetworkSnapshot previous,
         string checkId,
         ClaudeDamnConfig config,
@@ -131,10 +179,10 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
     {
         if (checkId.Equals(ClaudeDamnCheckIds.ClaudeDomains, StringComparison.OrdinalIgnoreCase)) _httpsCooldown.Reset();
         if (config.IndependentGatewayEnabled)
-            return await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
+            return await CaptureNetworkCoreAsync(config, protectedProcesses, true, cancellationToken);
         if (config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || previous.ProxyPathSkipped || previous.LocalPolicyPending)
         {
-            var full = await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
+            var full = await CaptureNetworkCoreAsync(config, protectedProcesses, true, cancellationToken);
             return full with { ContextChanged = true };
         }
         var (proxyClientName, proxyClientAlive, proxyClientDetail) = DetectProxyClient(config.ProxyClientMode);
@@ -158,7 +206,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         PrepareEvidence(adapter, protectedProcesses, config);
         if (_contextChanged || EgressRefreshDue())
         {
-            var refreshed = await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
+            var refreshed = await CaptureNetworkCoreAsync(config, protectedProcesses, true, cancellationToken);
             return refreshed with { ContextChanged = true };
         }
         var hasAdapterIpv6 = _adapterHasIpv6Route;
@@ -258,13 +306,6 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 _lastIpv4Trace = trace;
                 _lastTunDirectTrace = tunDirect;
                 MarkObserved(ClaudeDamnCheckIds.EgressIp, !string.IsNullOrWhiteSpace(trace.Ip), trace.Detail);
-                if (!config.IsCheckDisabled(ClaudeDamnCheckIds.IpConsistency) && !string.IsNullOrWhiteSpace(trace.Ip))
-                {
-                    var (prevIp, uniqueCount) = _ipHistoryStore.RecordAndInspect(trace.Ip, DateTimeOffset.UtcNow);
-                    _lastPreviousExitIp = prevIp;
-                    _lastIpDrift48h = uniqueCount;
-                }
-
                 var expectedLocale = !string.IsNullOrWhiteSpace(config.ExpectedLocale)
                     ? config.ExpectedLocale
                     : CountryDefaults.GetExpectedLocale(
@@ -278,8 +319,6 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                     Ipv4ProbeDetail = trace.Detail,
                     ExitIpSource = trace.Source,
                     ExpectedLocale = expectedLocale,
-                    IpDriftCount48h = _lastIpDrift48h,
-                    PreviousExitIp = _lastPreviousExitIp,
                     SystemProxyConfigured = sysProxyOn,
                     SystemProxyUri = sysProxyUri,
                     TunDirectExitIp = tunDirect.Ip,
@@ -395,7 +434,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             {
                 var current = CompleteEvidence(snapshot);
                 if (!ClaudeDamnCheckEngine.LocalPolicyReady(config, current) || !ClaudeDamnCheckEngine.ExternalPolicyReady(config, current))
-                    return await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
+                    return await CaptureNetworkCoreAsync(config, protectedProcesses, true, cancellationToken);
                 var https = await ProbeClaudeHttpsAsync(config, snapshot.ExitIp, cancellationToken, force: true);
                 _lastClaudeHttps = https;
                 MarkObserved(ClaudeDamnCheckIds.ClaudeDomains, HasHttpResponses(config, https.Codes));
@@ -453,7 +492,12 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         return CompleteEvidence(snapshot);
     }
 
-    public async Task<NetworkSnapshot> CaptureNetworkAsync(
+    public async Task<NetworkSnapshot> CaptureNetworkAsync(ClaudeDamnConfig config,
+        IReadOnlyList<ProcessInfo> protectedProcesses, bool full, CancellationToken cancellationToken) =>
+        WithUsageHistory(config, protectedProcesses.Count > 0,
+            await CaptureNetworkCoreAsync(config, protectedProcesses, full, cancellationToken));
+
+    private async Task<NetworkSnapshot> CaptureNetworkCoreAsync(
         ClaudeDamnConfig config,
         IReadOnlyList<ProcessInfo> protectedProcesses,
         bool full,
@@ -584,7 +628,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             {
                 roundCts.Cancel();
                 InvalidateCachedEvidence();
-                return await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
+                return await CaptureNetworkCoreAsync(config, protectedProcesses, true, cancellationToken);
             }
         }
 
@@ -594,7 +638,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         {
             roundCts.Cancel();
             InvalidateCachedEvidence();
-            return await CaptureNetworkAsync(config, protectedProcesses, true, cancellationToken);
+            return await CaptureNetworkCoreAsync(config, protectedProcesses, true, cancellationToken);
         }
         _lastTunDirectTrace = systemProxyConfigured ? tunDirectTrace : TraceResolution.Empty;
 
@@ -679,14 +723,6 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             RecordTimezone(timezone);
         }
 
-        // 48h IP drift tracking (only if ip-consistency enabled and we have an exit IP)
-        if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.IpConsistency) && !string.IsNullOrWhiteSpace(trace.Ip))
-        {
-            var (prevIp, uniqueCount) = _ipHistoryStore.RecordAndInspect(trace.Ip, DateTimeOffset.UtcNow);
-            _lastPreviousExitIp = prevIp;
-            _lastIpDrift48h = uniqueCount;
-        }
-
         // Refresh the reputation as soon as its TTL expires, even between full checks.
         var repTask = CaptureReputationAsync(config, trace.Ip, full, cancellationToken);
         if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.Asn) && !string.IsNullOrWhiteSpace(trace.Ip))
@@ -749,8 +785,6 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             WfpPolicyDetail: helper.WfpDetail ?? string.Empty,
             IpReputation: reputation?.Record,
             IpReputationError: reputation?.Observation.Error ?? "",
-            IpDriftCount48h: _lastIpDrift48h,
-            PreviousExitIp: _lastPreviousExitIp,
             HelperAlive: helper.HelperAlive,
             HelperDetail: helper.HelperDetail,
             FirewallApiOk: helper.FirewallApiOk,
@@ -840,8 +874,6 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             WfpPolicyDetail: helper.WfpDetail ?? string.Empty,
             IpReputation: null,
             IpReputationError: "代理路径失效，已跳过信誉探测",
-            IpDriftCount48h: _lastIpDrift48h,
-            PreviousExitIp: _lastPreviousExitIp,
             HelperAlive: helper.HelperAlive,
             HelperDetail: helper.HelperDetail,
             FirewallApiOk: helper.FirewallApiOk,

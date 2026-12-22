@@ -102,6 +102,8 @@ internal static class ChecksComposer
         var order = CheckCatalog.Sections
             .SelectMany((section, sectionIndex) => section.Checks.Select((check, index) => (check.Id, section.Title, Rank: sectionIndex * 100 + index)))
             .ToDictionary(entry => entry.Id, entry => (entry.Title, entry.Rank), StringComparer.OrdinalIgnoreCase);
+        order[ClaudeDamnCheckIds.CliProcess] = ("T3 Code · Claude CLI", 150);
+        order[ClaudeDamnCheckIds.CliConnections] = ("T3 Code · Claude CLI", 151);
         var items = rows
             .Select((row, index) => order.TryGetValue(row.Check.Id, out var place)
                 ? (Row: row, Group: place.Title, Rank: place.Rank)
@@ -161,9 +163,17 @@ internal static class ChecksComposer
         {
             Field("ip", "当前出口");
             Add("指定出口", config.ExpectedExitIp);
+            Field("exit_allowlist", "出口白名单");
             Field("country", "当前地区");
             Add("目标地区", config.ExpectedExitCountry);
             Field("source", "查询来源");
+        }
+        else if (check.Id == ClaudeDamnCheckIds.IpConsistency)
+        {
+            Field("ip", "当前出口");
+            Field("previous_ip", "上次使用");
+            Field("drift_48h", "48 小时出口数");
+            Add("统计范围", "仅在 Claude 运行时记录");
         }
         else if (check.Id == ClaudeDamnCheckIds.TcpOnlyPolicy)
         {
@@ -181,6 +191,12 @@ internal static class ChecksComposer
         }
         else
         {
+            if (ClaudeDamnCheckIds.IsCli(check.Id)) Add("防护范围", "Claude CLI（含 T3 Code）");
+            else if (config.ProtectCli && ClaudeDamnReport.IsCliOwn(check)) Add("防护范围", "Claude Desktop 及内置 Code");
+            Field("count", "进程数量");
+            Field("total", "TCP 连接数");
+            Field("internal_pairs", "已核实的内部连接");
+            Field("unexpected_count", "异常连接数");
             Field("client", "代理客户端");
             Field("adapter", "网络适配器");
             Field("gateway", "默认网关");
@@ -195,7 +211,6 @@ internal static class ChecksComposer
             Field("exit_win", "出口时区");
             Field("current", "当前区域");
             Field("expected", "预期区域");
-            Field("previous_ip", "上次出口");
             Field("org", "网络运营商");
             Field("language", "客户端语言");
             Field("active_rules", "生效规则数");
@@ -218,6 +233,9 @@ internal static class ChecksComposer
                 : "请核对设置中的 IP 信誉数据源。缺少读数的项目不参与评分。";
         return check.Id switch
         {
+            ClaudeDamnCheckIds.IpConsistency => "请核对运行期间使用的节点。如需限定可用出口，可在设置的「出口与地区」中启用出口 IP 白名单。",
+            ClaudeDamnCheckIds.CliProcess => "请确认管理员助手已更新，T3 Code 使用的 Claude CLI 安装在受支持的位置。",
+            ClaudeDamnCheckIds.CliConnections => "请核对 T3 Code 的 Claude 代理变量，并关闭连接其他本机端口的工具。复检后在首页恢复 CLI。",
             ClaudeDamnCheckIds.EgressIp => "请核对代理节点与设置中的目标地区、指定出口 IP。确认连接后重新检查。",
             ClaudeDamnCheckIds.ProxyClient or ClaudeDamnCheckIds.VpnAdapter => "请确认代理客户端正在运行，并核对当前代理模式和网卡设置。",
             ClaudeDamnCheckIds.DefaultRoute or ClaudeDamnCheckIds.ClaudeRouting => "请核对流量路径和出口配置。使用独立网关时，可在网络概览中运行网关自检。",
@@ -247,6 +265,14 @@ internal static class ChecksComposer
         var connections = monitor.TcpCount is null
             ? monitor.Caption(ClaudeDamnCheckIds.ActiveConnections, "未采集")
             : string.Join(Environment.NewLine, network.ActiveConnections.Prepend(monitor.Connections));
+        if (report.Cli is { } cli)
+        {
+            var cliConnections = monitor.ExpiredFor(ClaudeDamnCheckIds.CliConnections) ||
+                cli.Network.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.ActiveConnections)?.Succeeded != true
+                ? "未核验" : string.Join(Environment.NewLine, cli.Network.ActiveConnections.Prepend(
+                    $"TCP {cli.Network.ActiveConnections.Count} 条 · UDP 绑定 {cli.Network.UdpEndpoints?.Count ?? 0} 个"));
+            connections = $"Desktop  ·  {connections}\n\nClaude CLI  ·  {cliConnections}";
+        }
         var audit = SettingsService.CurrentTelemetryAudit(report);
         if (audit is not null && audit.TelemetryEnabled == state.Config.BlockDesktopTelemetry)
             connections = audit.Summary + Environment.NewLine + connections;

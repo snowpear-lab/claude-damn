@@ -238,6 +238,9 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     public ObservableCollection<StatusIssue> Issues { get; } = new();
 
     internal ProtectionCoordinator Coordinator => _coordinator;
+    public AppState State => _coordinator.State;
+    public ProtectionOverview Overview { get; private set; } = null!;
+    internal event Action? OpenCliSetup;
 
     public bool HasIssues => Issues.Count > 0;
 
@@ -256,6 +259,18 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
         StatusAction.Recover => _coordinator.RecoverAsync(),
         _ => _coordinator.FullCheckAsync()
     };
+
+    [RelayCommand(CanExecute = nameof(Idle))]
+    private Task CliAsync()
+    {
+        if (!State.Config.ProtectCli)
+        {
+            OpenCliSetup?.Invoke();
+            return Task.CompletedTask;
+        }
+        if (State.CliBlocked) return _coordinator.RecoverCliAsync();
+        return Overview.Cli.Tone == Tone.Ok ? _coordinator.LaunchT3CodeAsync() : _coordinator.FullCheckAsync();
+    }
 
     [RelayCommand]
     private void OpenCheck(StatusIssue? issue)
@@ -278,6 +293,8 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
 
     partial void OnViewChanged(StatusView value)
     {
+        Overview = ProtectionOverview.Compose(State, value);
+        OnPropertyChanged(nameof(Overview));
         Issues.Clear();
         foreach (var issue in value.Issues) Issues.Add(issue);
         OnPropertyChanged(nameof(HasIssues));
@@ -300,6 +317,9 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
         {
             case nameof(AppState.RenderRevision):
             case nameof(AppState.Trip):
+            case nameof(AppState.CliTrip):
+            case nameof(AppState.Config):
+            case nameof(AppState.GatewayWaiting):
             case nameof(AppState.IgnoreWebRtc):
                 View = ComposeNow();
                 break;
@@ -309,6 +329,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             case nameof(AppState.IsBusy):
             case nameof(AppState.Exiting):
                 PrimaryCommand.NotifyCanExecuteChanged();
+                CliCommand.NotifyCanExecuteChanged();
                 FullCheckCommand.NotifyCanExecuteChanged();
                 RetestCommand.NotifyCanExecuteChanged();
                 break;

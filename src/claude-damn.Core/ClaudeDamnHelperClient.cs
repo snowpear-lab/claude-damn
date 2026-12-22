@@ -38,7 +38,7 @@ public static class ClaudeDamnHelperClient
             return new(true, Text("helperDetail"), Text("wfpState"), Text("wfpDetail"), Flag("firewallApiOk") == true,
                 response.TryGetProperty("firewallActiveRuleCount", out var count) && count.TryGetInt32(out var number) ? number : 0,
                 Text("firewallDetail"), Flag("firewallPolicyEffective"), Text("tcpOnlyState"), Text("tcpOnlyDetail"),
-                Flag("gatewayReady") == true);
+                Flag("gatewayReady") == true, GatewayHealth.CliIssue(response), Flag("cliBlocked") == true);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { return null; }

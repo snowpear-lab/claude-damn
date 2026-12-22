@@ -7,8 +7,9 @@ public sealed partial class WindowsEnvironmentProbe
 {
     private Guid? _gatewaySession;
 
-    // Match both ends in ONE established TCP table. A later disappearance, an
-    // unrelated local listener or another process in the same tree proves nothing.
+    // Match both ends in ONE established TCP table. Both owners must be verified members of the
+    // Claude tree, whose own outbound connections stay checked. A later disappearance or a
+    // listener outside the tree proves nothing.
     internal static IReadOnlyList<TransportEndpoint> WithoutInternalPairs(
         IReadOnlyList<TransportEndpoint> tcp, IReadOnlyList<ProcessInfo> processes,
         Func<int, (string Path, string Sid)> inspect)
@@ -23,24 +24,63 @@ public sealed partial class WindowsEnvironmentProbe
         var pairs = new HashSet<TransportEndpoint>();
         var rows = tcp.Where(Candidate).ToLookup(t => (t.LocalAddress, t.LocalPort, t.RemotePort));
         var identities = new Dictionary<int, bool>();
+        bool Verified(int processId)
+        {
+            if (identities.TryGetValue(processId, out var known)) return known;
+            var owner = processes.FirstOrDefault(p => p.ProcessId == processId);
+            return identities[processId] = owner != null && !string.IsNullOrWhiteSpace(owner.Path) &&
+                !string.IsNullOrWhiteSpace(owner.UserSid) && inspect(processId) == (owner.Path, owner.UserSid);
+        }
         foreach (var group in rows)
         {
             var t = group.First();
             if (t.LocalPort >= t.RemotePort || group.Count() != 1) continue;
             var reverse = rows[(t.LocalAddress, t.RemotePort, t.LocalPort)];
-            if (reverse.Count() != 1 || reverse.First().ProcessId != t.ProcessId) continue;
-            if (!identities.TryGetValue(t.ProcessId, out var verified))
-            {
-                var owner = processes.FirstOrDefault(p => p.ProcessId == t.ProcessId);
-                verified = owner != null && !string.IsNullOrWhiteSpace(owner.Path) &&
-                    !string.IsNullOrWhiteSpace(owner.UserSid) && inspect(t.ProcessId) == (owner.Path, owner.UserSid);
-                identities[t.ProcessId] = verified;
-            }
-            if (!verified) continue;
+            if (reverse.Count() != 1 || !Verified(t.ProcessId) || !Verified(reverse.First().ProcessId)) continue;
             pairs.Add(t);
             pairs.Add(reverse.First());
         }
         return pairs.Count == 0 ? tcp : tcp.Where(t => !pairs.Contains(t)).ToArray();
+    }
+
+    // Only a program proven to be outside the tree gets a name. A peer that has exited, or that Claude
+    // started after the tree was read, stays unnamed so the engine can look again before blocking.
+    internal static IReadOnlyList<TransportEndpoint> WithPeerNames(
+        IReadOnlyList<TransportEndpoint> tcp, IReadOnlyList<ProcessInfo> processes,
+        Func<IReadOnlyList<TransportEndpoint>, IReadOnlyDictionary<TransportEndpoint, int>> findPeers,
+        Func<IReadOnlyList<RawProcessEntry>> readProcesses)
+    {
+        var local = tcp.Where(t => t.IsLoopback && !t.UsesGateway).ToArray();
+        if (local.Length == 0) return tcp;
+        var peers = findPeers(local);
+        var running = readProcesses().DistinctBy(p => p.ProcessId).ToDictionary(p => p.ProcessId);
+        var tree = processes.Select(p => p.ProcessId).ToHashSet();
+
+        string OutsideName(TransportEndpoint endpoint)
+        {
+            if (!peers.TryGetValue(endpoint, out var id) || !running.TryGetValue(id, out var peer)) return "";
+            var seen = new HashSet<int>();
+            // A listed parent counts even after it exits: its child may be newer than the tree.
+            for (var at = id; seen.Add(at); )
+            {
+                if (tree.Contains(at)) return "";
+                if (!running.TryGetValue(at, out var entry)) break;
+                at = entry.ParentProcessId;
+            }
+            return peer.Name;
+        }
+
+        return tcp.Select(t => local.Contains(t) ? t with { PeerName = OutsideName(t) } : t).ToArray();
+    }
+
+    public (ConnectionTableEvidence Table, int InternalPairs) CaptureConnections(
+        IReadOnlyList<ProcessInfo> processes, DateTimeOffset now)
+    {
+        var table = _nativeEvidence.CaptureConnections(processes, now);
+        if (!table.Observation.Succeeded) return (table, 0);
+        var tcp = WithoutInternalPairs(table.Tcp, processes, ProcessSnapshot.InspectProcess);
+        var named = WithPeerNames(tcp, processes, _nativeEvidence.FindLoopbackPeers, ProcessSnapshot.ReadRawEntries);
+        return (table with { Tcp = named }, (table.Tcp.Count - tcp.Count) / 2);
     }
 
     internal async Task<GatewayHealth> ReadGatewayHealthAsync(bool full,
@@ -102,7 +142,9 @@ public sealed partial class WindowsEnvironmentProbe
             {
                 health = await ReadGatewayHealthAsync(full, GatewayRequest, token);
                 if (health.Ready && !health.MatchesPolicy(config))
-                    health = new(false, "上游未返回符合出口策略的公网 IPv4");
+                    health = health with { Ready = false, Detail = health.ExitPolicyError(config) };
+                else if (health.Ready && config.ExitIpAllowlistEnabled && !health.SupportsExitIpAllowlist)
+                    health = health with { Ready = false, Detail = "管理员助手不支持出口 IP 白名单，请更新并重启助手" };
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception) { health = new(false, "独立网关未响应或返回了无效数据"); }
@@ -122,7 +164,8 @@ public sealed partial class WindowsEnvironmentProbe
             {
                 var latest = await ReadGatewayHealthAsync(false, GatewayRequest, token);
                 health = !latest.Ready || (latest.Session == health.Session && latest.Ip == health.Ip &&
-                    latest.Country == health.Country && latest.MatchesPolicy(config))
+                    latest.Country == health.Country && latest.MatchesPolicy(config) &&
+                    (!config.ExitIpAllowlistEnabled || latest.SupportsExitIpAllowlist))
                     ? latest : new(false, "查询期间网关会话或出口已变化，请重新检测");
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -141,24 +184,12 @@ public sealed partial class WindowsEnvironmentProbe
         if (reputation is { Record: { } verified, Observation.IsCached: false })
             _ipReputationService.StoreVerified(reputation.Ip, reputation.Settings, verified);
         _lastReputation = reputation;
-        var previousExitIp = _lastPreviousExitIp;
-        var ipDrift48h = _lastIpDrift48h;
-        if (full && health.Ready && !config.IsCheckDisabled(ClaudeDamnCheckIds.IpConsistency) &&
-            !string.IsNullOrWhiteSpace(health.Ip))
-        {
-            (previousExitIp, ipDrift48h) = _ipHistoryStore.RecordAndInspect(health.Ip, DateTimeOffset.UtcNow);
-            _lastPreviousExitIp = previousExitIp;
-            _lastIpDrift48h = ipDrift48h;
-        }
         var exitIanaTimezone = CountryDefaults.GetDefaultIanaTimezone(health.Country) ?? string.Empty;
         var exitWindowsTimezone = WindowsTimezoneMapper.TryMap(exitIanaTimezone, out var mappedTimezone)
             ? mappedTimezone : string.Empty;
         var changed = health.Session != _gatewaySession;
         _gatewaySession = health.Session;
-        var table = _nativeEvidence.CaptureConnections(processes, now);
-        var endpointCount = table.Tcp.Count;
-        if (table.Observation.Succeeded)
-            table = table with { Tcp = WithoutInternalPairs(table.Tcp, processes, ProcessSnapshot.InspectProcess) };
+        var (table, internalPairs) = CaptureConnections(processes, now);
         var observations = new Dictionary<string, CollectionObservation>
         {
             [ClaudeDamnCheckIds.ClaudeProcess] = new(true, now),
@@ -172,7 +203,7 @@ public sealed partial class WindowsEnvironmentProbe
             [ClaudeDamnCheckIds.EgressIp] = new(health.Ready, health.CheckedAt ?? now, IsCached: health.Ready && !full)
         };
         observations[ClaudeDamnCheckIds.IpConsistency] = new(health.Ready && !string.IsNullOrWhiteSpace(health.Ip),
-            health.CheckedAt ?? now, health.Ready ? "已记录独立网关出口 IP" : health.Detail);
+            health.CheckedAt ?? now, health.Ready ? "" : health.Detail, IsCached: !full);
         observations[ClaudeDamnCheckIds.Timezone] = new(!string.IsNullOrWhiteSpace(exitWindowsTimezone), now,
             string.IsNullOrWhiteSpace(exitWindowsTimezone) ? "无法根据网关出口国家推断时区" : "根据网关出口国家推断");
         // Independent mode has no system TUN or browser ICE session. Keep
@@ -213,8 +244,8 @@ public sealed partial class WindowsEnvironmentProbe
             TcpOnlyState: helper?.TcpOnlyState, TcpOnlyDetail: helper?.TcpOnlyDetail ?? "",
             IpReputation: reputation?.Record, IpReputationError: reputation?.Observation.Error ??
                 (health.Ready ? "" : "独立网关出口未通过核验，已跳过 IP 信誉查询"),
-            IpDriftCount48h: ipDrift48h, PreviousExitIp: previousExitIp,
             Observations: observations, TcpEndpoints: table.Tcp, UdpEndpoints: table.Udp, CapturedAt: now,
-            ContextChanged: changed, IndependentGateway: health, InternalSocketPairs: (endpointCount - table.Tcp.Count) / 2);
+            ContextChanged: changed, IndependentGateway: health, InternalSocketPairs: internalPairs,
+            CliProtectionIssue: helper?.CliProtectionIssue, CliRelayBlocked: helper?.CliRelayBlocked == true);
     }
 }

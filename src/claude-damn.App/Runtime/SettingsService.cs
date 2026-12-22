@@ -5,6 +5,10 @@ namespace ClaudeDamn.App.Runtime;
 /// <summary>Pure settings helpers shared by every settings UI.</summary>
 internal static class SettingsService
 {
+    internal static string[] ParseExitIps(string text) =>
+        text.Split(new[] { ' ', '\r', '\n', '\t', ',', '，', ';', '；', '、' }, StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.Ordinal).ToArray();
+
     internal static ClaudeDamnConfig MergeUiEditsOverLatestConfig(
         ClaudeDamnConfig uiBaseline,
         ClaudeDamnConfig latestDisk,
@@ -36,6 +40,10 @@ internal static class SettingsService
             ExpectedExitIp = !string.Equals(candidate.ExpectedExitIp, baseline.ExpectedExitIp, StringComparison.OrdinalIgnoreCase)
                 ? candidate.ExpectedExitIp
                 : disk.ExpectedExitIp,
+            ExitIpAllowlistEnabled = candidate.ExitIpAllowlistEnabled != baseline.ExitIpAllowlistEnabled
+                ? candidate.ExitIpAllowlistEnabled : disk.ExitIpAllowlistEnabled,
+            ExitIpAllowlist = !(candidate.ExitIpAllowlist ?? []).SequenceEqual(baseline.ExitIpAllowlist ?? [])
+                ? candidate.ExitIpAllowlist : disk.ExitIpAllowlist,
             ExpectedLocale = !string.Equals(candidate.ExpectedLocale, baseline.ExpectedLocale, StringComparison.OrdinalIgnoreCase)
                 ? candidate.ExpectedLocale
                 : disk.ExpectedLocale,

@@ -379,7 +379,9 @@ internal static class IndependentGatewayTests
         using var upstream = new TcpListener(IPAddress.Loopback, 0);
         upstream.Start();
         var profile = new GatewayProfile("127.0.0.1", ((IPEndPoint)upstream.LocalEndpoint).Port);
-        using var gateway = new IndependentGateway(profile, _ => true, 0,
+        var asCli = false;
+        using var gateway = new IndependentGateway(profile, _ => Volatile.Read(ref asCli)
+            ? IndependentGateway.ClientKind.Cli : IndependentGateway.ClientKind.Claude, 0,
             _ => Task.FromResult(new GatewayHealth(true, "ok", "1.1.1.1", "US")));
         var initial = await gateway.ProbeAsync();
         async Task<TcpClient> OpenAsync(TcpClient local, byte method = 0)
@@ -455,6 +457,34 @@ internal static class IndependentGatewayTests
                 policy.Note.Contains("IPv6") && policy.Note.Contains("未触发全局阻断"),
                 "未启用 IPv6 转发时只拒绝该请求，并标明具体策略");
         }
+        // Keep the original Desktop stream alive while disconnecting, refusing and restoring CLI traffic.
+        Volatile.Write(ref asCli, true);
+        using (var cli = new TcpClient())
+        using (var cliServer = await OpenAsync(cli))
+        {
+            var both = gateway.Snapshot();
+            check(both.Active == 2 && both.CliPorts?.Single() == ((IPEndPoint)cli.Client.LocalEndPoint!).Port,
+                "CLI 端口应独立标记");
+            gateway.BlockCli(true);
+            check(await cli.GetStream().ReadAsync(new byte[1], token) == 0 &&
+                await cliServer.GetStream().ReadAsync(new byte[1], token) == 0, "阻断 CLI 应立即关闭两端的流");
+            using var rejectedCli = new TcpClient();
+            await rejectedCli.ConnectAsync(IPAddress.Loopback, gateway.Port, token);
+            check(await rejectedCli.GetStream().ReadAsync(new byte[1], token) == 0 && !upstream.Pending(),
+                "阻断期间拒绝 CLI 重连");
+            var onlyDesktop = gateway.Snapshot();
+            check(onlyDesktop is { Active: 1, CliBlocked: true, CliPorts.Length: 0, Health.Ready: true } &&
+                onlyDesktop.Session == initial.Session && onlyDesktop.Errors == both.Errors,
+                "CLI 阻断不污染网关健康状态、异常计数或 Desktop 会话");
+            await healthy.GetStream().WriteAsync("ok"u8.ToArray(), token);
+            await healthyServer.GetStream().ReadExactlyAsync(reply, token);
+            check(reply.AsSpan().SequenceEqual("ok"u8), "CLI 阻断期间 Desktop 长连接仍能传输");
+            gateway.BlockCli(false);
+            using var resumedCli = new TcpClient();
+            using var resumedPeer = await OpenAsync(resumedCli);
+            check(gateway.Snapshot() is { Active: 2, CliBlocked: false, CliPorts.Length: 1 }, "手动恢复后允许新的 CLI 连接");
+        }
+        Volatile.Write(ref asCli, false);
         using var denied = new TcpClient();
         using var auth = await OpenAsync(denied, 2);
         await denied.GetStream().ReadAsync(new byte[1], token);
@@ -585,7 +615,7 @@ internal static class IndependentGatewayTests
             WindowsEnvironmentProbe.WithoutInternalPairs([first, second], [], _ => ("", "")).Count == 2 &&
             WindowsEnvironmentProbe.WithoutInternalPairs([first, second], [child], _ => (child.Path, "other")).Count == 2 &&
             WindowsEnvironmentProbe.WithoutInternalPairs([first, second], [child], _ => ("other.exe", child.UserSid)).Count == 2,
-            "只有同一进程双向匹配且身份复核通过的回环连接才属于内部通信");
+            "只有两端都在进程树内、双向匹配且身份复核通过的回环连接才属于内部通信");
         var tool = child with { Name = "node.exe", Path = @"C:\tools\node.exe" };
         var ipv6 = new[] { first, second }.Select(t => t with { LocalAddress = "::1", RemoteAddress = "::1" }).ToArray();
         Check(WindowsEnvironmentProbe.WithoutInternalPairs(ipv6, [tool], _ => (tool.Path, tool.UserSid)).Count == 0 &&
@@ -603,9 +633,9 @@ internal static class IndependentGatewayTests
             log.LogAction("full-check", "ok", 0, [pairCheck]);
             var recorded = log.ReadSanitizedTail();
             Check(recorded.Count == 2 && recorded[0].Contains("tcp-unexpected=2 tcp-local=1 tcp-nonlocal=1") &&
-                !recorded[0].Contains("7890") && !recorded[0].Contains("Claude.exe") &&
+                recorded[0].Contains($"tcp-source=Claude.exe>local:7890,Claude.exe>remote:{ClaudeDamnConfig.IndependentPort}") && !recorded[0].Contains("203.0.113.10") &&
                 recorded[1].Contains("tcp-pairs=2") && pairCheck.Detail.Contains("内部回环通信 2 对"),
-                "仅记录异常分类及已核实的内部通信数量");
+                "记录异常分类、程序名和目标端口，以及已核实的内部通信数量");
         }
         finally { File.Delete(log.LogPath); }
         Check(args.SequenceEqual(new[] { "--proxy-server=http://127.0.0.1:37429", "--disable-quic",
@@ -645,6 +675,30 @@ internal static class IndependentGatewayTests
         Check(allowed.MatchesPolicy(cfg) && !allowed.MatchesPolicy(cfg with { ExpectedExitCountry = "FR" }) &&
             !allowed.MatchesPolicy(cfg with { ExpectedExitIp = "8.8.8.8" }) &&
             !(allowed with { Ip = "127.0.0.1" }).MatchesPolicy(cfg), "retry respects exit policy");
+        var policy = cfg with { ExitIpAllowlistEnabled = true, ExitIpAllowlist = ["1.1.1.1", "8.8.8.8"] };
+        Check(allowed.MatchesPolicy(policy) && !(allowed with { Ip = "9.9.9.9" }).MatchesPolicy(policy) &&
+            !allowed.MatchesPolicy(policy with { ExpectedExitIp = "8.8.8.8" }) &&
+            !allowed.MatchesPolicy(policy with { ExpectedExitCountry = "FR" }), "白名单不可替代固定 IP 和国家检查");
+        using (var locked = new IndependentGateway(endpoint, _ => true, 0,
+                   _ => Task.FromResult(allowed with { CheckedAt = DateTimeOffset.UtcNow })) { ReadExitPolicy = () => policy })
+        {
+            var approved = await locked.ProbeAsync();
+            Check(approved.Ready && approved.SupportsExitIpAllowlist, "白名单内的出口可以转发");
+            using var connectedClient = new TcpClient();
+            await connectedClient.ConnectAsync(IPAddress.Loopback, locked.Port, token);
+            var gatedStream = connectedClient.GetStream();
+            await gatedStream.WriteAsync(new byte[] { 5, 1, 0 }, token);
+            await gatedStream.ReadExactlyAsync(new byte[2], token);
+            policy = policy with { ExitIpAllowlist = ["8.8.8.8"] };
+            locked.StartMonitoring(TimeSpan.FromMinutes(1));
+            Check(await gatedStream.ReadAsync(new byte[1], token) == 0, "没有本机 Clash 控制器时也应在下次心跳前撤销旧连接");
+            Check(locked.Snapshot().Session != approved.Session &&
+                locked.Snapshot().Health is { Ready: false } rejectedHealth && rejectedHealth.Detail.Contains("白名单"),
+                "名单移除当前出口时撤销会话");
+            Check(!(await locked.ProbeAsync()).Ready, "重新探测不可放行名单外出口");
+            policy = policy with { ExitIpAllowlistEnabled = false };
+            Check((await locked.ProbeAsync()).Ready, "关闭白名单后通过重新探测恢复");
+        }
         var available = true;
         TaskCompletionSource<GatewayHealth>? pending = null;
         using var gateway = new IndependentGateway(endpoint, _ => true, 0, _ =>
@@ -778,6 +832,27 @@ internal static class IndependentGatewayTests
         Check(view.Ingress.Pulse is { Send: true, Receive: true } && view.State == "传输中" &&
             view.Ingress.Up.Contains("12 B/s") && view.Ingress.Down.Contains("15 B/s"), "both animation lanes");
         var next = sample with { At = sample.At.AddSeconds(1), Upload = 24, Download = 30 };
+        var dualConfig = cfg with { GatewayCliEnabled = true };
+        var cliPort = sample.ClientPorts!.Single() + 1;
+        var dualFlow = next with { ClientPorts = [.. sample.ClientPorts!, cliPort], CliPorts = [cliPort] };
+        var dualReport = report with { Cli = report with
+        {
+            ProtectedProcesses = [new ProcessInfo(11, 0, "claude", "claude.exe", "sid")],
+            Network = report.Network with { TcpEndpoints = [report.Network.TcpEndpoints![0] with { LocalPort = cliPort, ProcessId = 11 }] }
+        }};
+        var dualView = FlowView.Compose(dualConfig, dualReport, dualFlow, sample);
+        Check(dualView.PathCheck == "Desktop · 已核对\nCLI · 已核对" && dualView.Client == "桌面 1 · CLI 1",
+            "网关自检分别核对两端的进程与连接");
+        Check(!FlowView.Compose(dualConfig, dualReport, dualFlow with { CliPorts = sample.ClientPorts }, sample).PathCheck.Contains("已核对")
+            && !FlowView.Compose(dualConfig, dualReport, dualFlow with { CliPorts = null }, sample).PathCheck.Contains("已核对"),
+            "端口分组相反或不可用时不能确认任何一端");
+        var blockedSide = new BlockNotice("出口异常", sample.At);
+        Check(FlowView.Compose(dualConfig, dualReport, dualFlow, sample, blockedSide) is
+            { State: "Desktop 已阻断", PathCheck: "Desktop · 已阻断\nCLI · 已核对", Download: 15, Ingress.Dimmed: false } &&
+            FlowView.Compose(dualConfig, dualReport, dualFlow with { CliBlocked = true }, sample) is
+            { State: "CLI 已阻断", PathCheck: "Desktop · 已核对\nCLI · 已阻断", Upload: 12, Ingress.Dimmed: false } &&
+            FlowView.Compose(dualConfig, dualReport, dualFlow, sample, blockedSide, blockedSide) is
+            { AllBlocked: true, Upload: null, Ingress.Dimmed: true }, "单端阻断保留另一端的速率和网关自检");
         var continued = FlowView.Compose(cfg, null, next, sample);
         Check(continued.Ingress.Pulse is { Send: true, Receive: true } && continued.Ingress.Pulse != view.Ingress.Pulse &&
             continued.Egress.Pulse == continued.Ingress.Pulse, "consecutive samples refresh both links");

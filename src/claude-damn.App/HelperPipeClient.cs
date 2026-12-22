@@ -23,7 +23,12 @@ internal sealed record HelperCallResult(
     GatewayFlow? Flow = null,
     bool SupportsGatewayMonitoring = false,
     bool TransportFailure = false,
-    bool SupportsGatewayCli = false);
+    bool SupportsGatewayCli = false,
+    bool SupportsCliBlock = false,
+    bool CliRelayBlocked = false)
+{
+    public string? CliIssue => GatewayHealth.CliIssue(SupportsGatewayCli, SupportsCliBlock);
+}
 
 /// <summary>
 /// Isolated named-pipe client for claude-damn.Helper with explicit connect/read/write
@@ -241,7 +246,9 @@ internal static class HelperPipeClient
             return new HelperCallResult(success, detail, wfpState, wfpDetail, fwApiOk, fwCount, fwDetail, helperDetail,
                 effective, tcpState, tcpDetail,
                 root.TryGetProperty("gatewayReady", out var ready) && ready.ValueKind == JsonValueKind.True,
-                sample, guarded, SupportsGatewayCli: GatewayHealth.SupportsCli(root));
+                sample, guarded, SupportsGatewayCli: GatewayHealth.SupportsCli(root),
+                SupportsCliBlock: GatewayHealth.SupportsCliBlock(root),
+                CliRelayBlocked: root.TryGetProperty("cliBlocked", out var blocked) && blocked.ValueKind == JsonValueKind.True);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

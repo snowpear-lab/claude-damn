@@ -42,6 +42,8 @@ internal sealed partial class SettingsForm : ObservableObject
     [ObservableProperty] private string _webRtcPolicy = WebRtcPolicies.Proxy;
     [ObservableProperty] private string _expectedCountry = string.Empty;
     [ObservableProperty] private string _expectedIp = string.Empty;
+    [ObservableProperty] private bool _exitIpAllowlistEnabled;
+    [ObservableProperty] private string _exitIpAllowlist = string.Empty;
     [ObservableProperty] private string _expectedLocale = string.Empty;
     [ObservableProperty] private string _vpnPattern = string.Empty;
     [ObservableProperty] private string _flClashController = string.Empty;
@@ -88,6 +90,8 @@ internal sealed partial class SettingsForm : ObservableObject
         WebRtcPolicy = WebRtcPolicies.Normalize(config.WebRtcPolicy);
         ExpectedCountry = config.ExpectedExitCountry ?? string.Empty;
         ExpectedIp = config.ExpectedExitIp ?? string.Empty;
+        ExitIpAllowlistEnabled = config.ExitIpAllowlistEnabled;
+        ExitIpAllowlist = string.Join(Environment.NewLine, config.ExitIpAllowlist ?? []);
         ExpectedLocale = config.ExpectedLocale ?? string.Empty;
         VpnPattern = config.VpnAdapterPattern ?? string.Empty;
         FlClashController = config.FlClashController ?? string.Empty;
@@ -126,6 +130,8 @@ internal sealed partial class SettingsForm : ObservableObject
     {
         ProxyClientMode = ProxyClientMode,
         ExpectedExitIp = ExpectedIp.Trim(),
+        ExitIpAllowlistEnabled = ExitIpAllowlistEnabled,
+        ExitIpAllowlist = SettingsService.ParseExitIps(ExitIpAllowlist),
         VpnAdapterPattern = VpnPattern.Trim(),
         FlClashController = FlClashController.Trim(),
         ClashProxyGroup = ClashProxyGroup.Trim(),
@@ -184,6 +190,9 @@ internal sealed partial class SettingsForm : ObservableObject
         if (!string.Equals(WebRtcPolicy, WebRtcPolicies.Normalize(b.WebRtcPolicy), StringComparison.OrdinalIgnoreCase)) changes.Add("WebRTC 规则策略");
         Text("期望出口国家", ExpectedCountry, b.ExpectedExitCountry);
         Text("期望出口 IP", ExpectedIp, b.ExpectedExitIp);
+        Flag("启用出口 IP 白名单", ExitIpAllowlistEnabled, b.ExitIpAllowlistEnabled);
+        if (!SettingsService.ParseExitIps(ExitIpAllowlist).SequenceEqual(b.ExitIpAllowlist ?? []))
+            changes.Add("出口 IP 白名单");
         Text("期望地区", ExpectedLocale, b.ExpectedLocale);
         Text("VPN 网卡关键词", VpnPattern, b.VpnAdapterPattern);
         Text("FlClash 控制端口", FlClashController, b.FlClashController);

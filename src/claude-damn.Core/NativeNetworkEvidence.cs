@@ -138,7 +138,32 @@ public sealed class NativeNetworkEvidence
         catch { return null; }
     }
 
-    private void ReadRows(bool udp, int family, HashSet<int> owners, List<TransportEndpoint> rows,
+    /// <summary>
+    /// Owner of the other end of each local connection. The paired socket answers first. When it has already
+    /// closed, the listener on that port still tells which program was contacted.
+    /// </summary>
+    public IReadOnlyDictionary<TransportEndpoint, int> FindLoopbackPeers(IReadOnlyList<TransportEndpoint> connections)
+    {
+        var peers = new Dictionary<TransportEndpoint, int>();
+        try
+        {
+            var rows = new List<TransportEndpoint>();
+            foreach (var family in new[] { 2, 23 }) ReadRows(false, family, null, rows);
+            foreach (var t in connections)
+            {
+                var peer = rows.FirstOrDefault(r => r.LocalPort == t.RemotePort && r.RemotePort == t.LocalPort &&
+                               r.LocalAddress == t.RemoteAddress && r.RemoteAddress == t.LocalAddress)
+                    ?? rows.FirstOrDefault(r => r.RemoteAddress.Length == 0 && r.LocalPort == t.RemotePort &&
+                               (r.LocalAddress == t.RemoteAddress || r.LocalAddress is "0.0.0.0" or "::"));
+                if (peer != null) peers[t] = peer.ProcessId;
+            }
+            return peers;
+        }
+        catch { return new Dictionary<TransportEndpoint, int>(); }
+    }
+
+    // Without owners, every process is read and listeners are included with an empty remote address.
+    private void ReadRows(bool udp, int family, HashSet<int>? owners, List<TransportEndpoint> rows,
         int? clientPort = null)
     {
         // Most TCP tables fit in one call. The normal resize path handles larger ones.
@@ -168,15 +193,17 @@ public sealed class NativeNetworkEvidence
                 {
                     var row = IntPtr.Add(buffer, 4 + index * rowSize);
                     var pid = Marshal.ReadInt32(row, rowSize - 4);
-                    if (!owners.Contains(pid)) continue;
-                    if (!udp && Marshal.ReadInt32(row, family == 2 ? 0 : 48) != (int)TcpState.Established) continue;
+                    if (owners != null && !owners.Contains(pid)) continue;
+                    var state = udp ? TcpState.Unknown : (TcpState)Marshal.ReadInt32(row, family == 2 ? 0 : 48);
+                    var listening = owners == null && state == TcpState.Listen;
+                    if (!udp && !listening && state != TcpState.Established) continue;
                     var localOffset = family == 2 && !udp ? 4 : 0;
                     var localPortOffset = family == 2 ? udp ? 4 : 8 : 20;
                     if (clientPort.HasValue && ReadPort(row, localPortOffset) != clientPort.Value) continue;
                     var local = ReadAddress(row, localOffset, family, family == 23 ? 16 : -1);
-                    var remote = udp ? "" : ReadAddress(row, family == 2 ? 12 : 24, family, family == 23 ? 40 : -1);
+                    var remote = udp || listening ? "" : ReadAddress(row, family == 2 ? 12 : 24, family, family == 23 ? 40 : -1);
                     rows.Add(new(pid, udp ? "UDP" : "TCP", local, ReadPort(row, localPortOffset), remote,
-                        udp ? 0 : ReadPort(row, family == 2 ? 16 : 44)));
+                        udp || listening ? 0 : ReadPort(row, family == 2 ? 16 : 44)));
                 }
                 return;
             }

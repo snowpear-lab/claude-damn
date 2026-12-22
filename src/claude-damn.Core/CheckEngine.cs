@@ -26,6 +26,7 @@ public static class ProtectionPolicyEvaluator
     internal static bool GatewayEvidenceCurrent(ClaudeDamnConfig config, NetworkSnapshot network, DateTimeOffset now) =>
         network.IndependentGateway is { Ready: true } health && health.Session != Guid.Empty &&
         health.IsFresh(now) && health.MatchesPolicy(config) &&
+        (!config.ExitIpAllowlistEnabled || health.SupportsExitIpAllowlist) &&
         health.Ip == network.ExitIp && health.Country == network.ExitCountry &&
         config.WfpStrictEnabled && !config.WfpAllowLoopback && !config.ManagedGatewayEnabled &&
         !config.BlockDesktopTelemetry && !config.ClaudeRoutingEnabled && network.WfpPolicyState == "active";
@@ -66,6 +67,21 @@ public static class ProtectionPolicyEvaluator
             "；",
             failures.Select(check =>
                 $"{check.Title}（{check.Status}）：{check.Detail}"));
+
+    /// <summary>
+    /// The gateway has already stopped forwarding because its upstream dropped, WFP and the firewall read
+    /// back healthy and no connection bypasses the gateway. Claude is offline, so closing it can wait briefly.
+    /// </summary>
+    public static bool CanWaitForGateway(ClaudeDamnConfig config, ClaudeDamnReport report, DateTimeOffset now) =>
+        config is { IndependentGatewayEnabled: true, WfpStrictEnabled: true } &&
+        report.Network is
+        {
+            HelperAlive: true, WfpPolicyState: "active", FirewallApiOk: true, FirewallPolicyEffective: true,
+            IndependentGateway: { Ready: false, Recoverable: true, Ip: "" } health
+        } &&
+        health.IsFresh(now) &&
+        GetEffectiveBlockingFailures(report).All(check => check.Id is ClaudeDamnCheckIds.ProxyClient or
+            ClaudeDamnCheckIds.DefaultRoute or ClaudeDamnCheckIds.EgressIp);
 
     public static ProtectionDecision Evaluate(
         ClaudeDamnReport report,
@@ -201,7 +217,7 @@ public sealed class ClaudeDamnCheckEngine
     private readonly IProcessInspector _processInspector;
     private readonly IWebRtcBrowserProbe? _browserProbe;
     private readonly IClaudeDamnClock _clock;
-    private string _lastExitIp = string.Empty;
+    internal TimeSpan ConnectionRecheckDelay { get; init; } = TimeSpan.FromSeconds(1);
     private WebRtcBrowserResult? _lastBrowserWebRtc;
     private bool _hasCompletedFullCheck;
     private bool _connectNeedsRecheck;
@@ -256,15 +272,137 @@ public sealed class ClaudeDamnCheckEngine
 
         network = await RecheckRoutingAsync(config, network, cancellationToken);
         network = await CheckGlobalTelemetryAsync(config, network, full, cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
         if (full || network.ContextChanged)
         {
             _hasCompletedFullCheck = true;
         }
 
         var includeFullChecks = full || network.ContextChanged || _hasCompletedFullCheck;
+        return await BuildReportAsync(config, network, processes, includeFullChecks, cancellationToken);
+    }
+
+    // A local peer that cannot be identified is usually a program Claude started after the tree was read, or
+    // one that has just closed. Read both again, then once more a moment later. A connection that leaves
+    // this PC or reaches a program outside Claude never gets that second look.
+    private async Task<(NetworkSnapshot Network, IReadOnlyList<ProcessInfo> Processes)> ConfirmConnectionsAsync(
+        ClaudeDamnConfig config, NetworkSnapshot network, IReadOnlyList<ProcessInfo> processes,
+        Func<IReadOnlyList<ProcessInfo>> readTree, CancellationToken cancellationToken)
+    {
+        if (!config.IndependentGatewayEnabled) return (network, processes);
+        foreach (var delay in new[] { TimeSpan.Zero, ConnectionRecheckDelay })
+        {
+            var unexpected = network.TcpEndpoints?.Where(t => !t.UsesGateway).ToArray() ?? [];
+            if (!Collected(network, ClaudeDamnCheckIds.ActiveConnections) || unexpected.Length == 0 ||
+                unexpected.Any(t => !t.IsLoopback || t.PeerName.Length > 0)) break;
+            await Task.Delay(delay, cancellationToken);
+            try
+            {
+                var (tree, table, pairs) = await Task.Run(() =>
+                {
+                    var current = readTree();
+                    var sample = _probe.CaptureConnections(current, _clock.UtcNow);
+                    return (current, sample.Table, sample.InternalPairs);
+                }, cancellationToken);
+                // Without a new sample the first one stands, and it blocks.
+                if (!table.Observation.Succeeded) break;
+                processes = tree;
+                network = network with
+                {
+                    TcpEndpoints = table.Tcp,
+                    UdpEndpoints = table.Udp,
+                    InternalSocketPairs = pairs,
+                    ActiveConnections = table.Tcp.Select(t => $"{t.RemoteAddress}:{t.RemotePort}").ToArray(),
+                    Observations = new Dictionary<string, CollectionObservation>(network.Observations!)
+                    {
+                        [ClaudeDamnCheckIds.ActiveConnections] = table.Observation
+                    }
+                };
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { break; }
+        }
+        return (network, processes);
+    }
+
+    // The CLI has no window, browser engine or language file.
+    private static readonly string[] DesktopOnlyChecks =
+    [
+        ClaudeDamnCheckIds.ClaudeProcess, ClaudeDamnCheckIds.ActiveConnections,
+        ClaudeDamnCheckIds.WebRtc, ClaudeDamnCheckIds.ClientLanguage
+    ];
+
+    /// <summary>
+    /// Judges the standalone CLI (T3 Code) from the same cycle. It shares the exit, gateway and helper
+    /// rows, so a fault there stops both sides. Its processes and connections are its own, so a fault
+    /// there stops only the CLI, and a Desktop fault leaves the CLI alone.
+    /// </summary>
+    private async Task<ClaudeDamnReport> BuildReportAsync(ClaudeDamnConfig config, NetworkSnapshot network,
+        IReadOnlyList<ProcessInfo> processes, bool includeFullChecks, CancellationToken cancellationToken)
+    {
+        // A transient, unidentified peer on one side must not delay sampling the other.
+        var desktopTask = ConfirmConnectionsAsync(config, network, processes,
+            _processInspector.FindClaudeProcessTree, cancellationToken);
+        var cliTask = config.ProtectCli ? SampleCliAsync(config, network, cancellationToken) : null;
+        if (cliTask is not null) await Task.WhenAll(desktopTask, cliTask);
+        (network, processes) = await desktopTask;
+        cancellationToken.ThrowIfCancellationRequested();
         var checks = EvaluateAllChecks(config, network, processes, includeFullChecks);
-        return new ClaudeDamnReport(_clock.UtcNow, checks, network, processes);
+        var desktop = new ClaudeDamnReport(_clock.UtcNow, checks, network, processes);
+        if (cliTask is null) return desktop;
+        var cli = await cliTask;
+        return desktop with
+        {
+            Cli = new(desktop.ObservedAt,
+                [cli.Checks[0], .. checks.Where(check => !DesktopOnlyChecks.Contains(check.Id)), cli.Checks[1]],
+                cli.Network, cli.Processes)
+        };
+    }
+
+    private async Task<(List<CheckResult> Checks, NetworkSnapshot Network, IReadOnlyList<ProcessInfo> Processes)>
+        SampleCliAsync(ClaudeDamnConfig config, NetworkSnapshot shared, CancellationToken cancellationToken)
+    {
+        var (listed, table, internalPairs, at) = await Task.Run(() =>
+        {
+            IReadOnlyList<ProcessInfo>? tree = null;
+            try
+            {
+                tree = _processInspector.FindCliProcessTree();
+                var now = _clock.UtcNow;
+                var sample = _probe.CaptureConnections(tree, now);
+                return (tree, sample.Table, sample.InternalPairs, now);
+            }
+            // A fault while sampling the CLI belongs to the CLI. It must not fail the cycle that also judges Desktop.
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                var now = _clock.UtcNow;
+                return (tree, new ConnectionTableEvidence([], [], new(false, now, ex.GetType().Name)), 0, now);
+            }
+        }, cancellationToken);
+        var processes = listed ?? [];
+        var network = shared with
+        {
+            TcpEndpoints = table.Tcp,
+            UdpEndpoints = table.Udp,
+            InternalSocketPairs = internalPairs,
+            ActiveConnections = table.Tcp.Select(t => $"{t.RemoteAddress}:{t.RemotePort}").ToArray(),
+            Observations = new Dictionary<string, CollectionObservation>(
+                shared.Observations ?? new Dictionary<string, CollectionObservation>())
+            {
+                [ClaudeDamnCheckIds.ClaudeProcess] = new(listed is not null, at),
+                [ClaudeDamnCheckIds.ActiveConnections] = table.Observation
+            }
+        };
+        (network, processes) = await ConfirmConnectionsAsync(config, network, processes,
+            _processInspector.FindCliProcessTree, cancellationToken);
+        var issue = network.CliProtectionIssue ?? (listed is null ? "无法读取 Claude CLI 进程列表"
+            : processes.Any(p => p.UncoveredCli) ? "T3 Code 正在使用未纳入网关的 Claude CLI，请改用官方脚本或 npm 默认目录中的安装。"
+            : null);
+        var own = AttachEvidence(
+        [
+            Result(ClaudeDamnCheckIds.ClaudeProcess, "Claude CLI 进程", issue is null ? CheckStatus.Ok : CheckStatus.Fail,
+                issue is not null, issue ?? (processes.Count > 0 ? $"已识别 {processes.Count} 个进程" : "当前没有运行中的 Claude CLI 会话")),
+            EvaluateGatewayConnections(network, processes, "Claude CLI 连接")
+        ], config, network, processes);
+        return (own, network, processes);
     }
 
     /// <summary>
@@ -277,6 +415,7 @@ public sealed class ClaudeDamnCheckEngine
         ClaudeDamnConfig config,
         CancellationToken cancellationToken)
     {
+        checkId = ClaudeDamnCheckIds.BaseId(checkId);
         var processes = await Task.Run(_processInspector.FindClaudeProcessTree, cancellationToken);
         NetworkSnapshot network;
         if (_probe is ISingleCheckProbe singleProbe)
@@ -328,9 +467,7 @@ public sealed class ClaudeDamnCheckEngine
 
         network = await RecheckRoutingAsync(config, network, cancellationToken);
         network = await CheckGlobalTelemetryAsync(config, network, checkId == ClaudeDamnCheckIds.LiveRoutes, cancellationToken);
-        var evaluated = EvaluateAllChecks(config, network, processes, includeFullChecks: true);
-        cancellationToken.ThrowIfCancellationRequested();
-        return new ClaudeDamnReport(_clock.UtcNow, evaluated, network, processes);
+        return await BuildReportAsync(config, network, processes, includeFullChecks: true, cancellationToken);
     }
 
     private async Task<NetworkSnapshot> CheckGlobalTelemetryAsync(ClaudeDamnConfig config, NetworkSnapshot network,
@@ -436,7 +573,7 @@ public sealed class ClaudeDamnCheckEngine
             // These checks remain useful in independent mode, but they are
             // diagnostic only. The gateway/WFP evidence above is the launch
             // gate and must be the only source that can stop Claude here.
-            checks.Add(EvaluateIpConsistency(config, network) with { Blocking = false });
+            checks.Add(EvaluateIpConsistency(config, network, processes.Count > 0 || network.ClaudeUsageActive) with { Blocking = false });
             checks.Add(EvaluateTimezone(config, network) with { Blocking = false });
             checks.Add(EvaluateIpv6(config, network) with { Blocking = false });
             checks.Add(EvaluateWebRtc(config, network) with { Blocking = false });
@@ -490,7 +627,7 @@ public sealed class ClaudeDamnCheckEngine
             checks.Add(ClaudeEgress.Evaluate(config, network, _clock.UtcNow));
 
         // 6. IP Consistency + 48h drift (optional)
-        checks.Add(EvaluateIpConsistency(config, network));
+        checks.Add(EvaluateIpConsistency(config, network, processes.Count > 0));
 
         // 7. Timezone consistency (optional)
         checks.Add(EvaluateTimezone(config, network));
@@ -549,6 +686,10 @@ public sealed class ClaudeDamnCheckEngine
 
     private static CheckResult EvaluateEgressIp(ClaudeDamnConfig config, NetworkSnapshot network)
     {
+        if (!string.IsNullOrWhiteSpace(network.ExitIp) && !config.AllowsExitIp(network.ExitIp))
+            return Result(ClaudeDamnCheckIds.EgressIp, "出口 IP", CheckStatus.Fail, true,
+                $"当前出口 {network.ExitIp} 不在出口 IP 白名单内，已拒绝该出口");
+
         if (network.ProxyPathSkipped)
         {
             return Result(
@@ -594,6 +735,10 @@ public sealed class ClaudeDamnCheckEngine
                     $"系统代理({network.SystemProxyUri})出口={network.ExitIp}({network.ExitCountry})，但绕过代理的 TUN 路径未取得出口（{tunErr}）");
             }
 
+            if (!config.AllowsExitIp(network.TunDirectExitIp))
+                return Result(ClaudeDamnCheckIds.EgressIp, "出口 IP", CheckStatus.Fail, true,
+                    $"TUN 出口 {network.TunDirectExitIp} 不在出口 IP 白名单内");
+
             if ((string.Equals(network.TunDirectExitCountry, "CN", StringComparison.OrdinalIgnoreCase) &&
                  !string.Equals(config.ExpectedExitCountry, "CN", StringComparison.OrdinalIgnoreCase)) ||
                 !string.Equals(network.TunDirectExitCountry, network.ExitCountry, StringComparison.OrdinalIgnoreCase))
@@ -632,18 +777,18 @@ public sealed class ClaudeDamnCheckEngine
             $"当前出口 {network.ExitIp}，国家 {network.ExitCountry}{sourceSuffix}");
     }
 
-    private static CheckResult EvaluateGatewayConnections(NetworkSnapshot network, IReadOnlyList<ProcessInfo> processes)
+    private static CheckResult EvaluateGatewayConnections(NetworkSnapshot network, IReadOnlyList<ProcessInfo> processes,
+        string title = "独立网关连接")
     {
         const string id = ClaudeDamnCheckIds.ActiveConnections;
-        const string title = "独立网关连接";
         if (!Collected(network, id) || network.TcpEndpoints is not { } endpoints)
             return Result(id, title, CheckStatus.Fail, true, "连接信息采集失败，无法确认 Claude 的连接是否都经过独立网关。请重新自检")
                 with { Evidence = new Dictionary<string, string> { ["unexpected"] = "unknown" } };
 
         var unexpectedEndpoints = endpoints
-            .Where(e => e.RemoteAddress != "127.0.0.1" || e.RemotePort != ClaudeDamnConfig.IndependentPort)
+            .Where(e => !e.UsesGateway)
             .ToArray();
-        var internalDetail = network.InternalSocketPairs > 0 ? $"，已核实进程内部回环通信 {network.InternalSocketPairs} 对" : "";
+        var internalDetail = network.InternalSocketPairs > 0 ? $"，已核实 Claude 进程树内部回环通信 {network.InternalSocketPairs} 对" : "";
         if (unexpectedEndpoints.Length == 0)
             return Result(id, title, CheckStatus.Ok, true, $"专用端口连接 {endpoints.Count} 条{internalDetail}");
 
@@ -658,6 +803,9 @@ public sealed class ClaudeDamnCheckEngine
             return "本机端口与入口不符";
         }
 
+        string? Owner(TransportEndpoint endpoint) =>
+            processes.FirstOrDefault(p => p.ProcessId == endpoint.ProcessId)?.Name;
+
         // BlockNotice uses the first line as a summary. Keep individual endpoints in the details.
         const int limit = 6;
         var gateway = $"127.0.0.1:{ClaudeDamnConfig.IndependentPort}";
@@ -668,12 +816,12 @@ public sealed class ClaudeDamnCheckEngine
         };
         foreach (var endpoint in unexpectedEndpoints.Take(limit))
         {
-            var name = processes.FirstOrDefault(p => p.ProcessId == endpoint.ProcessId)?.Name;
+            var name = Owner(endpoint);
             var owner = string.IsNullOrWhiteSpace(name) ? $"PID {endpoint.ProcessId}" : $"{name}（PID {endpoint.ProcessId}）";
             var port = endpoint.RemotePort > 0 ? $"TCP {endpoint.RemotePort}" : "目标端口未知";
-            var local = IPAddress.TryParse(endpoint.RemoteAddress, out var address) && IPAddress.IsLoopback(address);
-            var target = local ? $"{address} · {port}" : port;
-            lines.Add($"{owner} → {target}，{Mismatch(endpoint)}" + (local ? "，未能核实为进程内部通信" : ""));
+            var target = endpoint.IsLoopback ? $"{endpoint.RemoteAddress} · {port}" : port;
+            var peer = !endpoint.IsLoopback ? "" : endpoint.PeerName.Length > 0 ? $"，对端为 {endpoint.PeerName}" : "，未能核实对端程序";
+            lines.Add($"{owner} → {target}，{Mismatch(endpoint)}{peer}");
         }
         if (unexpectedEndpoints.Length > limit)
             lines.Add($"其余 {unexpectedEndpoints.Length - limit} 条未展开");
@@ -688,9 +836,25 @@ public sealed class ClaudeDamnCheckEngine
                     IPAddress.TryParse(t.RemoteAddress, out var ip) && !IPAddress.IsLoopback(ip)).ToString(),
                 ["loopback_count"] = unexpectedEndpoints.Count(t =>
                     IPAddress.TryParse(t.RemoteAddress, out var ip) && IPAddress.IsLoopback(ip)).ToString(),
+                ["unexpected_sources"] = string.Join(",", unexpectedEndpoints
+                    .Select(t => ConnectionSource(t, Owner(t))).Distinct().Take(limit)),
                 ["gateway_endpoint"] = gateway
             }
         };
+    }
+
+    // Program names and the target port, for the log. Never an address, PID or path.
+    private static string ConnectionSource(TransportEndpoint endpoint, string? owner)
+    {
+        static string Safe(string? name)
+        {
+            var text = string.Concat((name ?? "").Take(40).Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' ? c : '_'));
+            return text.Length > 0 ? text : "unknown";
+        }
+
+        var side = endpoint.IsLoopback ? "local" : IPAddress.TryParse(endpoint.RemoteAddress, out _) ? "remote" : "unknown";
+        var peer = endpoint.PeerName.Length > 0 ? $"({Safe(endpoint.PeerName)})" : "";
+        return $"{Safe(owner)}>{side}:{endpoint.RemotePort}{peer}";
     }
 
     private static CheckResult EvaluateActiveConnections(ClaudeDamnConfig config, NetworkSnapshot network)
@@ -890,39 +1054,27 @@ public sealed class ClaudeDamnCheckEngine
         host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
         (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip));
 
-    private CheckResult EvaluateIpConsistency(ClaudeDamnConfig config, NetworkSnapshot network)
+    private static CheckResult EvaluateIpConsistency(ClaudeDamnConfig config, NetworkSnapshot network, bool running)
     {
-        if (config.IsCheckDisabled(ClaudeDamnCheckIds.IpConsistency))
+        const string id = ClaudeDamnCheckIds.IpConsistency;
+        const string title = "出口 IP 稳定性";
+        if (config.IsCheckDisabled(id)) return Skipped(id, title);
+        if (!running || network.ProxyPathSkipped || network.LocalPolicyPending ||
+            network.IpDriftCount48h == 0 || string.IsNullOrWhiteSpace(network.ExitIp))
+            return new(id, title, CheckStatus.Skip, false,
+                running ? "等待 Claude 运行期间的有效出口采样" : "Claude 未运行，本次不记录出口 IP",
+                new Dictionary<string, string> { ["collection_state"] = "not-provided" });
+
+        var changed = network.PreviousExitIp.Length > 0 && network.PreviousExitIp != network.ExitIp;
+        var detail = $"48h 内 Claude 使用了 {network.IpDriftCount48h} 个出口 IP";
+        if (changed) detail += $"，{network.PreviousExitIp} → {network.ExitIp}";
+        var warn = changed || network.IpDriftCount48h >= 3;
+        if (config.ExitIpAllowlistEnabled && config.AllowsExitIp(network.ExitIp))
         {
-            return Skipped(ClaudeDamnCheckIds.IpConsistency, "出口 IP 稳定性");
+            detail += "，当前出口在白名单内";
+            warn = false;
         }
-
-        var previousIp = !string.IsNullOrWhiteSpace(network.PreviousExitIp)
-            ? network.PreviousExitIp
-            : _lastExitIp;
-
-        var status = CheckStatus.Ok;
-        var detail = "首次记录出口 IP";
-        if (!string.IsNullOrWhiteSpace(previousIp) && !string.IsNullOrWhiteSpace(network.ExitIp))
-        {
-            status = string.Equals(previousIp, network.ExitIp, StringComparison.OrdinalIgnoreCase)
-                ? CheckStatus.Ok
-                : CheckStatus.Warn;
-            detail = $"{previousIp} → {network.ExitIp}";
-        }
-
-        if (network.IpDriftCount48h >= 3)
-        {
-            status = CheckStatus.Warn;
-            detail += $"；48h 内出口 IP 出现 {network.IpDriftCount48h} 个不同地址，建议固定节点";
-        }
-
-        if (!string.IsNullOrWhiteSpace(network.ExitIp))
-        {
-            _lastExitIp = network.ExitIp;
-        }
-
-        return Result(ClaudeDamnCheckIds.IpConsistency, "出口 IP 稳定性", status, config.BlockOnWarning, detail);
+        return Result(id, title, warn ? CheckStatus.Warn : CheckStatus.Ok, config.BlockOnWarning, detail);
     }
 
     private static CheckResult EvaluateTimezone(ClaudeDamnConfig config, NetworkSnapshot network)
@@ -1058,6 +1210,9 @@ public sealed class ClaudeDamnCheckEngine
 
     private static CheckResult EvaluateIpv6(ClaudeDamnConfig config, NetworkSnapshot network)
     {
+        if (config.ExitIpAllowlistEnabled && !string.IsNullOrWhiteSpace(network.ExitIpv6))
+            return Result(ClaudeDamnCheckIds.Ipv6, "IPv6 出口", CheckStatus.Fail, true,
+                "出口 IP 白名单仅允许指定的 IPv4，检测到额外的公网 IPv6 出口");
         if (config.ClaudeRoutingEnabled && !string.IsNullOrWhiteSpace(network.ExitIpv6))
             return Result(ClaudeDamnCheckIds.Ipv6, "IPv6 出口", CheckStatus.Fail, true,
                 "指定 IPv4 出口模式下仍探测到公网 IPv6 出口");
@@ -1681,6 +1836,7 @@ public sealed class ClaudeDamnCheckEngine
 
     internal static bool IsExpectedExit(string ip, string country, ClaudeDamnConfig config)
     {
+        if (!config.AllowsExitIp(ip)) return false;
         if (string.Equals(country, "CN", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(config.ExpectedExitCountry, "CN", StringComparison.OrdinalIgnoreCase))
         {
@@ -1759,6 +1915,13 @@ public sealed class ClaudeDamnCheckEngine
                         break;
                     case ClaudeDamnCheckIds.EgressIp:
                         ev["ip"] = network.ExitIp;
+                        if (config.ExitIpAllowlistEnabled)
+                        {
+                            ev["exit_allowlist"] = string.IsNullOrWhiteSpace(network.ExitIp) ? "未取得出口"
+                                : config.AllowsExitIp(network.ExitIp) ? "已匹配" : "未匹配";
+                            if (check.Detail.Contains("白名单", StringComparison.Ordinal))
+                                ev["next_step"] = "请切换到白名单内的节点，或在设置的「出口与地区」中核实并修改白名单，然后完整复检。";
+                        }
                         ev["country"] = network.ExitCountry;
                         ev["source"] = network.ExitIpSource;
                         ev["system_proxy"] = network.SystemProxyConfigured ? "true" : "false";
@@ -1770,6 +1933,7 @@ public sealed class ClaudeDamnCheckEngine
                         }
                         break;
                     case ClaudeDamnCheckIds.IpConsistency:
+                        ev["ip"] = network.ExitIp;
                         ev["previous_ip"] = network.PreviousExitIp;
                         ev["drift_48h"] = network.IpDriftCount48h.ToString();
                         break;

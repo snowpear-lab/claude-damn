@@ -46,6 +46,8 @@
 
 只想接管 Claude Desktop 时，使用[独立网关与流量路径](docs/Claude独立网关.md)。在状态页启用后，WFP 仅放行 Claude 到专用代理端口的 TCP 连接，其他应用保持原有路由和 DNS。UDP、QUIC 及不使用代理的连接会被阻断。流量卡实时显示双向速率、连接、耗时和失败事件。终端或 T3 Code 里另装的 Claude CLI 可[单独接入](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code)，默认关闭。
 
+首页点击「接入 T3 Code」可配置独立 CLI。Desktop 和 CLI 分别检查连接、阻断和恢复。终端与 T3 Code 的独立 Claude 会话算作一端，共用的出口异常可能影响两端。升级时请同步更新并重启管理员助手。
+
 独立网关对本机上游要求 Clash 实时控制器可用。切到直连、代理组指向 DIRECT 或无法核验时，网关暂停转发并关闭旧连接。建议使用 Clash 全局模式并选择代理节点。配置和切换时的限制见[直连防护](docs/Claude独立网关.md#clash-直连防护)。
 
 可选的 [Claude Desktop 托管网关](docs/托管网关.md) 由 Helper 启动专用 sing-box TUN，将受保护应用的 TCP、UDP 和 DNS 统一交给可信 SOCKS5 上游。默认关闭。**启用会更改系统默认路由和 DNS，影响其他应用。** 安装、启停、双栈设置与故障恢复见网关说明。
@@ -69,7 +71,7 @@
 - **目标最佳路由与证据时效**：用具体探测目标及活动连接的 Windows 最佳路由识别拆分默认路由与更具体的物理旁路（自动排除回环/私网/链路本地连接并保留 `198.18.*` 与公网目标，TUN 仅配 ULA IPv6 时不误判阻断），HTTP 直连探针在建连前验证路径。网络上下文变化触发完整检查；相同网卡的出口基线最多 **60 秒** 刷新。每项 `Evidence` 标明实际观测时间 `observed_at`、缓存状态 `cached` 与采集错误 `collection_error`，采集失败或空表不再冒充通过。
 - **策略与可选检查 *(支持真单项复检、按项关闭为 `Skip`、可选失败降级为 `Warn`)***：
   - Claude 进程树与活动双栈连接端口策略（放行 TCP `443` 与本机回环，非 443 远端端口告警）
-  - 出口 IP 稳定性与 48 小时漂移记录（`iphistory.log`）
+  - 仅在 Claude 运行时统计过去 48 小时的出口 IP（`claude-usage-ips.log`）
   - 真实 `claude.ai` DNS 解析与 Fake-IP 隧道核验
   - 原生 STUN UDP（`stun.cloudflare.com`、`stun.l.google.com`、`stun.miwifi.com`、`stun.chat.bilibili.com`）+ 内置 WebView2 浏览器 ICE 双层 WebRTC 检测（支持 `proxy` / `reject` 策略；确认非 VPN 公网泄露**永不降级**）
   - 出口时区自动同步与退出恢复 + 系统 Locale + Claude 客户端 `config.json` 语言检查
@@ -150,8 +152,8 @@ flowchart TB
 | 2 | `proxy-client` | 代理客户端 | 5 秒 | **硬检查** | 目标或自动识别客户端在线；失败阻断并跳过全部外网探针 |
 | 3 | `vpn-adapter` | VPN/TUN 网卡 | 5 秒 | **硬检查** | 虚拟网卡 `Up` 且有非 APIPA IPv4；失败阻断并跳过外网探针 |
 | 4 | `default-route` | 目标最佳路由 | 5 秒 | **硬检查** | 探测目标及 Claude 活动连接最佳路由均经 TUN（兼容拆分默认路由）；旁路或读取失败阻断 |
-| 5 | `egress-ip` | 出口 IP | ≤ 60 秒 / 变化 | **硬检查** | 非 `CN`、匹配目标国家，且系统代理与直连 TUN 路径出口一致 |
-| 6 | `ip-consistency` | 出口 IP 稳定性 | 30 分钟 / 手动 | 可选 | 与上次一致且 48h 内不同出口 &lt; 3 个（异常记 `Warn`） |
+| 5 | `egress-ip` | 出口 IP | ≤ 60 秒 / 变化 | **硬检查** | 非 `CN`、匹配目标国家、固定 IP 及已启用的出口 IP 白名单，且系统代理与直连 TUN 路径出口一致 |
+| 6 | `ip-consistency` | 出口 IP 稳定性 | 运行期间采样 | 可选 | 切换出口或 48 小时内出现至少 3 个出口时提醒。启用白名单后，名单内切换免提醒 |
 | 7 | `timezone` | 时区一致性 | 启动 / 30 分钟 | 可选 | Windows 时区匹配出口 IANA 映射，退出/卸载自动恢复原时区 |
 | 8 | `locale` | 系统地区 Locale | 30 分钟 / 手动 | 可选 | `CurrentCulture.Name` 与目标 Locale 一致（不一致记 `Warn`） |
 | 9 | `dns` | DNS 解析 | 30 分钟 / 变化 | 可选 | 成功采集有效解析，Fake-IP TUN 匹配 `198.18.*`（空/失败记 `Unknown`） |

@@ -19,7 +19,8 @@ public static class EvidenceFreshness
     public static ClaudeDamnReport AfterFailedCheck(ClaudeDamnReport previous, long durationMs, bool timedOut) => previous with
     {
         Checks = previous.Checks.Select(check => MarkStale(check, timedOut)).ToArray(),
-        Network = previous.Network with { LastCycleDurationMs = durationMs, LastCycleTimedOut = timedOut }
+        Network = previous.Network with { LastCycleDurationMs = durationMs, LastCycleTimedOut = timedOut },
+        Cli = previous.Cli is { } cli ? AfterFailedCheck(cli, durationMs, timedOut) : null
     };
 
     public static ClaudeDamnReport AfterSingleCheckFailure(
@@ -29,6 +30,12 @@ public static class EvidenceFreshness
         bool timedOut)
     {
         var id = checkId.Trim().ToLowerInvariant();
+        if (ClaudeDamnCheckIds.IsCli(id))
+            return previous with
+            {
+                Cli = previous.Cli is { } side
+                    ? AfterSingleCheckFailure(side, ClaudeDamnCheckIds.BaseId(id), durationMs, timedOut) : null
+            };
         var gatewayPolicy = previous.Network.IndependentGateway != null &&
             id is ClaudeDamnCheckIds.WfpPolicy or ClaudeDamnCheckIds.HelperService or
                 ClaudeDamnCheckIds.FirewallReadiness or ClaudeDamnCheckIds.DefaultRoute or ClaudeDamnCheckIds.ProxyClient;
@@ -40,10 +47,13 @@ public static class EvidenceFreshness
                 string.Equals(check.Id, id, StringComparison.OrdinalIgnoreCase) ||
                 (reputation && ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id)) ||
                 (gatewayPolicy && (check.Id == ClaudeDamnCheckIds.Dns ||
-                    check.Id == ClaudeDamnCheckIds.TcpOnlyPolicy && check.Evidence.GetValueOrDefault("udp_source") == "gateway-wfp"))
+                    check.Evidence.GetValueOrDefault("udp_source") == "gateway-wfp"))
                     ? MarkStale(check, timedOut)
                     : check).ToArray(),
-            Network = previous.Network with { LastCycleDurationMs = durationMs, LastCycleTimedOut = timedOut }
+            Network = previous.Network with { LastCycleDurationMs = durationMs, LastCycleTimedOut = timedOut },
+            Cli = id is ClaudeDamnCheckIds.ClaudeProcess or ClaudeDamnCheckIds.ActiveConnections
+                ? previous.Cli
+                : previous.Cli is { } cli ? AfterSingleCheckFailure(cli, checkId, durationMs, timedOut) : null
         };
     }
 

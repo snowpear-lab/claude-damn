@@ -12,11 +12,12 @@ public sealed class WindowsProcessInspector : IProcessInspector
 {
     public IReadOnlyList<ProcessInfo> FindClaudeProcessTree() => FindTree([]);
 
-    // Only gateway authorization includes the standalone CLI. Account switching and launch
-    // checks keep using the Desktop tree, so they never close a session owned by another app.
+    // Gateway authorization joins both groups, but only accepts explicitly covered paths.
     public IReadOnlyList<ProcessInfo> FindGatewayProcessTree(IReadOnlyList<string> cliPaths) => FindTree(cliPaths);
 
-    private static IReadOnlyList<ProcessInfo> FindTree(IReadOnlyList<string> cliPaths)
+    public IReadOnlyList<ProcessInfo> FindCliProcessTree() => FindTree(ClaudeCliLauncher.InstalledPaths(), cliOnly: true);
+
+    private static IReadOnlyList<ProcessInfo> FindTree(IReadOnlyList<string> cliPaths, bool cliOnly = false)
     {
         var rawEntries = ProcessSnapshot.ReadRawEntries();
         if (rawEntries.Count == 0)
@@ -27,21 +28,104 @@ public sealed class WindowsProcessInspector : IProcessInspector
         var currentSid = OperatingSystem.IsWindows()
             ? WindowsIdentity.GetCurrent().User?.Value ?? string.Empty
             : string.Empty;
-        return FilterClaudeTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths);
+        return cliOnly
+            ? FilterCliTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths)
+            : FilterClaudeTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths);
+    }
+
+    // The CLI side: standalone installs plus every claude.exe below T3 Code, with their children.
+    // Whatever the Desktop tree already holds stays there, so closing one side never closes the other.
+    internal static IReadOnlyList<ProcessInfo> FilterCliTree(
+        IReadOnlyList<RawProcessEntry> entries,
+        Func<int, (string Path, string Sid)> inspector,
+        string currentSid,
+        IReadOnlyList<string> cliPaths)
+    {
+        var inspected = new Dictionary<int, (string Path, string Sid)>();
+        (string Path, string Sid) Inspect(int pid) =>
+            inspected.TryGetValue(pid, out var known) ? known : inspected[pid] = inspector(pid);
+        var desktop = FilterClaudeTree(entries, Inspect, currentSid).Select(process => process.ProcessId).ToHashSet();
+        return FilterClaudeTree(entries, Inspect, currentSid, cliPaths, includeT3Code: true)
+            .Where(process => !desktop.Contains(process.ProcessId))
+            .Select(process => IsClaudeName(process.Name) && !string.IsNullOrEmpty(process.Path) &&
+                !cliPaths.Contains(process.Path, StringComparer.OrdinalIgnoreCase)
+                    ? process with { UncoveredCli = true } : process).ToArray();
+    }
+
+    /// <summary>True when <paramref name="process"/> is a Desktop executable or runs below one.</summary>
+    public static bool BelongsToDesktop(ProcessInfo process, IReadOnlyList<ProcessInfo> tree)
+    {
+        // Parent IDs can be reused and form a loop, so the walk is bounded by the tree size.
+        for (var depth = 0; depth < tree.Count; depth++)
+        {
+            if (IsClaudeName(process.Name) && IsClaudePath(process.Path)) return true;
+            if (tree.FirstOrDefault(p => p.ProcessId == process.ParentProcessId) is not { } parent) return false;
+            process = parent;
+        }
+        return false;
+    }
+
+    private static bool IsClaudeName(string name) =>
+        name.Equals("Claude", StringComparison.OrdinalIgnoreCase) || name.Equals("Claude.exe", StringComparison.OrdinalIgnoreCase);
+
+    // Protect the host, its other providers and the guard, even if launched by a monitored session.
+    private static bool IsGuard(string name) =>
+        T3CodeLauncher.IsHostName(name) ||
+        name.Equals(InstallationIdentity.Id + ".App.exe", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals(InstallationIdentity.HelperFile, StringComparison.OrdinalIgnoreCase);
+
+    // Pin the process before checking the live owner and image. Never recursively kill a host
+    // (or the Desktop it opened) when the other group is blocked.
+    public static bool TryTerminateOwned(ProcessInfo expected)
+    {
+        if (expected.ProcessId <= 4 || expected.ProcessId == Environment.ProcessId || IsGuard(expected.Name) ||
+            string.IsNullOrWhiteSpace(expected.Path) || string.IsNullOrWhiteSpace(expected.UserSid)) return false;
+        try
+        {
+            using var current = WindowsIdentity.GetCurrent();
+            if (current.User?.Value != expected.UserSid) return false;
+            using var process = Process.GetProcessById(expected.ProcessId);
+            _ = process.SafeHandle;
+            if (ProcessSnapshot.InspectProcess(expected.ProcessId) != (expected.Path, expected.UserSid)) return false;
+            process.Kill();
+            return true;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or
+            System.ComponentModel.Win32Exception or NotSupportedException) { return false; }
+    }
+
+    // Covers "T3 Code.exe" and the channel builds such as "T3 Code (Beta).exe".
+    private static bool RunsUnderT3Code(RawProcessEntry entry, IReadOnlyList<RawProcessEntry> entries)
+    {
+        for (var depth = 0; depth < 32; depth++)
+        {
+            var parent = entries.FirstOrDefault(e => e.ProcessId == entry.ParentProcessId);
+            if (parent.ProcessId == 0 || parent.ProcessId == entry.ProcessId) return false;
+            if (T3CodeLauncher.IsHostName(parent.Name)) return true;
+            entry = parent;
+        }
+        return false;
     }
 
     internal static IReadOnlyList<ProcessInfo> FilterClaudeTree(
         IReadOnlyList<RawProcessEntry> entries,
         Func<int, (string Path, string Sid)> inspector,
         string currentSid,
-        IReadOnlyList<string>? cliPaths = null)
+        IReadOnlyList<string>? cliPaths = null,
+        bool includeT3Code = false)
     {
+        // An exiting process has no readable path. T3 Code starts many short CLI probes, and one
+        // that is just exiting must not be reported as a running Desktop.
+        bool IsRoot(RawProcessEntry entry, string path) =>
+            IsClaudePath(path) && !(string.IsNullOrWhiteSpace(path) && RunsUnderT3Code(entry, entries)) ||
+            cliPaths?.Contains(path, StringComparer.OrdinalIgnoreCase) == true ||
+            includeT3Code && RunsUnderT3Code(entry, entries);
+
         // Phase 1: Pure in-memory filter on process name + parent-child graph (zero OpenProcess syscalls on unrelated PIDs)
         var candidateRoots = new List<RawProcessEntry>();
         foreach (var entry in entries)
         {
-            if (entry.Name.Equals("Claude", StringComparison.OrdinalIgnoreCase) ||
-                entry.Name.Equals("Claude.exe", StringComparison.OrdinalIgnoreCase))
+            if (IsClaudeName(entry.Name))
             {
                 candidateRoots.Add(entry);
             }
@@ -58,8 +142,7 @@ public sealed class WindowsProcessInspector : IProcessInspector
         {
             var inspected = inspector(root.ProcessId);
             inspectedCache[root.ProcessId] = inspected;
-            if ((IsClaudePath(inspected.Path) ||
-                 cliPaths?.Contains(inspected.Path, StringComparer.OrdinalIgnoreCase) == true) &&
+            if (IsRoot(root, inspected.Path) &&
                 (string.IsNullOrEmpty(inspected.Sid) ||
                  string.IsNullOrEmpty(currentSid) ||
                  string.Equals(inspected.Sid, currentSid, StringComparison.OrdinalIgnoreCase)))
@@ -80,7 +163,8 @@ public sealed class WindowsProcessInspector : IProcessInspector
             changed = false;
             foreach (var entry in entries)
             {
-                if (treeIds.Contains(entry.ParentProcessId) && treeIds.Add(entry.ProcessId))
+                if (treeIds.Contains(entry.ParentProcessId) && !IsGuard(entry.Name) &&
+                    treeIds.Add(entry.ProcessId))
                 {
                     changed = true;
                 }

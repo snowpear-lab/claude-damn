@@ -105,7 +105,8 @@ internal static class GatewayLatencyTests
                 _ => count++ == 0 ? Task.FromResult(Good) : throw failure);
             await failing.ProbeAsync();
             var result = await failing.ProbeAsync();
-            check(!result.Ready && !result.Rechecking && count == 1 + attempts && !result.Detail.Contains("sensitive"),
+            check(!result.Ready && !result.Rechecking && count == 1 + attempts && !result.Detail.Contains("sensitive") &&
+                result.Recoverable == (attempts == 2),
                 $"bounded retry only for transient errors: {failure.GetType().Name}");
         }
 

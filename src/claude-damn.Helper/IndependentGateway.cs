@@ -11,7 +11,8 @@ internal sealed class IndependentGateway : IDisposable
 {
     private readonly TcpListener _listener;
     private readonly GatewayProfile _upstream;
-    internal enum ClientKind { Denied, Claude, GitHttps }
+    // The Cli kinds are the standalone CLI (T3 Code). They can be cut without touching Desktop.
+    internal enum ClientKind { Denied, Claude, GitHttps, Cli, CliGitHttps }
     private readonly Func<IPEndPoint, ClientKind> _authorize;
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(128);
@@ -19,12 +20,18 @@ internal sealed class IndependentGateway : IDisposable
     // Several short connections can evict the failure between two UI polls.
     private GatewayEvent? _lastFailure;
     private readonly HashSet<int> _clientPorts = new();
+    private readonly HashSet<int> _cliPorts = new();
+    // Ends the CLI's streams only. Desktop streams, the session and its health stay as they are.
+    private CancellationTokenSource _cliTraffic = new();
+    private bool _cliBlocked;
+    internal bool CliBlocked { get { lock (_events) return _cliBlocked; } }
     private readonly Task _accept;
     private Guid _session = Guid.NewGuid();
     private readonly SemaphoreSlim _probing = new(1);
     private readonly Func<CancellationToken, Task<GatewayHealth>>? _testProbe;
     private readonly GatewayRouteCheck? _checkRoute;
     private GatewayHealth _health;
+    internal Func<ClaudeDamnConfig>? ReadExitPolicy { get; init; }
     private CancellationTokenSource? _traffic;
     private bool _statusPending;
     private int _reconnects;
@@ -47,6 +54,7 @@ internal sealed class IndependentGateway : IDisposable
         _upstream = upstream;
         _authorize = authorize;
         _testProbe = testProbe;
+        if (testProbe == null) ReadExitPolicy = new ClaudeDamnConfigStore().Load;
         _checkRoute = checkRoute ?? (testProbe == null ? ClashInspector.GatewayGuard(upstream) : null);
         _health = new(false, "正在验证上游出口", Session: _session);
         _listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
@@ -72,15 +80,20 @@ internal sealed class IndependentGateway : IDisposable
             var tree = new WindowsProcessInspector().FindGatewayProcessTree(current.GatewayCliPaths);
             var owner = new NativeNetworkEvidence().GatewayClient(tree, peer.Port, ClaudeDamnConfig.IndependentPort);
             if (owner == null || owner.UserSid != sid) return ClientKind.Denied;
-            if (current.GatewayPaths.Contains(owner.Path, StringComparer.OrdinalIgnoreCase)) return ClientKind.Claude;
+            var cli = !WindowsProcessInspector.BelongsToDesktop(owner, tree);
+            if (current.GatewayPaths.Contains(owner.Path, StringComparer.OrdinalIgnoreCase))
+                return cli ? ClientKind.Cli : ClientKind.Claude;
             var roots = current.ExecutablePaths.Concat(current.GatewayCliPaths).ToArray();
-            return ClaudeGit.IsHttpsChild(owner, tree, roots) ? ClientKind.GitHttps : ClientKind.Denied;
+            if (!ClaudeGit.IsHttpsChild(owner, tree, roots)) return ClientKind.Denied;
+            return cli ? ClientKind.CliGitHttps : ClientKind.GitHttps;
         }
         var relay = new IndependentGateway(profile, Authorize, ClaudeDamnConfig.IndependentPort);
         try
         {
             relay._permit = WfpNetworkPolicy.OpenGatewayPermit(install);
             relay._managesPermit = true;
+            // Nothing is forwarded before the first probe, so a restart cannot reopen a cut CLI.
+            relay.BlockCli(new ClaudeDamnStateStore().Load().CliBlocked);
             relay.StartMonitoring(TimeSpan.FromSeconds(5));
             return relay;
         }
@@ -212,12 +225,12 @@ internal sealed class IndependentGateway : IDisposable
         string Value(string name) => trace.Split('\n').FirstOrDefault(s => s.StartsWith(name + "="))?.Split('=')[1].Trim() ?? "";
         var ip = Value("ip");
         var country = Value("loc");
-        var config = new ClaudeDamnConfigStore().Load();
+        var config = ReadExitPolicy!();
         var result = new GatewayHealth(true, "仅允许 Claude 访问本机专用 TCP 端口", ip, country, CheckedAt: checkedAt);
         if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
             config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || config.BlockDesktopTelemetry || !Verified())
             return new(false, "独立网关配置或 WFP 绑定未通过复核");
-        if (!result.MatchesPolicy(config)) return new(false, "上游未返回符合出口策略的公网 IPv4", ip, country);
+        if (!result.MatchesPolicy(config)) return new(false, result.ExitPolicyError(config), ip, country);
         if (config.IsCheckDisabled(ClaudeDamnCheckIds.Dns)) return result;
         // Heartbeats must not cause repeated requests to Claude or refresh old evidence.
         if (heartbeat)
@@ -235,7 +248,33 @@ internal sealed class IndependentGateway : IDisposable
     internal void StartMonitoring(TimeSpan interval)
     {
         _ = MonitorAsync(interval);
-        if (_checkRoute != null) _ = WatchRouteAsync(_stop.Token);
+        if (_checkRoute != null || ReadExitPolicy != null) _ = WatchRouteAsync(_stop.Token);
+    }
+
+    private GatewayHealth ApplyExitPolicy(GatewayHealth health)
+    {
+        if (!health.Ready || ReadExitPolicy == null) return health;
+        var config = ReadExitPolicy();
+        if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
+            config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || config.BlockDesktopTelemetry)
+            return new(false, "独立网关配置未通过复核，已暂停转发");
+        if (!health.MatchesPolicy(config))
+            return new(false, health.ExitPolicyError(config), health.Ip, health.Country);
+        if (config.ExitIpAllowlistEnabled && !health.IsFresh(DateTimeOffset.UtcNow))
+            return new(false, "出口 IP 白名单核验已过期，已暂停转发");
+        return health with { SupportsExitIpAllowlist = true };
+    }
+
+    // Revoke existing streams on policy edits even during probe backoff.
+    internal bool RevalidateExit()
+    {
+        GatewayHealth current;
+        lock (_events) current = _health;
+        if (!current.Ready) return false;
+        var verified = ApplyExitPolicy(current);
+        if (verified.Ready) return true;
+        UpdateHealth(current.Session, verified with { CheckedAt = DateTimeOffset.UtcNow });
+        return false;
     }
 
     // Keep this independent of potentially slow HTTPS probes and reconnect backoff.
@@ -252,7 +291,9 @@ internal sealed class IndependentGateway : IDisposable
                     if (_traffic == null) continue;
                     session = _session;
                 }
-                try { await _checkRoute!(GatewayDomainProbe.Host, token); }
+                // Private upstreams have no local Clash controller, but still enforce the exit policy.
+                if (!RevalidateExit() || _checkRoute == null) continue;
+                try { await _checkRoute(GatewayDomainProbe.Host, token); }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
                     BlockRoute(session, ex);
@@ -389,8 +430,10 @@ internal sealed class IndependentGateway : IDisposable
             };
             var label = stage switch { ProbeStage.Exit => "出口 IP 探测", ProbeStage.Handshake => "SOCKS5 上游握手", _ => "Clash 路径核验" };
             result = new(false, $"{label}{reason}，已暂停转发" + (recheck ? "并重新核验" : ""))
-                { Rechecking = recheck };
+                { Rechecking = recheck, Recoverable = transient };
         }
+        // Policy may have changed while the domain or route probe was in flight.
+        result = ApplyExitPolicy(result);
         return UpdateHealth(current.Session, result with
         {
             CheckedAt = result.CheckedAt ?? DateTimeOffset.UtcNow,
@@ -438,6 +481,7 @@ internal sealed class IndependentGateway : IDisposable
                 previous = _traffic;
                 _traffic = null;
                 _clientPorts.Clear();
+                _cliPorts.Clear();
                 _session = Guid.NewGuid();
             }
             if (result.Ready && _traffic == null)
@@ -459,12 +503,31 @@ internal sealed class IndependentGateway : IDisposable
         return result;
     }
 
+    /// <summary>Ends every CLI stream and refuses new ones until it is called again with false.</summary>
+    internal void BlockCli(bool blocked)
+    {
+        CancellationTokenSource? previous = null;
+        lock (_events)
+        {
+            if (_cliBlocked == blocked) return;
+            _cliBlocked = blocked;
+            if (blocked)
+            {
+                previous = _cliTraffic;
+                _cliTraffic = new();
+            }
+        }
+        previous?.Cancel();
+        previous?.Dispose();
+    }
+
     public GatewayFlow Snapshot()
     {
         lock (_events)
             return new(_session, DateTimeOffset.UtcNow, _attempts, _clientPorts.Count, _connected, _errors,
                 Interlocked.Read(ref _upload), Interlocked.Read(ref _download), _latency, _events.Reverse().ToArray(),
-                $"{_upstream.Server}:{_upstream.Port}", _health, _reconnects, _clientPorts.ToArray(), _lastFailure);
+                $"{_upstream.Server}:{_upstream.Port}", _health, _reconnects, _clientPorts.ToArray(), _lastFailure,
+                _cliPorts.ToArray(), _cliBlocked);
     }
 
     // Call under the same lock as the health or active-port change. A snapshot must
@@ -506,7 +569,8 @@ internal sealed class IndependentGateway : IDisposable
                     try
                     {
                         var kind = _authorize((IPEndPoint)client.Client.RemoteEndPoint!);
-                        if (kind != ClientKind.Denied) await RelayAsync(client, permit, kind, acceptedAt);
+                        if (kind != ClientKind.Denied && RevalidateExit())
+                            await RelayAsync(client, permit, kind, acceptedAt);
                     }
                     catch (Exception) { /* Reject clients whose ownership could not be established. */ }
                     finally { _slots.Release(); }
@@ -600,6 +664,11 @@ internal sealed class IndependentGateway : IDisposable
 
     private sealed class TransferException(string reason) : IOException(reason);
 
+    // The upstream could not be reached. A malformed or refused SOCKS5 reply is not a network fault.
+    internal static bool IsNetworkFault(Exception error) =>
+        error is SocketException or OperationCanceledException or EndOfStreamException ||
+        error.InnerException is SocketException;
+
     internal static string ConnectionError(Exception error, string side)
     {
         var socket = error as SocketException ?? error.InnerException as SocketException;
@@ -625,9 +694,14 @@ internal sealed class IndependentGateway : IDisposable
         long id;
         var sourcePort = ((IPEndPoint)local.Client.RemoteEndPoint!).Port;
         Guid session;
+        var cli = kind is ClientKind.Cli or ClientKind.CliGitHttps;
+        var git = kind is ClientKind.GitHttps or ClientKind.CliGitHttps;
+        // Never cancelled for Desktop.
+        CancellationToken cut = default;
         lock (_events)
         {
-            if (_traffic?.Token != shutdown) return;
+            if (_traffic?.Token != shutdown || cli && _cliBlocked) return;
+            if (cli) cut = _cliTraffic.Token;
             session = _session;
             id = ++_attempts;
         }
@@ -641,7 +715,7 @@ internal sealed class IndependentGateway : IDisposable
         var established = false;
         var negotiatingUpstream = false;
         using var remote = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown, cut);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
         try
@@ -650,7 +724,7 @@ internal sealed class IndependentGateway : IDisposable
             var front = local.GetStream();
             var hello = await ReadAsync(front, 2, token);
             var http = hello[0] == 'C' && hello[1] == 'O';
-            if (kind == ClientKind.GitHttps && !http)
+            if (git && !http)
             {
                 stage = "策略拒绝";
                 reason = "Git 仅允许 HTTPS 隧道";
@@ -677,7 +751,7 @@ internal sealed class IndependentGateway : IDisposable
                 address = head is [5, 1, 0, _] && (head[3] != 4 || _upstream.ForwardIpv6)
                     ? await AddressAsync(front, head[3], token) : [];
             }
-            if (kind == ClientKind.GitHttps && (address[^2] != 1 || address[^1] != 187))
+            if (git && (address[^2] != 1 || address[^1] != 187))
             {
                 stage = "策略拒绝";
                 reason = "Git 仅允许 TCP 443";
@@ -692,7 +766,7 @@ internal sealed class IndependentGateway : IDisposable
                     : new byte[] { 5, 7, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
                 throw new InvalidDataException();
             }
-            target = (kind == ClientKind.GitHttps ? "Git · " : "") +
+            target = (git ? "Git · " : "") +
                 (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + (address[^2] * 256 + address[^1]);
             lock (_events)
             {
@@ -728,10 +802,11 @@ internal sealed class IndependentGateway : IDisposable
             var ms = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             lock (_events)
             {
-                if (_session != session) return;
+                if (_session != session || cli && _cliTraffic.Token != cut) return;
                 _connected++;
                 _latency = ms;
                 _clientPorts.Add(sourcePort);
+                if (cli) _cliPorts.Add(sourcePort);
                 Record(Event("已连接", ms));
             }
             established = true;
@@ -754,20 +829,21 @@ internal sealed class IndependentGateway : IDisposable
             }
             completed = Event("已结束");
         }
+        // A cut CLI stream says nothing about the upstream, so it must not pause Desktop.
         catch (GatewayRouteException ex)
         {
-            if (shutdown.IsCancellationRequested) return;
+            if (shutdown.IsCancellationRequested || cut.IsCancellationRequested) return;
             BlockRoute(session, ex, Event("上游策略阻断", reason: ex.Message));
         }
         catch (Exception error)
         {
-            if (!shutdown.IsCancellationRequested)
+            if (!shutdown.IsCancellationRequested && !cut.IsCancellationRequested)
             {
                 if (reason.Length == 0)
                     reason = error is TransferException transfer ? transfer.Message : ConnectionError(error, side);
                 var failure = Event(stage, reason: reason);
                 if (negotiatingUpstream)
-                    UpdateHealth(session, new(false, reason, CheckedAt: failure.At), failure);
+                    UpdateHealth(session, new(false, reason, CheckedAt: failure.At) { Recoverable = IsNetworkFault(error) }, failure);
                 else completed = failure;
             }
         }
@@ -777,7 +853,11 @@ internal sealed class IndependentGateway : IDisposable
             {
                 if (_session == session)
                 {
-                    if (established) _clientPorts.Remove(sourcePort);
+                    if (established)
+                    {
+                        _clientPorts.Remove(sourcePort);
+                        _cliPorts.Remove(sourcePort);
+                    }
                     if (completed != null) Record(completed);
                 }
             }

@@ -89,6 +89,10 @@ public static class ClaudeDamnCheckIds
     public const string WebRtc = "webrtc";
     public const string LiveRoutes = "live-routes";
     public const string ActiveConnections = "active-connections";
+    public const string CliProcess = "cli-" + ClaudeProcess;
+    public const string CliConnections = "cli-" + ActiveConnections;
+    public static bool IsCli(string id) => id is CliProcess or CliConnections;
+    public static string BaseId(string id) => IsCli(id) ? id[4..] : id;
     public const string HelperService = "helper-service";
     public const string WfpPolicy = "wfp-policy";
     public const string FirewallReadiness = "firewall-readiness";
@@ -192,7 +196,11 @@ public sealed record ProcessInfo(
     int ParentProcessId,
     string Name,
     string Path,
-    string UserSid);
+    string UserSid)
+{
+    // T3 Code can select a custom binary. Finding it is not proof that WFP covers it.
+    public bool UncoveredCli { get; init; }
+}
 
 public sealed record StunResult(
     string Server,
@@ -265,8 +273,14 @@ public sealed record CollectionObservation(
     string Error = "",
     bool IsCached = false);
 
+/// <param name="PeerName">Program on the other end of a local connection. Set only when it is proven to be outside Claude.</param>
 public sealed record TransportEndpoint(int ProcessId, string Protocol, string LocalAddress, int LocalPort,
-    string RemoteAddress = "", int RemotePort = 0);
+    string RemoteAddress = "", int RemotePort = 0, string PeerName = "")
+{
+    internal bool IsLoopback => System.Net.IPAddress.TryParse(RemoteAddress, out var address) &&
+        System.Net.IPAddress.IsLoopback(address);
+    internal bool UsesGateway => RemoteAddress == "127.0.0.1" && RemotePort == ClaudeDamnConfig.IndependentPort;
+}
 
 public sealed record DestinationRoute(string Destination, int InterfaceIndex, int ExpectedInterfaceIndex,
     bool Succeeded, string Error = "")
@@ -350,7 +364,10 @@ public sealed record NetworkSnapshot(
     LiveRouteAudit? LiveRoutes = null,
     DomainExitEvidence? DomainExits = null,
     GatewayHealth? IndependentGateway = null,
-    int InternalSocketPairs = 0);
+    int InternalSocketPairs = 0,
+    bool ClaudeUsageActive = false,
+    string? CliProtectionIssue = null,
+    bool CliRelayBlocked = false);
 
 public sealed record LaunchGateDecision(
     bool Allowed,
@@ -368,7 +385,9 @@ public sealed record HelperStatusSnapshot(
     bool? FirewallPolicyEffective = null,
     string? TcpOnlyState = null,
     string TcpOnlyDetail = "",
-    bool GatewayReady = false);
+    bool GatewayReady = false,
+    string? CliProtectionIssue = null,
+    bool CliRelayBlocked = false);
 
 public sealed record ClaudeDamnReport(
     DateTimeOffset ObservedAt,
@@ -376,6 +395,22 @@ public sealed record ClaudeDamnReport(
     NetworkSnapshot Network,
     IReadOnlyList<ProcessInfo> ProtectedProcesses)
 {
+    /// <summary>
+    /// The same cycle judged for the standalone Claude CLI, including T3 Code sessions.
+    /// Null while the CLI is not connected to the independent gateway.
+    /// </summary>
+    public ClaudeDamnReport? Cli { get; init; }
+
+    /// <summary>
+    /// Every row once, for logs and text output. The rows that belong to the CLI alone carry a "cli-" prefix;
+    /// all others are shared with Desktop.
+    /// </summary>
+    public IReadOnlyList<CheckResult> AllChecks => Cli is null ? Checks :
+        [.. Checks, .. Cli.Checks.Where(IsCliOwn).Select(check => check with { Id = "cli-" + check.Id })];
+
+    public static bool IsCliOwn(CheckResult check) =>
+        check.Id is ClaudeDamnCheckIds.ClaudeProcess or ClaudeDamnCheckIds.ActiveConnections;
+
     public bool HasConfirmedWebRtcLeak =>
         Checks.Any(check =>
             check.Id == ClaudeDamnCheckIds.WebRtc &&
@@ -409,7 +444,17 @@ public sealed record ClaudeDamnState(
     DateTimeOffset? TimezoneOverrideAt = null,
     bool IgnoreWebRtc = false,
     bool CompactWindowEnabled = false,
-    bool BlockUnconfirmed = false);
+    bool BlockUnconfirmed = false,
+    bool CliBlocked = false,
+    string? CliTripReason = null,
+    DateTimeOffset? CliBlockedAt = null,
+    bool CliBlockUnconfirmed = false)
+{
+    public ClaudeDamnState WithoutCliBlock() => this with
+    {
+        CliBlocked = false, CliTripReason = null, CliBlockedAt = null, CliBlockUnconfirmed = false
+    };
+}
 
 public sealed record ClaudeDamnConfig(
     string? VpnAdapterPattern = null,
@@ -437,9 +482,12 @@ public sealed record ClaudeDamnConfig(
     bool BlockDesktopTelemetry = false,
     bool ManagedGatewayEnabled = false,
     bool IndependentGatewayEnabled = false,
-    bool GatewayCliEnabled = false)
+    bool GatewayCliEnabled = false,
+    bool ExitIpAllowlistEnabled = false,
+    IReadOnlyList<string>? ExitIpAllowlist = null)
 {
     public const int IndependentPort = 37429;
+    [JsonIgnore] public bool ProtectCli => IndependentGatewayEnabled && GatewayCliEnabled;
     public const string GatewayAdapter = "claude-damn-tun";
 
     [JsonIgnore]
@@ -463,6 +511,9 @@ public sealed record ClaudeDamnConfig(
         EffectiveStunServers
             .Select(server => $"stun:{server.Host}:{server.Port}")
             .ToArray();
+
+    public bool AllowsExitIp(string ip) => !ExitIpAllowlistEnabled ||
+        (ClaudeEgress.IsPublicTarget(ip) && ExitIpAllowlist?.Contains(ip, StringComparer.Ordinal) == true);
 
     public bool IsCheckDisabled(string id) =>
         ClaudeDamnCheckIds.IsOptional(id) &&
@@ -525,6 +576,14 @@ public interface IEnvironmentProbe
         IReadOnlyList<ProcessInfo> protectedProcesses,
         bool full,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Live sockets of another process group, without pairs that stay inside that group.
+    /// A probe that reads no sockets reports a failed collection, which never passes.
+    /// </summary>
+    (ConnectionTableEvidence Table, int InternalPairs) CaptureConnections(
+        IReadOnlyList<ProcessInfo> processes, DateTimeOffset now) =>
+        (new([], [], new(false, now, "NotSupported")), 0);
 }
 
 public interface ISingleCheckProbe
@@ -547,6 +606,9 @@ public interface IWebRtcBrowserProbe
 public interface IProcessInspector
 {
     IReadOnlyList<ProcessInfo> FindClaudeProcessTree();
+
+    /// <summary>Standalone Claude CLI sessions, including those started by T3 Code. Never overlaps with Desktop.</summary>
+    IReadOnlyList<ProcessInfo> FindCliProcessTree() => [];
 }
 
 public interface IClaudeDamnClock

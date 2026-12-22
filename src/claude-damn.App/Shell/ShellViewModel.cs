@@ -133,6 +133,9 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
             case nameof(AppState.Trip) when state.Trip is { } trip:
                 Log($"{trip.Heading}：{trip.Summary}");
                 break;
+            case nameof(AppState.CliTrip) when state.CliTrip is { } cli:
+                Log($"Claude CLI · {cli.Summary}");
+                break;
             case nameof(AppState.NetworkEventRevision):
                 if (_coordinator.NetworkHistoryFor(1).Events.FirstOrDefault() is { } latest)
                     Log($"网络事件：{latest.Description}");

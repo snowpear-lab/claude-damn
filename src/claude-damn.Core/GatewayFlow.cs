@@ -9,7 +9,7 @@ public sealed record GatewayEvent(DateTimeOffset At, long Id, string Stage, stri
 public sealed record GatewayFlow(Guid Session, DateTimeOffset At, long Attempts, int Active, long Connected,
     long Errors, long Upload, long Download, long? ConnectMs, IReadOnlyList<GatewayEvent> Events,
     string Upstream = "", GatewayHealth? Health = null, int Reconnects = 0, int[]? ClientPorts = null,
-    GatewayEvent? LastFailure = null);
+    GatewayEvent? LastFailure = null, int[]? CliPorts = null, bool CliBlocked = false);
 
 public sealed record GatewayDomainProbe(DateTimeOffset CheckedAt, int? HttpStatus, string Error = "")
 {
@@ -23,6 +23,14 @@ public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", st
     // Traffic is closed. A light poll may request one fresh verification before
     // reporting a policy failure to the desktop monitor.
     public bool Rechecking { get; init; }
+    // Forwarding is paused only because the upstream dropped or timed out. Policy failures never set this.
+    public bool Recoverable { get; init; }
+    public bool SupportsExitIpAllowlist { get; init; }
+
+    public string ExitPolicyError(ClaudeDamnConfig config) =>
+        !string.IsNullOrWhiteSpace(Ip) && !config.AllowsExitIp(Ip)
+            ? $"上游出口 {Ip} 不在出口 IP 白名单内，已暂停转发"
+            : "上游未返回符合出口策略的公网 IPv4";
 
     public const string UpdateHelper = "当前助手不支持 Clash 直连防护，请更新并重启管理员助手。";
 
@@ -35,6 +43,20 @@ public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", st
     public static bool SupportsCli(System.Text.Json.JsonElement response) =>
         response.TryGetProperty("supportsGatewayCli", out var support) &&
         support.ValueKind == System.Text.Json.JsonValueKind.True;
+
+    public const string UpdateHelperForCliBlock = "当前助手不能单独断开 Claude CLI，请更新并重启管理员助手。";
+
+    // An older helper would have to stop the whole gateway, which also stops Desktop.
+    public static bool SupportsCliBlock(System.Text.Json.JsonElement response) =>
+        response.TryGetProperty("supportsCliBlock", out var support) &&
+        support.ValueKind == System.Text.Json.JsonValueKind.True;
+
+    /// <summary>Why this helper cannot take the standalone CLI, or null when it can.</summary>
+    public static string? CliIssue(bool supportsCli, bool supportsCliBlock) =>
+        !supportsCli ? UpdateHelperForCli : !supportsCliBlock ? UpdateHelperForCliBlock : null;
+
+    public static string? CliIssue(System.Text.Json.JsonElement response) =>
+        CliIssue(SupportsCli(response), SupportsCliBlock(response));
 
     public bool IsFresh(DateTimeOffset now) => CheckedAt is { } at && at <= now && now - at <= TimeSpan.FromSeconds(45);
 

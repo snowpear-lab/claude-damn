@@ -247,6 +247,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
         {
             case nameof(AppState.Badge):
             case nameof(AppState.Trip):
+            case nameof(AppState.CliTrip):
             case nameof(AppState.StatusLine):
             case nameof(AppState.RenderRevision):
                 UpdateCompactWindow();
@@ -276,7 +277,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
             "unknown" or "unavailable" => "WFP：未验证",
             _ => state.Config.WfpStrictEnabled ? "WFP：待启用" : "WFP：未启用"
         };
-        var summary = state.Trip?.Summary ?? state.StatusLine;
+        var summary = state.Trip?.Summary ?? state.CliTrip?.Summary ?? state.StatusLine;
         _tray.UpdateCompact(window => window.UpdateStatus(_viewModel.PillText, brush, exitIp, adapter, summary, wfp, CurrentSlotText()));
     }
 

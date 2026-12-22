@@ -53,6 +53,7 @@ internal static class ProtectionCoordinatorTests
             !pipe.Commands.SequenceEqual(["status"]))
             failures.Add("独立网关不得重试已确认的 WFP 失效");
         await OnDispatcherAsync(() => BlockOnFailureAsync(healthy, failures));
+        await OnDispatcherAsync(() => PausedGatewayWaitsAsync(healthy, failures));
         await OnDispatcherAsync(() => TimeoutMarksStaleAndReevaluatesAsync(healthy, failures));
         await OnDispatcherAsync(() => FailureUsesCurrentProcessesAsync(healthy, failures));
         await OnDispatcherAsync(() => NetworkChangeCancelsCycleAsync(healthy, failures));
@@ -101,6 +102,50 @@ internal static class ProtectionCoordinatorTests
         if (!fx.Helper.Commands.Contains("terminate-tree") || fx.Helper.Commands.Contains("clear-block") ||
             fx.Coordinator.State.Trip != original)
             failures.Add("手动解除前重新启动须继续执行阻断并保留最初原因");
+    }
+
+    // An upstream outage keeps Claude open until the deadline. Recovery cancels it, any other failure ends it at once.
+    private static async Task PausedGatewayWaitsAsync(NetworkSnapshot healthy, ICollection<string> failures)
+    {
+        Task<ClaudeDamnReport> Paused() => Task.FromResult(BlockDecisionTests.GatewayPaused(healthy, DateTimeOffset.UtcNow, Claude));
+        async Task<Fixture> StartAsync(TimeSpan grace)
+        {
+            var fx = new Fixture(() => [Claude], grace);
+            new ClaudeDamnConfigStore(fx.ConfigPath).Save(new ClaudeDamnConfig(IndependentGatewayEnabled: true, WfpStrictEnabled: true));
+            fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Ok, Claude)));
+            await fx.Coordinator.StartAsync();
+            fx.Checks.Next((_, _, _) => Paused());
+            await fx.Coordinator.RunCheckAsync(false);
+            if (fx.Coordinator.State.Blocked || fx.Helper.Commands.Contains("terminate-tree") ||
+                !fx.Coordinator.State.StatusLine.Contains("等待恢复"))
+                failures.Add($"上游短暂中断时应先等待恢复，状态：{fx.Coordinator.State.StatusLine}");
+            return fx;
+        }
+
+        await using (var fx = await StartAsync(TimeSpan.FromMinutes(1)))
+        {
+            fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Ok, Claude)));
+            await fx.Coordinator.RunCheckAsync(false);
+            var log = File.ReadAllText(fx.LogPath);
+            if (fx.Coordinator.State.Blocked || !log.Contains("action=gateway-hold status=waiting") ||
+                !log.Contains("action=gateway-hold status=recovered"))
+                failures.Add("网关在等待期内恢复时不应结束 Claude，并应记录等待和恢复");
+            fx.Checks.Next((_, _, _) => Paused());
+            fx.Checks.Next((_, _, _) => Task.FromResult(Report(healthy, CheckStatus.Fail, Claude)));
+            await fx.Coordinator.RunCheckAsync(false);
+            await fx.Coordinator.RunCheckAsync(false);
+            if (!fx.Coordinator.State.Blocked || !fx.Helper.Commands.Contains("terminate-tree"))
+                failures.Add("等待期间出现其他阻断项必须立即阻断");
+        }
+
+        await using (var fx = await StartAsync(TimeSpan.FromMilliseconds(300)))
+        {
+            fx.Checks.Always = (_, _, _) => Paused();
+            // No further check is requested here: the deadline has to bring its own.
+            for (var tries = 0; tries < 100 && !fx.Coordinator.State.Blocked; tries++) await Task.Delay(50);
+            if (!fx.Coordinator.State.Blocked || !fx.Helper.Commands.Contains("apply-block") || !fx.Helper.Commands.Contains("terminate-tree"))
+                failures.Add("超过等待时间仍未恢复必须阻断并结束 Claude");
+        }
     }
 
     // A timed-out cycle marks the last evidence stale and re-evaluates it; with Claude running that blocks.
@@ -249,8 +294,11 @@ internal static class ProtectionCoordinatorTests
     /// <summary>Coordinator services that touch nothing outside <paramref name="folder"/>.</summary>
     internal static CoordinatorServices FakeServices(string folder, FakeHelper helper, FakeChecks checks,
         ClaudeDamnStateStore? stateStore = null, IGatewaySetup? gateway = null,
-        Func<IReadOnlyList<ProcessInfo>>? findProcesses = null) => new()
+        Func<IReadOnlyList<ProcessInfo>>? findProcesses = null, TimeSpan? gatewayGrace = null,
+        Func<IReadOnlyList<ProcessInfo>>? findCliProcesses = null, Action<string>? startT3 = null,
+        Func<IReadOnlyList<string>>? missingT3Proxies = null, Func<ProcessInfo, bool>? terminate = null) => new()
     {
+        GatewayGrace = gatewayGrace ?? TimeSpan.FromSeconds(20),
         Helper = helper,
         Gateway = gateway ?? new IndependentGatewayTests.FakeSetup(),
         CreateCheckRunner = _ => checks,
@@ -260,6 +308,12 @@ internal static class ProtectionCoordinatorTests
         Accounts = new AccountSlotManager(Path.Combine(folder, "accounts-home"), Path.Combine(folder, "claude-data"),
             stopClaudeOverride: () => true, startClaudeOverride: () => true, stopCliOverride: () => true),
         FindClaudeProcesses = findProcesses ?? (() => Array.Empty<ProcessInfo>()),
+        FindCliProcesses = findCliProcesses ?? (() => []),
+        FindClaudeCli = () => [@"C:\Test\bin\claude.exe"],
+        FindT3Code = () => @"C:\Test\T3 Code (Beta).exe",
+        MissingT3Proxies = missingT3Proxies ?? (() => []),
+        StartT3Code = startT3 ?? (_ => throw new InvalidOperationException("Unexpected T3 launch")),
+        TerminateOwned = terminate ?? (_ => false),
         WatchSystem = false,
         CheckUpdatesOnStart = false
     };
@@ -268,11 +322,14 @@ internal static class ProtectionCoordinatorTests
     {
         private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("cdg-coordinator-");
 
-        public Fixture(Func<IReadOnlyList<ProcessInfo>>? findProcesses = null)
+        public string ConfigPath => Path.Combine(_folder.FullName, "config.json");
+        public string LogPath => Path.Combine(_folder.FullName, "audit.log");
+
+        public Fixture(Func<IReadOnlyList<ProcessInfo>>? findProcesses = null, TimeSpan? gatewayGrace = null)
         {
             StateStore = new ClaudeDamnStateStore(Path.Combine(_folder.FullName, "state.json"));
             Coordinator = new ProtectionCoordinator(new SilentPrompt(), Dispatcher.CurrentDispatcher,
-                FakeServices(_folder.FullName, Helper, Checks, StateStore, findProcesses: findProcesses));
+                FakeServices(_folder.FullName, Helper, Checks, StateStore, findProcesses: findProcesses, gatewayGrace: gatewayGrace));
         }
 
         public FakeHelper Helper { get; } = new();
@@ -297,6 +354,7 @@ internal static class ProtectionCoordinatorTests
         public List<string> Commands => _calls.Select(c => c.Command).ToList();
         public Queue<HelperCallResult> Reads { get; } = new();
         public string? FailCommand { get; set; }
+        public Action<string>? OnCommand { get; set; }
         public void Clear() => _calls.Clear();
 
         public Task<HelperCallResult> SendAsync(string command, ClaudeDamnReport? report, string? timezoneId = null,
@@ -304,6 +362,7 @@ internal static class ProtectionCoordinatorTests
             int? timeoutMs = null, CancellationToken cancellationToken = default)
         {
             _calls.Add((command, timezoneId));
+            OnCommand?.Invoke(command);
             if (command is "status" or "gateway-status-retry" && Reads.TryDequeue(out var reply)) return Task.FromResult(reply);
             if (command == FailCommand) return Task.FromResult(new HelperCallResult(false, "模拟助手失败", "unknown"));
             return Task.FromResult(new HelperCallResult(true, "ok", "off"));

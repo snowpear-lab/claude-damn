@@ -37,6 +37,7 @@ internal static class ClaudeCliTests
         {
             VerifyPaths(Check, folder.CreateSubdirectory("paths"));
             VerifyProcesses(Check);
+            VerifyT3Code(Check);
             await VerifyLaunchAsync(Check);
             await VerifyCommandsAsync(Check, folder.CreateSubdirectory("commands"));
             await ProtectionCoordinatorTests.OnDispatcherAsync(() =>
@@ -105,6 +106,47 @@ internal static class ClaudeCliTests
         var push = tree.Single(p => p.ProcessId == 13);
         check(ClaudeGit.HasClaudeAncestor(push, tree, [Cli]) && !ClaudeGit.HasClaudeAncestor(push, tree, [@"C:\Apps\Claude.exe"]),
             "Git started by the CLI needs the CLI to be selected");
+
+        RawProcessEntry[] mixed = [.. entries, new(50, 11, "Claude.exe"), new(51, 50, "node.exe"),
+            new(52, 50, "claude.exe"), new(60, 11, "T3 Code (Beta).exe"), new(61, 60, "codex.exe"),
+            new(62, 11, InstallationIdentity.HelperFile), new(63, 62, "child.exe"), new(64, 10, "claude.exe")];
+        (string, string) InspectMixed(int pid) => pid switch
+        {
+            50 => (@"C:\Programs\Claude\Claude.exe", "me"),
+            52 => (Cli, "me"),
+            64 => ("", ""),
+            _ => Inspect(pid)
+        };
+        var desktop = WindowsProcessInspector.FilterClaudeTree(mixed, InspectMixed, "me");
+        var standalone = WindowsProcessInspector.FilterCliTree(mixed, InspectMixed, "me", [Cli]);
+        check(desktop.Select(p => p.ProcessId).Order().SequenceEqual([50, 51, 52]) &&
+            standalone.Select(p => p.ProcessId).Order().SequenceEqual([11, 12, 13, 20, 64]) &&
+            standalone.Single(p => p.UncoveredCli).ProcessId == 20, "CLI cannot capture the T3 host, guard, Desktop, or another user");
+        check(WindowsProcessInspector.BelongsToDesktop(desktop.Last(), desktop) &&
+            !WindowsProcessInspector.BelongsToDesktop(push, tree), "the gateway tracks ownership of child processes");
+    }
+
+    private static void VerifyT3Code(Action<bool, string> check)
+    {
+        check(T3CodeLauncher.ExecutableOf("\"C:\\Apps\\T3 Code (Beta).exe\" \"%1\"") == @"C:\Apps\T3 Code (Beta).exe" &&
+            T3CodeLauncher.ExecutableOf("\"T3 Code.exe\"") == null &&
+            T3CodeLauncher.ExecutableOf("\"C:\\Apps\\T3 Code updater.exe\"") == null &&
+            T3CodeLauncher.ExecutableOf("\"\\\\server\\share\\T3 Code.exe\"") == null,
+            "accept only a fully qualified local T3 Code executable");
+        var settings = """
+            {"providerInstances":{
+              "claudeAgent":{"driver":"claudeAgent","environment":[
+                {"name":"HTTPS_PROXY","value":"http://127.0.0.1:37429"},
+                {"name":"HTTP_PROXY","value":"http://127.0.0.1:37429"},
+                {"name":"NO_PROXY","value":"localhost,127.0.0.1,::1,.local"}]},
+              "work":{"driver":"claudeAgent","displayName":"Work"},
+              "other":{"driver":"codex"},"off":{"driver":"claudeAgent","enabled":false}}}
+            """;
+        check(T3CodeLauncher.ProvidersWithoutGateway(settings).SequenceEqual(["Work"]) &&
+            T3CodeLauncher.ProvidersWithoutGateway("{}").SequenceEqual(["Claude"]) &&
+            T3CodeLauncher.ProvidersWithoutGateway(settings.Replace("37429", "7897")).Count == 2 &&
+            T3CodeLauncher.ProvidersWithoutGateway(settings.Replace(".local", "*")).Count == 2,
+            "read enabled Claude providers only and detect missing, indirect, or bypassed proxies");
     }
 
     private static async Task VerifyLaunchAsync(Action<bool, string> check)
@@ -131,19 +173,23 @@ internal static class ClaudeCliTests
     {
         var store = new ClaudeDamnConfigStore(Path.Combine(root.FullName, "config.json"));
         IReadOnlyList<string> installed = [];
-        bool supported = false, ready = false;
+        bool supported = false, supportsBlock = false, ready = false, relayBlocked = false;
+        var stateStore = new ClaudeDamnStateStore(Path.Combine(root.FullName, "state.json"));
+        var session = Guid.NewGuid();
         var output = new StringWriter();
         var error = new StringWriter();
         ProcessStartInfo? launched = null;
         var context = new ClaudeDamnCliContext
         {
-            ConfigStore = store, Logger = new ClaudeDamnLogger(Path.Combine(root.FullName, "cli.log")),
+            ConfigStore = store, StateStore = stateStore, Logger = new ClaudeDamnLogger(Path.Combine(root.FullName, "cli.log")),
             Out = output, Error = error, ProcessInspector = new NoClaude(),
             FindClaudeCli = () => installed, UsesLocalApi = () => true,
             RunClaude = (start, _) => { launched = start; return Task.FromResult(5); },
             SendHelper = (command, _) => Task.FromResult(JsonSerializer.SerializeToElement(new
             {
-                ok = command == "status" || ready, supportsGatewayRouteGuard = true, supportsGatewayCli = supported
+                ok = command == "status" || ready, supportsGatewayRouteGuard = true, supportsGatewayCli = supported,
+                supportsCliBlock = supportsBlock, flow = new GatewayFlow(session, DateTimeOffset.UtcNow, 0, 0, 0, 0, 0, 0, null, [],
+                    Health: new(true, "ok", "1.1.1.1", "US", session, CheckedAt: DateTimeOffset.UtcNow), CliBlocked: relayBlocked)
             }))
         };
         Task<int> Run(params string[] args)
@@ -161,11 +207,20 @@ internal static class ClaudeCliTests
             !store.Load().GatewayCliEnabled, "an old helper cannot cover the CLI");
         check(await Run("claude") == 1 && launched == null, "do not launch while the CLI is not covered");
         supported = true;
+        check(await Run("gateway-cli", "on") == 1 && error.ToString().Contains(GatewayHealth.UpdateHelperForCliBlock) &&
+            !store.Load().GatewayCliEnabled, "a helper with CLI routing alone cannot isolate it");
+        supportsBlock = true;
         check(await Run("gateway-cli", "ON") == 0 && store.Load() is { GatewayCliEnabled: true, IndependentGatewayEnabled: true } &&
             output.ToString().Contains("HTTPS_PROXY=http://127.0.0.1:37429") && output.ToString().Contains(Cli) &&
             output.ToString().Contains("ANTHROPIC_BASE_URL"), "enabling prints the T3 Code variables and the local relay warning");
         check(await Run("claude") == 1 && launched == null && error.ToString().Contains("未就绪"), "do not launch behind a stopped gateway");
         ready = true;
+        relayBlocked = true;
+        check(await Run("claude") == 1 && launched == null, "an existing relay block must stop CLI launch even without local state");
+        relayBlocked = false;
+        stateStore.Save(new(false, "", null, null, CliBlocked: true));
+        check(await Run("claude") == 1 && launched == null, "a persistent CLI lock must gate the command line");
+        stateStore.Save(stateStore.Load().WithoutCliBlock());
         check(await Run("claude", "-p", "Hello World") == 5 && launched!.FileName == Cli &&
             launched.ArgumentList.SequenceEqual(["-p", "Hello World"]), "launch the covered CLI and keep its exit code");
         supported = false;
@@ -193,7 +248,8 @@ internal static class ClaudeCliTests
             Logger = new ClaudeDamnLogger(Path.Combine(root.FullName, "audit.log")),
             Accounts = new AccountSlotManager(Path.Combine(root.FullName, "accounts"), Path.Combine(root.FullName, "data"),
                 stopClaudeOverride: () => true, startClaudeOverride: () => true, stopCliOverride: () => true),
-            FindClaudeProcesses = () => [], FindClaudeCli = () => installed, WatchSystem = false, CheckUpdatesOnStart = false
+            FindClaudeProcesses = () => [], FindCliProcesses = () => [], FindClaudeCli = () => installed,
+            WatchSystem = false, CheckUpdatesOnStart = false
         });
         await coordinator.ChangeGatewayCliAsync(true);
         check(prompt.Message == ClaudeCliLauncher.NotFound && !store.Load().GatewayCliEnabled, "the app reports a missing CLI");
@@ -205,6 +261,10 @@ internal static class ClaudeCliTests
         await coordinator.ChangeGatewayCliAsync(true);
         check(prompt.Message == GatewayHealth.UpdateHelperForCli && !store.Load().GatewayCliEnabled, "the app rejects an old helper");
         helper.Status = helper.Status with { SupportsGatewayCli = true };
+        await coordinator.ChangeGatewayCliAsync(true);
+        check(prompt.Message == GatewayHealth.UpdateHelperForCliBlock && !store.Load().GatewayCliEnabled,
+            "the UI rejects a helper without independent CLI blocking");
+        helper.Status = helper.Status with { SupportsCliBlock = true };
         prompt.Accept = () => { store.Save(store.Load() with { BlockOnWarning = true }); return true; };
         await coordinator.ChangeGatewayCliAsync(true);
         check(store.Load() is { GatewayCliEnabled: false, BlockOnWarning: true }, "a config change while confirming is kept");

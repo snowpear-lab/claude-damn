@@ -56,6 +56,9 @@ internal interface IHelperSystemExecutor
     Task AddFirewallBlockRuleAsync(string ruleName, string groupName, string programPath);
     Task AddFirewallPackageBlockRuleAsync(string groupName) => Task.CompletedTask;
     Task<(int Terminated, int Remaining)> TerminateProcessesAsync(IReadOnlyList<int> processIds);
+    // The standalone CLI side (T3 Code), always separate from the Desktop processes above.
+    IReadOnlyList<string> DiscoverCliExecutablePaths() => [];
+    Task<(int Terminated, int Remaining)> TerminateCliProcessesAsync() => Task.FromResult((0, 0));
     HelperWfpStatus QueryWfpDetailedSafe(string? adapterGuid, bool allowLoopback);
     HelperWfpStatus QueryWfpDetailed(string? adapterGuid, bool allowLoopback);
     Task<HelperWfpEnableResult> EnableWfpAsync(string? adapterGuid, IReadOnlyList<string> extraPaths, bool allowLoopback);
@@ -142,7 +145,7 @@ internal sealed class HelperCommandDispatcher
                 WindowsTimezoneMapper.IsKnownWindowsId(state.OriginalWindowsTimezone))
             {
                 await _executor.SetTimezoneAsync(state.OriginalWindowsTimezone);
-                store.Save(state with
+                store.Save(state.WithoutCliBlock() with
                 {
                     Blocked = false,
                     TripReason = string.Empty,
@@ -153,9 +156,9 @@ internal sealed class HelperCommandDispatcher
                     TimezoneOverrideAt = null
                 });
             }
-            else if (state.Blocked)
+            else if (state.Blocked || state.CliBlocked)
             {
-                store.Save(state with { Blocked = false, TripReason = string.Empty, BlockedAt = null });
+                store.Save(state.WithoutCliBlock() with { Blocked = false, TripReason = string.Empty, BlockedAt = null });
             }
         }
         catch
@@ -186,6 +189,8 @@ internal sealed class HelperCommandDispatcher
                     "apply-block" or
                     "clear-block" or
                     "terminate-tree" or
+                    "cli-block" or
+                    "cli-clear-block" or
                     "get-timezone" or
                     "apply-timezone" or
                     "restore-timezone" or
@@ -236,6 +241,7 @@ internal sealed class HelperCommandDispatcher
                     var verified = relay.Verified();
                     var snapshot = relay.Snapshot();
                     return new { ok = verified && snapshot.Health?.Ready == true, mode = "claude-only", online = relay.Online,
+                        supportsGatewayRouteGuard = true, supportsGatewayCli = true, supportsCliBlock = true,
                         wfpState = verified ? "active" : "unavailable", flow = snapshot };
                 }
                 if (_gateway?.IndependentRequested == true)
@@ -281,6 +287,8 @@ internal sealed class HelperCommandDispatcher
                     supportsGatewayMonitoring = true,
                     supportsGatewayRouteGuard = true,
                     supportsGatewayCli = true,
+                    supportsCliBlock = true,
+                    cliBlocked = relay?.CliBlocked == true,
                     gatewayReady = _gateway?.Matches(request.AdapterGuid, request.AllowLoopback) == true,
                     firewallApiOk = fw.ApiOk,
                     firewallActiveRuleCount = fw.ActiveRuleCount,
@@ -339,6 +347,14 @@ internal sealed class HelperCommandDispatcher
             {
                 if (request.Command is "gateway-start" or "gateway-start-claude" or "gateway-stop" or "gateway-disable")
                     return await ChangeGatewayAsync(request.Command);
+                if (request.Command == "cli-block") return await BlockCliAsync(groupName + ".Cli");
+                if (request.Command == "cli-clear-block")
+                {
+                    // Keep refusing the CLI if its rules could not be removed.
+                    await _executor.ClearFirewallGroupAsync(groupName + ".Cli");
+                    _gateway?.Independent?.BlockCli(false);
+                    return new { ok = true, detail = "已解除 Claude CLI 阻断" };
+                }
                 if (request.Command is "wfp-enable" or "wfp-disable" &&
                     _gateway is not null && (_gateway.HasSession || _gateway.Requested || _gateway.IndependentRequested) &&
                     (request.Command == "wfp-disable" || !_gateway.Matches(request.AdapterGuid, request.AllowLoopback)))
@@ -553,6 +569,25 @@ internal sealed class HelperCommandDispatcher
         }
     }
 
+    // Cuts the standalone CLI only. Desktop's rules, processes and gateway streams are not touched.
+    private async Task<object> BlockCliAsync(string group)
+    {
+        // The gateway first: it ends open streams at once and refuses a session T3 Code restarts.
+        _gateway?.Independent?.BlockCli(true);
+        // Read before ending them, because a copy only T3 Code knows is found by its running process.
+        var paths = _executor.DiscoverCliExecutablePaths().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var (terminated, _) = await _executor.TerminateCliProcessesAsync();
+        await _executor.ClearFirewallGroupAsync(group);
+        foreach (var path in paths)
+            await _executor.AddFirewallBlockRuleAsync(group + "." + HashPath(path), group, path);
+        var (late, remaining) = await _executor.TerminateCliProcessesAsync();
+        return new
+        {
+            ok = remaining == 0, terminated = terminated + late, remaining, paths = paths.Length,
+            error = remaining == 0 ? "" : $"仍有 {remaining} 个 Claude CLI 进程未退出"
+        };
+    }
+
     private async Task<object> ChangeGatewayAsync(string command)
     {
         if (_gateway is null || (!_gateway.Requested && !_gateway.IndependentRequested && !_gateway.HasSession))
@@ -674,6 +709,7 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
     {
         var group = rulePrefix + CurrentUserSid.Replace('\\', '_');
         await ClearFirewallGroupAsync(group);
+        await ClearFirewallGroupAsync(group + ".Cli");
         await DisableTcpOnlyAsync(group + ".TcpOnly");
     }
 
@@ -703,18 +739,9 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
     public async Task<(int Terminated, int Remaining)> TerminateProcessesAsync(IReadOnlyList<int> processIds)
     {
         var terminated = 0;
-        foreach (var pid in processIds.Distinct())
-        {
-            try
-            {
-                using var process = Process.GetProcessById(pid);
-                process.Kill(true);
-                terminated++;
-            }
-            catch
-            {
-            }
-        }
+        var requested = processIds.ToHashSet();
+        foreach (var item in FindCurrentUserClaudeProcesses())
+            if (requested.Contains(item.ProcessId) && WindowsProcessInspector.TryTerminateOwned(item)) terminated++;
 
         if (terminated > 0)
         {
@@ -732,6 +759,27 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
         }
 
         return (terminated, remaining);
+    }
+
+    public IReadOnlyList<string> DiscoverCliExecutablePaths() =>
+        ClaudeCliLauncher.InstalledPaths().Concat(new WindowsProcessInspector().FindCliProcessTree()
+            .Where(p => p.UserSid == CurrentUserSid && Path.IsPathFullyQualified(p.Path) &&
+                Path.GetFileName(p.Path).Equals("claude.exe", StringComparison.OrdinalIgnoreCase))
+            .Select(p => p.Path)).ToArray();
+
+    // One by one instead of whole trees: a Desktop opened from a CLI session belongs to the other side.
+    public async Task<(int Terminated, int Remaining)> TerminateCliProcessesAsync()
+    {
+        var inspector = new WindowsProcessInspector();
+        var terminated = 0;
+        for (var pass = 0; ; pass++)
+        {
+            var running = inspector.FindCliProcessTree();
+            if (running.Count == 0 || pass == 3) return (terminated, running.Count);
+            foreach (var item in running)
+                if (WindowsProcessInspector.TryTerminateOwned(item)) terminated++;
+            await Task.Delay(200);
+        }
     }
 
     public HelperWfpStatus QueryWfpDetailedSafe(string? adapterGuidText, bool allowLoopback)

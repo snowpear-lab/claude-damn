@@ -63,12 +63,14 @@ internal static class ShellRender
                             IndependentGatewayEnabled = true, WfpStrictEnabled = true, ExpectedExitCountry = "US"
                         };
                         var gatewayReport = await GatewayReportAsync(gatewayConfig, clean with { BlacklistCount = null });
-                        void ShowFlow(ShellWindow window)
+                        void ShowFlow(ShellWindow window) => ArrangeFlow(window, false);
+                        void ArrangeFlow(ShellWindow window, bool dual, string? blockedGroup = null)
                         {
                             var panel = Descendants<GatewayPanel>(window).Single();
                             if (panel.GatewayIcon.Source is not BitmapSource { PixelWidth: >= 128 } || window.BrandIcon.Source != panel.GatewayIcon.Source)
                                 throw new InvalidOperationException("流量路径中间应显示橙发人物盾牌图标");
-                            var now = DateTimeOffset.UtcNow;
+                            // The shared fake report and its flow represent one sample, even on slow renderers.
+                            var now = gatewayReport.Network.IndependentGateway!.CheckedAt!.Value;
                             var flow = new GatewayFlow(Guid.NewGuid(), now, 19, 8, 19, 1, 102401, 850006, 82,
                                 [new(now, 19, "已连接", "域名 · TCP 443", 82), new(now, 19, "连接上游", "域名 · TCP 443", null),
                                  new(now.AddSeconds(-17), 13, "传输中断", "域名 · TCP 443", null, "上游端连接被重置")]);
@@ -76,7 +78,25 @@ internal static class ShellRender
                             var health = report.Network.IndependentGateway!;
                             flow = flow with { Session = health.Session, Upstream = "127.0.0.1:7897", Health = health, ClientPorts = [50128] };
                             var state = window.Coordinator.State;
-                            state.Config = gatewayConfig;
+                            state.Config = gatewayConfig with { GatewayCliEnabled = dual };
+                            if (dual)
+                            {
+                                var cli = report with
+                                {
+                                    Network = report.Network with { TcpEndpoints = [report.Network.TcpEndpoints![0] with
+                                        { ProcessId = 14, LocalPort = 50131 }] },
+                                    ProtectedProcesses = [new(14, 0, "claude", "claude.exe", "sid")],
+                                    Checks = report.Checks.Where(ClaudeDamnReport.IsCliOwn).Select(c => c with
+                                    {
+                                        Title = c.Id == ClaudeDamnCheckIds.ClaudeProcess ? "Claude CLI 进程" : "Claude CLI 连接"
+                                    }).ToArray()
+                                };
+                                report = report with { Cli = cli };
+                                flow = flow with { ClientPorts = [50128, 50131], CliPorts = [50131] };
+                                if (blockedGroup == "CLI") state.CliTrip = new("发现未通过独立网关的 TCP 连接。核对 T3 Code 代理设置后再恢复。", now);
+                                if (blockedGroup == "Desktop") state.Trip = new("发现未通过独立网关的 TCP 连接。请关闭占用本机端口的程序后复检。", now);
+                                if (blockedGroup != null) state.Badge = new(blockedGroup + " 已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
+                            }
                             state.Presented = report;
                             state.Monitor = new(report, state.Config);
                             state.RenderRevision++;
@@ -84,8 +104,8 @@ internal static class ShellRender
                                 throw new InvalidOperationException("独立网关首页应显示有效的三项参考分和缺失项");
                             if (window.Settings.Quick is not { TcpOnly: false, TcpTitle: "额外 UDP 阻断", TcpStatus: "网关已核验" })
                                 throw new InvalidOperationException("首页应区分网关 UDP 核验结果和额外防火墙开关");
-                            panel.ShowSample(FlowView.Compose(new(IndependentGatewayEnabled: true), report, flow,
-                                flow with { At = now.AddSeconds(-1), Upload = 60000, Download = 280000 }) with
+                            panel.ShowSample(FlowView.Compose(state.Config, report, flow,
+                                flow with { At = now.AddSeconds(-1), Upload = 60000, Download = 280000 }, state.Trip, state.CliTrip) with
                             {
                                 UploadHistory = [3000, 5200, 12200, 6700, 9200, 30500, 15000, 9400, 15000, 5100, 6000, 12500, 9800, 33100, 45000, 25200, 26000, 42401],
                                 DownloadHistory = [40000, 230000, 90000, 85000, 30000, 168000, 402000, 348000, 195000, 290000, 475000, 340000, 235000, 250000, 397000, 223000, 470000, 570006]
@@ -101,6 +121,43 @@ internal static class ShellRender
                         }
 
                         await RenderAsync(Path.Combine(outputFolder, "gateway-active.png"), (_, _, _) => Task.FromResult(healthy), false, ShowFlow);
+                        foreach (var side in new string?[] { null, "Desktop", "CLI" })
+                        {
+                            await RenderAsync(Path.Combine(outputFolder, $"dual-{side?.ToLowerInvariant() ?? "active"}.png"),
+                                (_, _, _) => Task.FromResult(healthy), false, window =>
+                                {
+                                    if (side != null) ToggleTheme(window);
+                                    if (side == "CLI") { window.Width = window.MinWidth; window.Height = window.MinHeight; }
+                                    ArrangeFlow(window, true, side);
+                                }, verify: async window =>
+                                {
+                                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                                    var page = Descendants<StatusPage>(window).Single();
+                                    var desktopAction = side == "Desktop" ? "检查并解除阻断" : "安全启动";
+                                    var cliAction = side == "CLI" ? "检查并恢复 CLI" : "启动 T3 Code";
+                                    var titleRow = (FrameworkElement)page.CliSetup.Parent;
+                                    var right = page.CliSetup.TranslatePoint(new Point(page.CliSetup.ActualWidth, 0), titleRow).X;
+                                    var action = page.CliAction;
+                                    var desired = action.DesiredSize.Width - action.Margin.Left - action.Margin.Right;
+                                    if (page.CliSetup.ActualWidth < 24 || right > titleRow.ActualWidth + 1 ||
+                                        action.ActualWidth < desired - 1)
+                                        throw new InvalidOperationException($"CLI 设置和启动按钮应完整可见，齿轮右边缘 {right}/{titleRow.ActualWidth}，按钮宽度 {action.ActualWidth}/{desired}");
+                                    if (!page.DesktopAction.IsEnabled || !page.CliAction.IsEnabled ||
+                                        !Equals(page.DesktopAction.Content, desktopAction) || !Equals(page.CliAction.Content, cliAction) ||
+                                        System.Windows.Automation.AutomationProperties.GetName(page.DesktopAction) != "Claude Desktop · " + desktopAction ||
+                                        System.Windows.Automation.AutomationProperties.GetName(page.CliAction) != "T3 Code · " + cliAction)
+                                        throw new InvalidOperationException($"阻断 {side} 时两端的入口名称或可用性错误");
+                                });
+                        }
+                        await RenderAsync(Path.Combine(outputFolder, "checks-cli.png"), (_, _, _) => Task.FromResult(healthy), false, window =>
+                        {
+                            ArrangeFlow(window, true);
+                            window.Navigate("Checks");
+                            window.Checks.Select(ClaudeDamnCheckIds.CliConnections);
+                            if (window.Checks.SelectedItem?.Id != ClaudeDamnCheckIds.CliConnections ||
+                                window.Checks.Detail?.Title != "Claude CLI 连接")
+                                throw new InvalidOperationException("CLI 连接应有独立的检查详情");
+                        });
                         await RenderAsync(Path.Combine(outputFolder, "update-progress.png"), (_, _, _) => Task.FromResult(healthy), false,
                             window =>
                             {
@@ -325,7 +382,7 @@ internal static class ShellRender
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        if (!thread.Join(TimeSpan.FromSeconds(120))) errors.Add("渲染超时");
+        if (!thread.Join(TimeSpan.FromSeconds(180))) errors.Add("渲染超时");
         foreach (var error in errors) Console.Error.WriteLine(error);
         Console.WriteLine(errors.Count == 0 ? $"Rendered to {outputFolder}" : "Render failed");
         return errors.Count == 0 ? 0 : 1;
@@ -441,11 +498,15 @@ internal static class ShellRender
     {
         var panel = Descendants<GatewayPanel>(window).Single();
         var setup = (IndependentGatewayTests.FakeSetup)window.Coordinator.Gateway;
-        panel.Configure.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        var page = Descendants<StatusPage>(window).Single();
+        if (!Equals(page.CliAction.Content, "接入 T3 Code")) throw new InvalidOperationException("未启用网关时应提供接入入口");
+        page.CliAction.Command.Execute(null);
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if (!panel.Setup.IsVisible || panel.Switch.IsEnabled) throw new InvalidOperationException("配置上游时应使用保存并启用");
         if (panel.CliSwitch.IsChecked != true || !panel.CliProxy.IsVisible || !panel.CliVariables.Text.Contains("HTTPS_PROXY=http://127.0.0.1:37429"))
             throw new InvalidOperationException("启用独立 CLI 后应显示可复制的代理变量");
+        if (panel.CliVariables.TranslatePoint(new Point(0, panel.CliVariables.ActualHeight), page).Y > page.ActualHeight + 1)
+            throw new InvalidOperationException("首页接入 T3 Code 后应滚动到代理变量");
         panel.Port.Text = "37429";
         panel.ApplyPort.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         if (!panel.Setup.IsVisible || !panel.SetupNote.Text.Contains("不能作为上游"))

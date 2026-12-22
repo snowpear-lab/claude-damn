@@ -140,13 +140,14 @@ public static class ClaudeDamnCliRunner
                             throw new InvalidOperationException("管理员助手未就绪，请重连后重试。");
                         if (!GatewayHealth.SupportsRouteGuard(status))
                             throw new InvalidOperationException(GatewayHealth.UpdateHelper);
-                        if (config.GatewayCliEnabled && !GatewayHealth.SupportsCli(status))
-                            throw new InvalidOperationException(GatewayHealth.UpdateHelperForCli);
+                        if (config.GatewayCliEnabled && GatewayHealth.CliIssue(status) is { } issue)
+                            throw new InvalidOperationException(issue);
                     }
                     var response = await ctx.SendHelper(helperCommand, cancellationToken);
                     var ok = response.TryGetProperty("ok", out var result) && result.ValueKind == JsonValueKind.True;
                     if (ok && command == "gateway-disable")
                     {
+                        await ClearCliBlockAsync(ctx, cancellationToken);
                         if (!ctx.ConfigStore.IsCurrent(configFingerprint))
                             throw new InvalidOperationException("配置已变更，未写回停用状态，请重试");
                         ctx.ConfigStore.Save(config with { ManagedGatewayEnabled = false, IndependentGatewayEnabled = false }, preserveExistingApiKeyIfEmpty: true);
@@ -168,11 +169,14 @@ public static class ClaudeDamnCliRunner
                         var status = await ctx.SendHelper("status", cancellationToken);
                         if (!status.TryGetProperty("ok", out var connected) || connected.ValueKind != JsonValueKind.True)
                             throw new InvalidOperationException("管理员助手未就绪，请重连后重试。");
-                        if (!GatewayHealth.SupportsCli(status))
-                            throw new InvalidOperationException(GatewayHealth.UpdateHelperForCli);
+                        if (GatewayHealth.CliIssue(status) is { } issue)
+                            throw new InvalidOperationException(issue);
                     }
                     if (action != "status")
                     {
+                        if (!ctx.ConfigStore.IsCurrent(configFingerprint))
+                            throw new InvalidOperationException("配置不可读或已变更，请重试");
+                        if (action == "off") await ClearCliBlockAsync(ctx, cancellationToken);
                         if (!ctx.ConfigStore.IsCurrent(configFingerprint))
                             throw new InvalidOperationException("配置不可读或已变更，请重试");
                         config = config with { GatewayCliEnabled = action == "on" };
@@ -180,6 +184,7 @@ public static class ClaudeDamnCliRunner
                     }
                     ctx.Out.WriteLine($"独立 CLI 走网关：{(config.GatewayCliEnabled ? "已启用" : "未启用")}" +
                         (config.GatewayCliEnabled && !config.IndependentGatewayEnabled ? "，将在启用独立网关后生效" : ""));
+                    if (ctx.StateStore.Load().CliBlocked) ctx.Out.WriteLine("Claude CLI 已阻断，请在首页检查并恢复 CLI。");
                     foreach (var path in installed) ctx.Out.WriteLine(path);
                     if (installed.Count == 0) ctx.Out.WriteLine(ClaudeCliLauncher.NotFound);
                     if (config.GatewayCliEnabled) ctx.Out.WriteLine(ClaudeCliLauncher.EnableNotice(ctx.UsesLocalApi()));
@@ -189,11 +194,20 @@ public static class ClaudeDamnCliRunner
                 {
                     if (config is not { IndependentGatewayEnabled: true, GatewayCliEnabled: true })
                         throw new InvalidOperationException("请先启用独立网关，再执行 gateway-cli on。");
+                    if (ctx.StateStore.Load().CliBlocked)
+                        throw new InvalidOperationException("Claude CLI 已被 claude-damn 断开。请在 claude-damn 首页检查并恢复后再启动。");
                     var executable = ctx.FindClaudeCli().FirstOrDefault()
                         ?? throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
                     var gateway = await ctx.SendHelper("gateway-status", cancellationToken);
                     if (!gateway.TryGetProperty("ok", out var ready) || ready.ValueKind != JsonValueKind.True)
                         throw new InvalidOperationException("独立网关未就绪，未启动 Claude。请先执行网关自检。");
+                    if (GatewayHealth.CliIssue(gateway) is { } issue) throw new InvalidOperationException(issue);
+                    if (!GatewayHealth.SupportsRouteGuard(gateway) || !gateway.TryGetProperty("flow", out var value) ||
+                        value.Deserialize<GatewayFlow>() is not { CliBlocked: false, Health: { Ready: true } health } flow ||
+                        flow.Session == Guid.Empty || flow.Session != health.Session || !health.IsFresh(DateTimeOffset.UtcNow) ||
+                        !health.MatchesPolicy(config) || config.ExitIpAllowlistEnabled && !health.SupportsExitIpAllowlist ||
+                        ctx.StateStore.Load().CliBlocked || !ctx.ConfigStore.IsCurrent(configFingerprint))
+                        throw new InvalidOperationException("CLI 已阻断，或网关出口与设置未通过复核。请在首页检查后再启动。");
                     exitCode = await ctx.RunClaude(ClaudeCliLauncher.CreateStartInfo(executable, args[1..]), cancellationToken);
                     break;
                 }
@@ -242,8 +256,9 @@ public static class ClaudeDamnCliRunner
                 {
                     var engine = new ClaudeDamnCheckEngine(ctx.Probe, ctx.ProcessInspector);
                     var report = await engine.RunAsync(config, full: true, cancellationToken);
-                    checks = report.Checks;
-                    var blocking = ProtectionPolicyEvaluator.GetEffectiveBlockingFailures(report, ctx.StateStore.Load().IgnoreWebRtc);
+                    checks = report.AllChecks;
+                    var blocking = ProtectionPolicyEvaluator.GetEffectiveBlockingFailures(
+                        report with { Checks = checks }, ctx.StateStore.Load().IgnoreWebRtc);
                     exitCode = blocking.Count == 0 && !report.Network.ProxyPathSkipped ? 0 : 1;
                     if (command == "domain-audit")
                     {
@@ -260,7 +275,7 @@ public static class ClaudeDamnCliRunner
                     }
                     else if (command == "checkdetail")
                     {
-                        foreach (var c in report.Checks)
+                        foreach (var c in checks)
                         {
                             var statuses = c.Id == ClaudeDamnCheckIds.ClaudeDomains && c.Evidence.TryGetValue("statuses", out var codes)
                                 ? $" · {codes}" : "";
@@ -294,21 +309,23 @@ public static class ClaudeDamnCliRunner
                             Array.Empty<string>(), false, new Dictionary<string, string>()),
                         Array.Empty<ProcessInfo>());
                     var report = await engine.RunSingleCheckAsync(baseline, targetId, config, cancellationToken);
-                    var found = report.Checks.FirstOrDefault(c => string.Equals(c.Id, targetId, StringComparison.OrdinalIgnoreCase));
+                    var found = report.AllChecks.FirstOrDefault(c => string.Equals(c.Id, targetId, StringComparison.OrdinalIgnoreCase));
                     if (found is null)
                     {
                         ctx.Error.WriteLine($"未知检查项：{args[1]}");
                         return 1;
                     }
 
-                    checks = new[] { found };
+                    var cli = report.AllChecks.FirstOrDefault(c => c.Id == "cli-" + found.Id);
+                    checks = cli is null ? [found] : [found, cli];
                     ctx.Out.WriteLine($"{found.Id}={found.Status.ToString().ToLowerInvariant()}:{found.Detail}");
                     if (found.HttpsResults is { } results)
                         foreach (var line in ClaudeHttpsResult.DetailLines(results, found.Evidence.GetValueOrDefault("route_sample")))
                             ctx.Out.WriteLine(line);
                     if (found.Id == ClaudeDamnCheckIds.ClaudeRouting && report.Network.ClaudeEgress is { } evidence)
                         ctx.Out.WriteLine(RoutingPresentation.Details(evidence, config.ExpectedExitIp));
-                    exitCode = found.Blocking && found.Status is CheckStatus.Fail or CheckStatus.Unknown ? 1 : 0;
+                    if (cli is not null) ctx.Out.WriteLine($"{cli.Id}={cli.Status.ToString().ToLowerInvariant()}:{cli.Detail}");
+                    exitCode = checks.Any(c => c.Blocking && c.Status is CheckStatus.Fail or CheckStatus.Unknown) ? 1 : 0;
                     break;
                 }
                 case "status":
@@ -534,6 +551,8 @@ public static class ClaudeDamnCliRunner
                         ["claudeRoutingEnabled"] = config.ClaudeRoutingEnabled,
                         ["claudeDomains"] = config.ClaudeDomains ?? [],
                         ["routingGatewayKeyConfigured"] = !string.IsNullOrWhiteSpace(config.RoutingGatewayPublicKey),
+                        ["exitIpAllowlistEnabled"] = config.ExitIpAllowlistEnabled,
+                        ["exitIpAllowlistCount"] = config.ExitIpAllowlist?.Count ?? 0,
                         ["expectedExitIpConfigured"] = !string.IsNullOrWhiteSpace(config.ExpectedExitIp),
                         ["ipReputation"] = config.IpReputation is null
                             ? null
@@ -686,6 +705,18 @@ public static class ClaudeDamnCliRunner
             updated = updated with { RoutingGatewayPublicKey = gatewayKey.GetString()?.Trim() };
         if (root.TryGetProperty("expectedExitIp", out var expectedExit))
             updated = updated with { ExpectedExitIp = expectedExit.GetString()?.Trim() };
+        if (root.TryGetProperty("exitIpAllowlistEnabled", out var enabled))
+        {
+            if (enabled.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new ArgumentException("exitIpAllowlistEnabled 必须为布尔值");
+            updated = updated with { ExitIpAllowlistEnabled = enabled.GetBoolean() };
+        }
+        if (root.TryGetProperty("exitIpAllowlist", out var ips))
+        {
+            if (ips.ValueKind != JsonValueKind.Array || ips.EnumerateArray().Any(i => i.ValueKind != JsonValueKind.String))
+                throw new ArgumentException("exitIpAllowlist 必须是 IPv4 字符串数组");
+            updated = updated with { ExitIpAllowlist = ips.EnumerateArray().Select(i => i.GetString()!).ToArray() };
+        }
         if (root.TryGetProperty("claudeDomains", out var claudeDomains))
         {
             if (claudeDomains.ValueKind != JsonValueKind.Array ||
@@ -880,11 +911,21 @@ public static class ClaudeDamnCliRunner
         }
     }
 
+    // Nothing checks the CLI once it has left the gateway, so a block left behind could never be lifted.
+    private static async Task ClearCliBlockAsync(ClaudeDamnCliContext ctx, CancellationToken token)
+    {
+        if (!ctx.StateStore.Load().CliBlocked) return;
+        var response = await ctx.SendHelper("cli-clear-block", token);
+        if (!response.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
+            throw new InvalidOperationException("未能解除 Claude CLI 阻断，请重连管理员助手后重试。");
+        ctx.StateStore.Save(ctx.StateStore.Load().WithoutCliBlock());
+    }
+
     private static void WriteUsage(TextWriter writer)
     {
         var sb = new StringBuilder();
         sb.AppendLine("claude-damn.Cli 用法：");
-        sb.AppendLine("  check | checkdetail | check-item <check-id>");
+        sb.AppendLine("  check | checkdetail | check-item <check-id>   (cli- 开头的行只属于 Claude CLI)");
         sb.AppendLine("  routing-preview [json] | routing-scope | check-item claude-routing");
         sb.AppendLine("  routing-simulate <current.json> [proposed.json]");
         sb.AppendLine("  routing-acceptance <records.json>");

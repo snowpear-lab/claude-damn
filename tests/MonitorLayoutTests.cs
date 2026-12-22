@@ -23,7 +23,8 @@ internal static class MonitorLayoutTests
         var checks = report.Checks.Select(check => check with
         {
             Evidence = new Dictionary<string, string> { ["collection_state"] = "collected" },
-            ObservedAt = report.ObservedAt
+            ObservedAt = report.ObservedAt,
+            Status = check.Id == ClaudeDamnCheckIds.IpConsistency ? CheckStatus.Ok : check.Status
         }).ToArray();
         var sample = report with
         {

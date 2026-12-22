@@ -26,6 +26,15 @@ internal sealed record BlockNotice(string Reason, DateTimeOffset? At, bool Uncon
         new(string.IsNullOrWhiteSpace(state.TripReason) || state.TripReason == "暂无"
             ? "上次运行已阻断，未记录具体原因" : state.TripReason, state.BlockedAt, state.BlockUnconfirmed);
 
+    public static BlockNotice? RestoreCli(ClaudeDamnState state) => !state.CliBlocked ? null :
+        new(string.IsNullOrWhiteSpace(state.CliTripReason) ? "上次运行已阻断 Claude CLI" : state.CliTripReason,
+            state.CliBlockedAt, state.CliBlockUnconfirmed);
+
+    public ClaudeDamnState ApplyCliTo(ClaudeDamnState state) => state with
+    {
+        CliBlocked = true, CliTripReason = Reason, CliBlockedAt = At, CliBlockUnconfirmed = Unconfirmed
+    };
+
     public static BlockNotice Create(IReadOnlyList<CheckResult> failures, string? trigger,
         string? firewallError, DateTimeOffset at)
     {

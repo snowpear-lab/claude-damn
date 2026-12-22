@@ -9,5 +9,8 @@ public partial class StatusPage : System.Windows.Controls.UserControl
         InitializeComponent();
         ProtectionBar.DataContext = settings;
         DataContext = viewModel;
+        viewModel.OpenCliSetup += Gateway.OpenCliSetup;
     }
+
+    private void OpenCliSettings(object sender, System.Windows.RoutedEventArgs e) => Gateway.OpenCliSetup();
 }

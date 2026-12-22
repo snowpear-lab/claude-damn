@@ -100,7 +100,10 @@ public sealed class ClaudeDamnConfigStore
     {
         try
         {
-            using var input = new StreamReader(_path, Encoding.UTF8);
+            // The relay also reads policy on new connections. Allow the settings
+            // writer to atomically replace the file while a reader has it open.
+            using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var input = new StreamReader(stream, Encoding.UTF8);
             if (input.BaseStream.Length > 4 * 65536 + 4)
             {
                 raw = string.Empty;
@@ -227,6 +230,24 @@ public sealed class ClaudeDamnConfigStore
             }
 
             expectedIp = null;
+        }
+
+        var allowlist = new List<string>();
+        foreach (var entry in input.ExitIpAllowlist ?? [])
+        {
+            var ip = entry?.Trim() ?? "";
+            if (!ClaudeEgress.IsPublicTarget(ip))
+            {
+                if (throwOnError) throw new ArgumentException($"出口 IP 白名单只能填写完整的公网 IPv4 地址，请检查“{ip}”");
+                continue;
+            }
+            if (!allowlist.Contains(ip)) allowlist.Add(ip);
+        }
+        if (throwOnError && input.ExitIpAllowlistEnabled)
+        {
+            if (allowlist.Count == 0) throw new ArgumentException("开启出口 IP 白名单前，请至少填写一个公网 IPv4 地址");
+            if (expectedIp != null && !allowlist.Contains(expectedIp))
+                throw new ArgumentException("期望出口 IP 必须在白名单内。允许多个出口时请清空期望出口 IP");
         }
 
         var configuredDomains = new List<string>();
@@ -384,6 +405,7 @@ public sealed class ClaudeDamnConfigStore
             VpnAdapterPattern = string.IsNullOrWhiteSpace(input.VpnAdapterPattern) ? null : input.VpnAdapterPattern.Trim(),
             ExpectedExitCountry = expectedCountry,
             ExpectedExitIp = expectedIp,
+            ExitIpAllowlist = allowlist.Count > 0 ? allowlist : null,
             ClaudeDomains = configuredDomains.Count == 0 ? null : configuredDomains,
             ExpectedLocale = expectedLocale,
             FlClashController = flClash,
@@ -454,89 +476,40 @@ public sealed class IpHistoryStore
     private const long WindowSeconds = 172800; // 48 hours
     private readonly string _directory;
     private readonly string _historyPath;
-    private readonly string _lastIpPath;
 
     public IpHistoryStore(string? directory = null)
     {
         _directory = directory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             InstallationIdentity.Id);
-        _historyPath = Path.Combine(_directory, "iphistory.log");
-        _lastIpPath = Path.Combine(_directory, "lastip.txt");
+        // Legacy iphistory.log and lastip.txt also included idle checks.
+        _historyPath = Path.Combine(_directory, "claude-usage-ips.log");
     }
 
     public (string PreviousIp, int UniqueCount48h) RecordAndInspect(string currentIp, DateTimeOffset nowUtc)
     {
-        var previousIp = ReadLastIp();
-        if (string.IsNullOrWhiteSpace(currentIp) || currentIp.Any(char.IsWhiteSpace))
-        {
-            return (previousIp, CountUniqueInWindow(nowUtc));
-        }
-
-        Directory.CreateDirectory(_directory);
-        var nowEpoch = nowUtc.ToUnixTimeSeconds();
-        var cutoff = nowEpoch - WindowSeconds;
-        var kept = new List<string>();
-        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
+        var now = nowUtc.ToUnixTimeSeconds();
+        var lastSeen = new Dictionary<string, long>(StringComparer.Ordinal);
+        var previous = string.Empty;
         if (File.Exists(_historyPath))
         {
-            foreach (var line in File.ReadAllLines(_historyPath, Encoding.ASCII))
+            foreach (var line in File.ReadLines(_historyPath, Encoding.ASCII))
             {
                 var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length == 2 && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var stamp) && stamp >= cutoff)
-                {
-                    kept.Add(line);
-                    unique.Add(parts[0]);
-                }
+                if (parts.Length != 2 || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var stamp)
+                    || stamp < now - WindowSeconds || stamp > now || !IPAddress.TryParse(parts[0], out _)) continue;
+                lastSeen[parts[0]] = stamp;
+                previous = parts[0];
             }
         }
+        if (!IPAddress.TryParse(currentIp, out _)) return (previous, lastSeen.Count);
 
-        kept.Add($"{currentIp} {nowEpoch}");
-        unique.Add(currentIp);
-
-        WriteAtomically(_historyPath, string.Join('\n', kept) + "\n", Encoding.ASCII);
-        WriteAtomically(_lastIpPath, currentIp, Encoding.ASCII);
-        return (previousIp, unique.Count);
-    }
-
-    public string ReadLastIp()
-    {
-        try
-        {
-            return File.Exists(_lastIpPath) ? File.ReadAllText(_lastIpPath, Encoding.ASCII).Trim() : string.Empty;
-        }
-        catch
-        {
-            return string.Empty;
-        }
-    }
-
-    private int CountUniqueInWindow(DateTimeOffset nowUtc)
-    {
-        if (!File.Exists(_historyPath))
-        {
-            return 0;
-        }
-
-        var cutoff = nowUtc.ToUnixTimeSeconds() - WindowSeconds;
-        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            foreach (var line in File.ReadAllLines(_historyPath, Encoding.ASCII))
-            {
-                var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length == 2 && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var stamp) && stamp >= cutoff)
-                {
-                    unique.Add(parts[0]);
-                }
-            }
-        }
-        catch
-        {
-        }
-
-        return unique.Count;
+        // Only the most recent sighting of each IP matters. The last line is the previous exit.
+        Directory.CreateDirectory(_directory);
+        lastSeen.Remove(currentIp);
+        var lines = lastSeen.Select(pair => $"{pair.Key} {pair.Value}").Append($"{currentIp} {now}");
+        WriteAtomically(_historyPath, string.Join('\n', lines) + "\n", Encoding.ASCII);
+        return (previous, lastSeen.Count + 1);
     }
 
     private static void WriteAtomically(string path, string content, Encoding encoding)
@@ -564,10 +537,14 @@ public sealed class ClaudeDamnLogger
     private const string HttpsBlocker = @"(?:proxy-client|vpn-adapter|default-route|wfp-policy|firewall-readiness|tcp-only-policy|live-routes|ipv6|claude-routing|egress-ip)";
     private static readonly Regex SafeHttpsCode = new(@"\A" + HttpsCode + @"\z");
     private static readonly Regex SafeHttpsBlocker = new(@"\A" + HttpsBlocker + @"\z");
+    private const string TcpSource = @"[A-Za-z0-9._-]{1,40}>(?:local|remote|unknown):[0-9]{1,5}(?:\([A-Za-z0-9._-]{1,40}\))?";
+    private const string TcpSources = TcpSource + "(?:," + TcpSource + "){0,5}";
+    private static readonly Regex SafeTcpSources = new(@"\A" + TcpSources + @"\z");
     private static readonly Regex SafeLinePattern = new(
         @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z action=[a-z0-9-]+ status=[a-z0-9-]+ duration_ms=\d+" +
         @"(?: (?!https-)[a-z0-9-]+=(?:ok|warn|fail|unknown|skip)| https-state=(?:blocked|cached|stale|not-collected|truncated)" +
         @"| (?:proxied|direct|unverified|sentry|desktop-ingest|analytics|tcp-unexpected|tcp-local|tcp-nonlocal|tcp-pairs)=[0-9]{1,7}" +
+        @"| tcp-source=" + TcpSources +
         @"| https-blocked-by=" + HttpsBlocker + @"| https-(?:api|platform|web|claude|anthropic|custom-[1-9][0-9]?)=" + HttpsCode + @")*\z",
         RegexOptions.Compiled);
 
@@ -626,7 +603,7 @@ public sealed class ClaudeDamnLogger
                         AppendHttpsSummary(builder, check);
                     if (check.Id == ClaudeDamnCheckIds.ActiveConnections && check.Evidence.GetValueOrDefault("stale") != "true")
                     {
-                        // Aggregate counts only. Never persist addresses, ports, PIDs or paths here.
+                        // Counts, program names and target ports. Never persist addresses, PIDs or paths here.
                         void Count(string key, string label)
                         {
                             if (int.TryParse(check.Evidence.GetValueOrDefault(key), out var count) && count is >= 0 and <= 9999999)
@@ -636,6 +613,8 @@ public sealed class ClaudeDamnLogger
                         Count("loopback_count", "tcp-local");
                         Count("nonloopback_count", "tcp-nonlocal");
                         Count("internal_pairs", "tcp-pairs");
+                        if (check.Evidence.GetValueOrDefault("unexpected_sources") is { } sources && SafeTcpSources.IsMatch(sources))
+                            builder.Append(" tcp-source=").Append(sources);
                     }
                 }
             }
@@ -789,7 +768,7 @@ public static class DiagnosticsExporter
                 JsonSerializer.Serialize(envPayload, jsonOptions),
                 new UTF8Encoding(false));
 
-            var checkStatuses = report?.Checks.ToDictionary(
+            var checkStatuses = report?.AllChecks.ToDictionary(
                 check => check.Id,
                 check => check.Status.ToString().ToLowerInvariant(),
                 StringComparer.OrdinalIgnoreCase) ?? new Dictionary<string, string>();
@@ -797,6 +776,8 @@ public static class DiagnosticsExporter
             {
                 observed_at = report?.ObservedAt.ToString("o"),
                 blocked = state.Blocked,
+                cli_blocked = state.CliBlocked,
+                cli_block_unconfirmed = state.CliBlockUnconfirmed,
                 timezone_override_active = state.TimezoneOverrideActive,
                 wfp_policy_state = report?.Network.WfpPolicyState ?? "unknown",
                 routing_rule_count = report?.Network.ClaudeEgress?.Routes.Count,
@@ -815,6 +796,9 @@ public static class DiagnosticsExporter
                 proxy_client_mode = config.ProxyClientMode,
                 expected_exit_country = config.ExpectedExitCountry,
                 expected_exit_ip_configured = !string.IsNullOrWhiteSpace(config.ExpectedExitIp),
+                exit_ip_allowlist_enabled = config.ExitIpAllowlistEnabled,
+                independent_gateway_enabled = config.IndependentGatewayEnabled,
+                gateway_cli_enabled = config.GatewayCliEnabled,
                 claude_routing_enabled = config.ClaudeRoutingEnabled,
                 routing_key_configured = !string.IsNullOrWhiteSpace(config.RoutingGatewayPublicKey),
                 expected_locale = config.ExpectedLocale,

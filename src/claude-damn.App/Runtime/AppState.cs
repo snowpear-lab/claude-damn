@@ -17,6 +17,8 @@ internal sealed partial class AppState : ObservableObject
     [ObservableProperty] private MonitorSnapshot? _monitor;
 
     [ObservableProperty] private BlockNotice? _trip;
+    [ObservableProperty] private BlockNotice? _cliTrip;
+    [ObservableProperty] private bool _gatewayWaiting;
 
     [ObservableProperty] private ProtectionBadgeState _badge = new("检查中", "StatusUnknownBackgroundBrush", "StatusUnknownBrush");
 
@@ -61,6 +63,7 @@ internal sealed partial class AppState : ObservableObject
     public IReadOnlyList<IpQualityScorePoint> IpQualityHistory { get; private set; } = [];
 
     public bool Blocked => Trip is not null;
+    public bool CliBlocked => CliTrip is not null;
 
     public bool IsBusy => CurrentOperation is not null;
 
@@ -78,6 +81,7 @@ internal sealed partial class AppState : ObservableObject
     }
 
     partial void OnTripChanged(BlockNotice? value) => OnPropertyChanged(nameof(Blocked));
+    partial void OnCliTripChanged(BlockNotice? value) => OnPropertyChanged(nameof(CliBlocked));
 
     partial void OnCurrentOperationChanged(string? value) => OnPropertyChanged(nameof(IsBusy));
 }

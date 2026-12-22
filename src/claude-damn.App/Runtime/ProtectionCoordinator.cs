@@ -31,6 +31,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     private readonly NetworkChanges _networkChanges = new();
     private readonly DispatcherTimer _networkTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly DispatcherTimer _proofTimer = new(DispatcherPriority.Send);
+    private readonly DispatcherTimer _gatewayHold = new(DispatcherPriority.Send);
+    private long _gatewayHoldStarted;
+    private bool _gatewayHoldExpired;
     private readonly Queue<NetworkEvent> _networkEvents = new();
     private readonly NetworkHistory _networkHistory;
     private CancellationTokenSource _checkCancellation = new();
@@ -77,8 +80,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
         var state = _stateStore.Load();
         State.Trip = BlockNotice.Restore(state);
+        State.CliTrip = BlockNotice.RestoreCli(state);
         State.IgnoreWebRtc = state.IgnoreWebRtc;
-        if (State.Trip is not null) SetBlockedBadge();
+        if (State.Blocked || State.CliBlocked) SetBlockedBadge();
 
         _timer = new DispatcherTimer { Interval = SettingsService.MonitorInterval(_config) };
         _timer.Tick += async (_, _) =>
@@ -91,6 +95,14 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var full = _fullCheckPending || DateTimeOffset.UtcNow - _lastFullCheck >=
                        TimeSpan.FromMinutes(_config.FullIntervalMinutes);
             await RunCheckAsync(full);
+        };
+        // The regular interval can be a minute, so the deadline brings its own check.
+        _gatewayHold.Interval = services.GatewayGrace;
+        _gatewayHold.Tick += async (_, _) =>
+        {
+            _gatewayHold.Stop();
+            _gatewayHoldExpired = true;
+            await RunCheckAsync(false);
         };
     }
 
@@ -190,6 +202,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         _timer.Stop();
         _networkTimer.Stop();
         _proofTimer.Stop();
+        _gatewayHold.Stop();
         _networkChanges.Dispose();
         _networkCycle.Dispose();
         _processMonitor?.Dispose();
@@ -316,6 +329,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 _lastFullCheck = DateTimeOffset.UtcNow;
                 _fullCheckPending = false;
             }
+            report = WithCurrentCli(report);
             report = report with
             {
                 Network = report.Network with
@@ -327,7 +341,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var effectiveFull = full || report.Network.ContextChanged;
             _lastReport = report;
             Present(report);
-            await ApplyProtectionDecisionAsync(report, allowClearBlock: false);
+            await ApplyProtectionDecisionAsync(report);
 
             if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
             if (string.Equals(report.Network.WfpPolicyState, "active", StringComparison.OrdinalIgnoreCase))
@@ -354,7 +368,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                     if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
                     _lastReport = report;
                     Present(report);
-                    await ApplyProtectionDecisionAsync(report, allowClearBlock: false);
+                    await ApplyProtectionDecisionAsync(report);
                     if (string.Equals(report.Network.WfpPolicyState, "active", StringComparison.OrdinalIgnoreCase))
                     {
                         _lastAutoWfpRefreshAdapterGuid = null;
@@ -377,9 +391,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             {
                 _logger.LogAction(
                     "full-check",
-                    report.CanRecover ? "ok" : "warn",
+                    report.CanRecover && report.Cli?.CanRecover != false ? "ok" : "warn",
                     sw.ElapsedMilliseconds,
-                    report.Checks,
+                    report.AllChecks,
                     _config.LoggingEnabled);
             }
 
@@ -396,17 +410,17 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var timeoutMsg = $"监控循环超时（{(full ? "完整检查 >45s" : "轻量检查 >20s")}），已将旧证据标为未验证并执行安全评估";
             RecordNetworkEvent(NetworkEventKind.CheckTimeout);
             State.StatusLine = timeoutMsg;
-            var processes = await CurrentProcessesAfterFailureAsync();
+            var processes = await ReadBothGroupsAsync();
             if (_exiting || !NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
             var trigger = full ? "完整检查超时（45 秒），无法确认网络环境" : "轻量检查超时（20 秒），无法确认网络环境";
             if (_lastReport is not null)
             {
-                _lastReport = EvidenceFreshness.AfterTimeout(_lastReport, sw.ElapsedMilliseconds) with { ProtectedProcesses = processes };
+                _lastReport = WithProcesses(EvidenceFreshness.AfterTimeout(_lastReport, sw.ElapsedMilliseconds), processes);
                 Present(_lastReport);
             }
             await ProtectAfterFailureAsync(processes, trigger);
 
-            if (_blocked)
+            if (_blocked || State.CliBlocked)
             {
                 SetBlockedBadge();
             }
@@ -423,11 +437,11 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         {
             _fullCheckPending = true;
             RecordNetworkEvent(NetworkEventKind.CheckFailed);
-            var processes = await CurrentProcessesAfterFailureAsync();
+            var processes = await ReadBothGroupsAsync();
             if (_exiting || !NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
             if (_lastReport is not null)
             {
-                _lastReport = EvidenceFreshness.AfterFailedCheck(_lastReport, sw.ElapsedMilliseconds, false) with { ProtectedProcesses = processes };
+                _lastReport = WithProcesses(EvidenceFreshness.AfterFailedCheck(_lastReport, sw.ElapsedMilliseconds, false), processes);
                 Present(_lastReport);
             }
             var detail = $"后台检查失败：{exception.Message}";
@@ -437,7 +451,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 State.EmptyChecksMessage = State.StatusLine;
             }
             await ProtectAfterFailureAsync(processes, detail);
-            if (_blocked)
+            if (_blocked || State.CliBlocked)
             {
                 SetBlockedBadge();
             }
@@ -451,25 +465,57 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         }
     }
 
-    private async Task<IReadOnlyList<ProcessInfo>> CurrentProcessesAfterFailureAsync()
+    private sealed record RunningGroups(IReadOnlyList<ProcessInfo> Desktop, IReadOnlyList<ProcessInfo> Cli);
+
+    private async Task<IReadOnlyList<ProcessInfo>> ReadGroupAsync(bool cli)
     {
-        try { return await Task.Run(_services.FindClaudeProcesses); }
+        try { return await Task.Run(cli ? _services.FindCliProcesses : _services.FindClaudeProcesses); }
         catch (Exception)
         {
-            RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
-            return _lastReport?.ProtectedProcesses ?? [];
+            RecordNetworkEvent(cli ? NetworkEventKind.CliBlockUnconfirmed : NetworkEventKind.BlockUnconfirmed);
+            return (cli ? _lastReport?.Cli : _lastReport)?.ProtectedProcesses ?? [];
         }
     }
 
-    private async Task ProtectAfterFailureAsync(IReadOnlyList<ProcessInfo> processes, string reason)
+    private async Task<RunningGroups> ReadBothGroupsAsync()
     {
-        if (processes.Count == 0) return;
-        // The helper needs current identities even when the very first check failed.
-        // Never publish this placeholder as a completed network observation.
+        var desktop = ReadGroupAsync(false);
+        var cli = _config.ProtectCli ? await ReadGroupAsync(true) : [];
+        return new(await desktop, cli);
+    }
+
+    private static ClaudeDamnReport WithProcesses(ClaudeDamnReport report, RunningGroups groups) => report with
+    {
+        ProtectedProcesses = groups.Desktop,
+        Cli = report.Cli is { } cli ? cli with { ProtectedProcesses = groups.Cli } : null
+    };
+
+    // Never treat a missing CLI sample as a successful check, or use Desktop endpoints in its place.
+    private ClaudeDamnReport WithCurrentCli(ClaudeDamnReport report)
+    {
+        if (!_config.ProtectCli) return report.Cli is null ? report : report with { Cli = null };
+        if (report.Cli is not null) return report;
+        var missing = new CheckResult(ClaudeDamnCheckIds.ActiveConnections, "Claude CLI 连接", CheckStatus.Unknown,
+            true, "未取得 Claude CLI 检查结果，请重新检查。", new Dictionary<string, string>());
+        return report with
+        {
+            Cli = new(report.ObservedAt, [missing],
+                report.Network with { ActiveConnections = [], TcpEndpoints = null, UdpEndpoints = null }, [])
+        };
+    }
+
+    private async Task ProtectAfterFailureAsync(RunningGroups groups, string reason)
+    {
+        ResetGatewayWait(recovered: false);
+        // The very first cycle may have failed. Do not publish a placeholder as a fresh observation.
         var report = _lastReport ?? new ClaudeDamnReport(DateTimeOffset.UtcNow, [],
             new NetworkSnapshot("", "", "", "", "", "", "", "", [], [], [], false,
-                new Dictionary<string, string>(), ProxyPathSkipped: true), processes);
-        await BlockAndNotifyAsync(report, [], reason);
+                new Dictionary<string, string>(), ProxyPathSkipped: true), groups.Desktop);
+        var cli = _config.ProtectCli && groups.Cli.Count != 0
+            ? BlockCliAsync((report.Cli ?? report) with { ProtectedProcesses = groups.Cli, Cli = null }, [], reason)
+            : Task.CompletedTask;
+        if (groups.Desktop.Count != 0) await BlockAndNotifyAsync(report, [], reason);
+        await cli;
     }
 
     /// <summary>Re-runs one check. Not an exclusive operation, but refused while one is running. True when a result was presented.</summary>
@@ -503,17 +549,17 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var report = await _checks.RunSingleCheckAsync(_lastReport, checkId, _config, retestTimeout.Token);
             retestTimeout.Token.ThrowIfCancellationRequested();
             if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return false;
-            report = report with { Network = report.Network with { LastCycleDurationMs = sw.ElapsedMilliseconds, LastCycleTimedOut = false } };
+            report = WithCurrentCli(report) with { Network = report.Network with { LastCycleDurationMs = sw.ElapsedMilliseconds, LastCycleTimedOut = false } };
             _lastReport = report;
             Present(report);
-            await ApplyProtectionDecisionAsync(report, allowClearBlock: false);
+            await ApplyProtectionDecisionAsync(report);
             sw.Stop();
-            var single = report.Checks.FirstOrDefault(c => string.Equals(c.Id, checkId, StringComparison.OrdinalIgnoreCase));
+            var single = report.AllChecks.FirstOrDefault(c => string.Equals(c.Id, checkId, StringComparison.OrdinalIgnoreCase));
             _logger.LogAction(
                 "retest-" + checkId,
                 single?.Status.ToString().ToLowerInvariant() ?? "ok",
                 sw.ElapsedMilliseconds,
-                report.Checks,
+                report.AllChecks,
                 _config.LoggingEnabled);
             return true;
         }
@@ -526,14 +572,14 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var timedOut = ex is OperationCanceledException or TimeoutException;
             _logger.LogAction("retest-" + checkId, timedOut ? "timeout" : "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
             _fullCheckPending = true;
-            var processes = await CurrentProcessesAfterFailureAsync();
+            var processes = await ReadBothGroupsAsync();
             if (_exiting || !NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return false;
             if (_lastReport is not null)
             {
-                var previous = _lastReport with { ProtectedProcesses = processes };
+                var previous = WithProcesses(_lastReport, processes);
                 _lastReport = EvidenceFreshness.AfterSingleCheckFailure(previous, checkId, sw.ElapsedMilliseconds, timedOut);
                 Present(_lastReport);
-                var failed = GetEffectiveBlockingFailures(_lastReport).FirstOrDefault(c => c.Id == checkId);
+                var failed = _lastReport.AllChecks.FirstOrDefault(c => c.Id == checkId && c.Blocking && !c.Passed);
                 await ApplyProtectionDecisionAsync(_lastReport, trigger: failed is null
                     ? null : $"{failed.Title}复检{(timedOut ? "超时" : "失败")}，上次结果已失效");
             }
@@ -563,11 +609,17 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         State.Monitor = monitor;
         State.RecordIpQualityScore(monitor);
         State.Presented = report;
+        if (_config.ProtectCli && report.Cli?.Network.CliRelayBlocked == true && !State.CliBlocked)
+        {
+            State.CliTrip = BlockNotice.RestoreCli(_stateStore.Load()) ??
+                new BlockNotice("管理员助手仍在阻断 Claude CLI，请检查并恢复。", null);
+            SaveCliState();
+        }
         State.TimezoneStatus = null;
         State.StatusLine = monitor.Expired > 0
             ? $"{monitor.Expired} 项已过期，请复检 · 上次报告 {report.ObservedAt.ToLocalTime():HH:mm:ss}"
             : $"最近报告 {report.ObservedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss} · {monitor.Duration}";
-        if (_blocked)
+        if (_blocked || State.CliBlocked)
         {
             SetBlockedBadge();
         }
@@ -581,43 +633,49 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     // ---------------------------------------------------------------- protection decisions
 
-    private async Task TerminateClaudeWithLocalFallbackAsync(ClaudeDamnReport report)
+    private async Task TerminateLocallyAsync(ClaudeDamnReport report, bool cli)
     {
-        var termResult = await SendHelperAsync("terminate-tree", report);
-        if (termResult.Success)
-        {
-            return;
-        }
+        // The fallback operates on the intersection of two snapshots. A child in another group is never included.
+        var current = await ReadGroupAsync(cli);
+        foreach (var process in current)
+            if (report.ProtectedProcesses.Contains(process)) _services.TerminateOwned(process);
+    }
 
-        // Fail-Closed fallback: Claude Desktop runs under the current user token, so kill locally if Helper is unavailable
-        IReadOnlyList<ProcessInfo> current;
-        try { current = await Task.Run(_services.FindClaudeProcesses); }
-        catch (Exception)
-        {
-            RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
-            return;
-        }
-        foreach (var proc in current)
-        {
-            if (string.IsNullOrWhiteSpace(proc.Path) || string.IsNullOrWhiteSpace(proc.UserSid) ||
-                !report.ProtectedProcesses.Contains(proc)) continue;
-            try
-            {
-                using var process = Process.GetProcessById(proc.ProcessId);
-                process.Kill(entireProcessTree: true);
-            }
-            catch
-            {
-            }
-        }
+    private async Task<HelperCallResult> SendProtectionAsync(string command, ClaudeDamnReport report)
+    {
+        try { return await SendHelperAsync(command, report); }
+        catch (Exception ex) { return new(false, ex.Message, null); }
+    }
+
+    private async Task BlockCliAsync(ClaudeDamnReport report, IReadOnlyList<CheckResult> failures, string? trigger)
+    {
+        var original = State.CliTrip;
+        var at = DateTimeOffset.UtcNow;
+        // The helper independently resolves identities and ends only CLI relay streams and processes.
+        var result = await SendProtectionAsync("cli-block", report);
+        if (!result.Success) await TerminateLocallyAsync(report, cli: true);
+        State.CliTrip = original is null
+            ? BlockNotice.Create(failures, trigger, result.Success ? null : result.Detail, at)
+            : original with { Unconfirmed = !result.Success };
+        SaveCliState();
+        SetBlockedBadge();
+        if (original is null) RecordNetworkEvent(NetworkEventKind.CliBlocked);
+        if (!result.Success) RecordNetworkEvent(NetworkEventKind.CliBlockUnconfirmed);
+        _logger.LogAction(original is null ? "cli-trip-block" : "cli-enforce-block",
+            result.Success ? "blocked" : "unconfirmed", 0, report.Checks, _config.LoggingEnabled);
+        if (original is null || original.Unconfirmed == result.Success)
+            Notifier?.Notify(result.Success ? "Claude CLI 已阻断" : "Claude CLI 阻断未确认",
+                original is null ? BlockNotice.Notification(failures, trigger) : "请在首页检查 Claude CLI 的阻断状态。",
+                warning: true, timeoutMs: 8000);
     }
 
     private async Task BlockAndNotifyAsync(ClaudeDamnReport report, IReadOnlyList<CheckResult> failures, string? trigger)
     {
         var enforcing = _blocked;
-        var firewall = await SendHelperAsync("apply-block", report);
+        var firewall = await SendProtectionAsync("apply-block", report);
         var at = DateTimeOffset.UtcNow;
-        await TerminateClaudeWithLocalFallbackAsync(report);
+        if (!(await SendProtectionAsync("terminate-tree", report)).Success)
+            await TerminateLocallyAsync(report, cli: false);
         // A relaunch while locked must not replace the original cause with a
         // generic failure, especially when the new network checks are healthy.
         _trip = _trip is { } original && firewall.Success && !original.Unconfirmed
@@ -636,17 +694,31 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     private void SetBlockedBadge()
     {
-        if (_trip is { Unconfirmed: true })
-            SetBadge("阻断未确认", "StatusErrorBackgroundBrush", "StatusErrorBrush");
+        var label = _blocked && State.CliBlocked ? "双端" : State.CliBlocked ? "CLI " : _config.ProtectCli ? "Desktop " : "";
+        if (_trip is { Unconfirmed: true } || State.CliTrip is { Unconfirmed: true })
+            SetBadge(label + "阻断未确认", "StatusErrorBackgroundBrush", "StatusErrorBrush");
         else
-            SetBadge("已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
+            SetBadge(label + "已阻断", "StatusWarnBackgroundBrush", "StatusWarnBrush");
     }
 
     private void SetBadge(string text, string backgroundKey, string foregroundKey) =>
         State.Badge = new ProtectionBadgeState(text, backgroundKey, foregroundKey);
 
-    private void SetReportProtectionState(ClaudeDamnReport report) =>
-        State.Badge = UiPresentationState.ComputeBadge(report, blocked: false, _ignoreWebRtc);
+    private void SetReportProtectionState(ClaudeDamnReport report)
+    {
+        if (_blocked || State.CliBlocked) SetBlockedBadge();
+        else if (State.GatewayWaiting) SetBadge("等待网关恢复", "StatusWarnBackgroundBrush", "StatusWarnBrush");
+        else if (report.Cli is { } cli && GetEffectiveBlockingFailures(cli).Count > 0 &&
+            GetEffectiveBlockingFailures(report).Count == 0)
+            SetBadge("CLI 异常", "StatusErrorBackgroundBrush", "StatusErrorBrush");
+        else State.Badge = UiPresentationState.ComputeBadge(report, blocked: false, _ignoreWebRtc);
+    }
+
+    private void SaveCliState()
+    {
+        var state = _stateStore.Load();
+        _stateStore.Save(State.CliTrip?.ApplyCliTo(state) ?? state.WithoutCliBlock());
+    }
 
     private void ClearTrip(DateTimeOffset? lastCheckedAt)
     {
@@ -654,7 +726,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         SaveClaudeDamnState(lastCheckedAt);
     }
 
-    private async Task ApplyProtectionDecisionAsync(ClaudeDamnReport report, bool allowClearBlock = false, string? trigger = null)
+    private async Task ApplyProtectionDecisionAsync(ClaudeDamnReport report, string? trigger = null)
     {
         if (report.Network.LiveRoutes is { } audit && audit.Summary != _lastLoggedAudit &&
             report.Checks.Any(c => c.Id == ClaudeDamnCheckIds.LiveRoutes && !c.IsCached))
@@ -662,52 +734,86 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             _logger.LogRouteAudit(audit, _config.LoggingEnabled);
             _lastLoggedAudit = _config.LoggingEnabled ? audit.Summary : null;
         }
-        if (trigger is null && (_blocked || GetEffectiveBlockingFailures(report).Count > 0))
+        var cli = _config.ProtectCli ? report.Cli : null;
+        var refreshDesktop = _blocked || GetEffectiveBlockingFailures(report).Count > 0;
+        var refreshCli = cli is not null && (State.CliBlocked || GetEffectiveBlockingFailures(cli).Count > 0);
+        if (trigger is null && (refreshDesktop || refreshCli))
         {
-            // The initial PID list may be several probes old by the time a hard
-            // failure is known. Keep the sampled report intact for diagnostics.
+            // Keep sampled evidence intact for diagnostics. Only enforce against current identities.
             var version = _networkChanges.Version;
-            var current = await CurrentProcessesAfterFailureAsync();
+            var desktopRead = refreshDesktop ? ReadGroupAsync(false) : null;
+            var cliProcesses = refreshCli ? await ReadGroupAsync(true) : null;
+            var desktopProcesses = desktopRead is null ? null : await desktopRead;
             if (_exiting || !NetworkCurrent(version) || !ReferenceEquals(report, _lastReport)) return;
-            report = report with { ProtectedProcesses = current };
+            if (desktopProcesses is not null) report = report with { ProtectedProcesses = desktopProcesses };
+            if (cliProcesses is not null) cli = cli! with { ProtectedProcesses = cliProcesses };
         }
-        var decision = ProtectionPolicyEvaluator.Evaluate(report, _blocked, _ignoreWebRtc, allowClearBlock);
-        switch (decision.Action)
-        {
-            case ProtectionAction.ApplyBlockAndTerminate:
-            case ProtectionAction.EnforceExistingBlockTerminateOnly:
-                await BlockAndNotifyAsync(report, decision.BlockingFailures, trigger);
-                break;
-            case ProtectionAction.ClearBlock:
-            {
-                var helperResult = await SendHelperAsync("clear-block", report);
-                if (helperResult.Success)
-                {
-                    ClearTrip(report.ObservedAt);
-                    SetReportProtectionState(report);
-                }
-                else
-                {
-                    State.StatusLine = $"解除阻断失败：{helperResult.Detail}";
-                }
 
-                break;
-            }
-            case ProtectionAction.StayBlocked:
-                SetBlockedBadge();
-                SaveClaudeDamnState(report.ObservedAt);
-                break;
-            default:
-                SetReportProtectionState(report);
-                SaveClaudeDamnState(report.ObservedAt);
-                break;
-        }
+        var desktopDecision = ProtectionPolicyEvaluator.Evaluate(report, _blocked, _ignoreWebRtc);
+        var cliDecision = cli is null ? null : ProtectionPolicyEvaluator.Evaluate(cli, State.CliBlocked, false);
+        var now = DateTimeOffset.UtcNow;
+        bool CanWait(ClaudeDamnReport side, ProtectionDecision decision) =>
+            decision.Action == ProtectionAction.ApplyBlockAndTerminate && trigger is null &&
+            ProtectionPolicyEvaluator.CanWaitForGateway(_config, side, now);
+        var waitDesktop = CanWait(report, desktopDecision);
+        var waitCli = cli is not null && CanWait(cli, cliDecision!);
+        // One paused upstream has one deadline. A healthy/idle side must never reset its peer's timer.
+        var waiting = UpdateGatewayWait(waitDesktop || waitCli, report, desktopDecision.BlockingFailures.Count == 0 &&
+            (cliDecision is null || cliDecision.BlockingFailures.Count == 0));
+        static bool Cut(ProtectionDecision decision) => decision.Action is
+            ProtectionAction.ApplyBlockAndTerminate or ProtectionAction.EnforceExistingBlockTerminateOnly;
+
+        // Submit both commands before waiting for either response. The helper serializes firewall mutations.
+        var cutCli = cli is not null && cliDecision is not null && !(waitCli && waiting) &&
+            (Cut(cliDecision) || State.CliTrip is { Unconfirmed: true } && cli.Network.HelperAlive);
+        var cliBlock = cutCli ? BlockCliAsync(cli!, cliDecision!.BlockingFailures, trigger) : Task.CompletedTask;
+        if (Cut(desktopDecision) && !(waitDesktop && waiting))
+            await BlockAndNotifyAsync(report, desktopDecision.BlockingFailures, trigger);
+        await cliBlock;
+        SetReportProtectionState(report);
+        SaveClaudeDamnState(report.ObservedAt);
     }
 
-    /// <summary>Full check, policy refresh and helper-confirmed unblock.</summary>
-    public Task<bool> RecoverAsync() => RunExclusiveAsync("正在执行完整检查以确认解除阻断…", RecoverCoreAsync);
+    private void ResetGatewayWait(bool recovered)
+    {
+        if (State.GatewayWaiting && recovered)
+            _logger.LogAction("gateway-hold", "recovered",
+                (long)Stopwatch.GetElapsedTime(_gatewayHoldStarted).TotalMilliseconds, enabled: _config.LoggingEnabled);
+        _gatewayHold.Stop();
+        State.GatewayWaiting = false;
+        _gatewayHoldExpired = false;
+    }
 
-    private async Task RecoverCoreAsync()
+    private bool UpdateGatewayWait(bool eligible, ClaudeDamnReport report, bool recovered)
+    {
+        if (!eligible)
+        {
+            ResetGatewayWait(recovered);
+            return false;
+        }
+        if (_gatewayHoldExpired || State.GatewayWaiting && Stopwatch.GetElapsedTime(_gatewayHoldStarted) >= _gatewayHold.Interval)
+        {
+            _gatewayHold.Stop();
+            _gatewayHoldExpired = true;
+            State.GatewayWaiting = false;
+            return false;
+        }
+        if (!_gatewayHold.IsEnabled)
+        {
+            _gatewayHoldStarted = Stopwatch.GetTimestamp();
+            _gatewayHold.Start();
+            State.GatewayWaiting = true;
+            _logger.LogAction("gateway-hold", "waiting", 0, report.AllChecks, _config.LoggingEnabled);
+        }
+        State.StatusLine = $"独立网关已暂停转发，正在等待恢复（最多 {_gatewayHold.Interval.TotalSeconds:0} 秒），超时将断开受影响的会话";
+        return true;
+    }
+
+    /// <summary>Each side needs its own manual, helper-confirmed recovery.</summary>
+    public Task<bool> RecoverAsync() => RunExclusiveAsync("正在执行完整检查以确认解除阻断…", () => RecoverCoreAsync(cli: false));
+    public Task<bool> RecoverCliAsync() => RunExclusiveAsync("正在检查并恢复 Claude CLI…", () => RecoverCoreAsync(cli: true));
+
+    private async Task RecoverCoreAsync(bool cli)
     {
         var report = await RunCheckAsync(true);
         if (report is null)
@@ -729,7 +835,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             }
         }
 
-        var (refreshWfp, refreshTcpOnly) = ProtectionPolicyEvaluator.NeedsRecoveryPolicyRefresh(_config, report);
+        // The optional TCP-only refresh closes Desktop processes. Never run it on behalf of the CLI.
+        var (refreshWfp, refreshTcpOnly) = cli ? (false, false) :
+            ProtectionPolicyEvaluator.NeedsRecoveryPolicyRefresh(_config, report);
         var refreshedPolicy = false;
         if (refreshWfp)
         {
@@ -764,50 +872,69 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             }
         }
 
-        var decision = ProtectionPolicyEvaluator.Evaluate(report, _blocked, _ignoreWebRtc, allowClearBlock: true);
+        var side = cli ? report.Cli : report;
+        if (side is null || cli && !_config.ProtectCli)
+        {
+            _prompt.Alert("暂不可恢复 Claude CLI", "请先启用独立网关和 Claude CLI 防护，并完成检查。");
+            return;
+        }
+        var decision = ProtectionPolicyEvaluator.Evaluate(side, cli ? State.CliBlocked : _blocked, _ignoreWebRtc, allowClearBlock: true);
         if (decision.BlockingFailures.Count > 0)
         {
-            _prompt.Alert("暂不可解除阻断", $"仍有阻断项未通过，保持阻断状态：\n{decision.TripReason}");
+            _prompt.Alert(cli ? "暂不可恢复 Claude CLI" : "暂不可解除阻断", $"仍有阻断项未通过，保持阻断状态：\n{decision.TripReason}");
             return;
         }
 
-        var recoveryVersion = _networkChanges.Version;
-        if (!NetworkCurrent(recoveryVersion) || !ReferenceEquals(report, _lastReport) ||
-            !_configStore.IsCurrent(_configFingerprint) ||
-            !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow))
+        if (!await EnterCheckAsync()) return;
+        try
         {
-            State.StatusLine = "网络或配置变化，或出口证明过期，请重新检查后解除阻断";
-            return;
-        }
-        var helperResult = await SendHelperAsync("clear-block", report);
-        if (!NetworkCurrent(recoveryVersion) ||
-            !ReferenceEquals(report, _lastReport) ||
-            !_configStore.IsCurrent(_configFingerprint) ||
-            !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow))
-        {
-            var restored = await SendHelperAsync("apply-block", report);
-            if (!restored.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
-            State.StatusLine = restored.Success ? "解除阻断时网络或配置变化，已重新阻断" : "恢复过程中状态变化，未能确认防火墙阻断";
-            _trip = _trip is null
-                ? new BlockNotice(State.StatusLine, DateTimeOffset.UtcNow, !restored.Success)
-                : _trip with { Unconfirmed = !restored.Success };
-            SetBlockedBadge();
-            SaveClaudeDamnState(report.ObservedAt);
-            return;
-        }
-        if (!helperResult.Success)
-        {
-            State.StatusLine = $"解除阻断失败：{helperResult.Detail}";
-            _prompt.Alert("恢复失败", $"无法解除防火墙阻断：{helperResult.Detail}");
-            return;
-        }
+            var version = _networkChanges.Version;
+            bool Current() => !_fullCheckPending && NetworkCurrent(version) && ReferenceEquals(report, _lastReport) &&
+                _configStore.IsCurrent(_configFingerprint) && (!cli || _config.ProtectCli) &&
+                ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, side, DateTimeOffset.UtcNow);
+            if (!Current())
+            {
+                State.StatusLine = "网络或配置变化，或出口证明过期，请重新检查后解除阻断";
+                return;
+            }
 
-        ClearTrip(report.ObservedAt);
-        RecordNetworkEvent(NetworkEventKind.Recovered);
-        Notifier?.Notify("Claude 网络守护", "已手动解除阻断", warning: false, timeoutMs: 3000);
-        SetBadge("已恢复", "StatusOkBackgroundBrush", "StatusOkBrush");
-        _logger.LogAction("recover", "ok", 0, report.Checks, _config.LoggingEnabled);
+            var helperResult = await SendProtectionAsync(cli ? "cli-clear-block" : "clear-block", side);
+            if (!Current())
+            {
+                var restored = await SendProtectionAsync(cli ? "cli-block" : "apply-block", side);
+                if (!restored.Success)
+                    RecordNetworkEvent(cli ? NetworkEventKind.CliBlockUnconfirmed : NetworkEventKind.BlockUnconfirmed);
+                State.StatusLine = restored.Success ? "解除阻断时网络或配置变化，已重新阻断" : "恢复过程中状态变化，未能确认防火墙阻断";
+                var original = cli ? State.CliTrip : _trip;
+                var notice = original is null ? new BlockNotice(State.StatusLine, DateTimeOffset.UtcNow, !restored.Success)
+                    : original with { Unconfirmed = !restored.Success };
+                if (cli) { State.CliTrip = notice; SaveCliState(); }
+                else { _trip = notice; SaveClaudeDamnState(report.ObservedAt); }
+                SetBlockedBadge();
+                return;
+            }
+            if (!helperResult.Success)
+            {
+                State.StatusLine = $"解除阻断失败：{helperResult.Detail}";
+                _prompt.Alert("恢复失败", $"无法解除{(cli ? " Claude CLI " : "防火墙")}阻断：{helperResult.Detail}");
+                return;
+            }
+
+            if (cli) ClearCliTrip();
+            else ClearTrip(report.ObservedAt);
+            RecordNetworkEvent(cli ? NetworkEventKind.CliRecovered : NetworkEventKind.Recovered);
+            Notifier?.Notify("Claude 网络守护", cli ? "已手动恢复 Claude CLI" : "已手动解除 Desktop 阻断", warning: false, timeoutMs: 3000);
+            SetReportProtectionState(report);
+            _logger.LogAction(cli ? "cli-recover" : "recover", "ok", 0, side.Checks, _config.LoggingEnabled);
+        }
+        finally { _checkGate.Release(); }
         await RunCheckAsync(false);
+    }
+
+    private void ClearCliTrip()
+    {
+        State.CliTrip = null;
+        SaveCliState();
     }
 
     /// <summary>Launches Claude only when the gate allows and nothing changed since the check.</summary>
@@ -882,6 +1009,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         CancelDownload();
         State.Exiting = true;
         _timer.Stop();
+        _gatewayHold.Stop();
         _checkCancellation.Cancel();
         State.StatusLine = "正在停止检查并恢复时区与网络策略…";
         await _checkGate.WaitAsync();
@@ -1020,7 +1148,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             FirewallPolicyEffective: result.FirewallPolicyEffective,
             TcpOnlyState: result.TcpOnlyState,
             TcpOnlyDetail: result.TcpOnlyDetail ?? string.Empty,
-            GatewayReady: result.GatewayReady);
+            GatewayReady: result.GatewayReady,
+            CliProtectionIssue: result.CliIssue,
+            CliRelayBlocked: result.CliRelayBlocked);
     }
 
     private async Task<HelperCallResult> ApplySavedTcpOnlyAsync()
@@ -1218,9 +1348,12 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         }
 
         _config = reloaded;
+        // A CLI command may have explicitly disabled the protection and removed its own block.
+        State.CliTrip = BlockNotice.RestoreCli(_stateStore.Load());
         if (_lastReport is not null)
         {
             _lastReport = EvidenceFreshness.AfterFailedCheck(_lastReport, 0, false);
+            if (!_config.ProtectCli) _lastReport = _lastReport with { Cli = null };
             Present(_lastReport);
         }
         RecordNetworkEvent(NetworkEventKind.SettingsChanged);
@@ -1327,7 +1460,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         var events = _config.LoggingEnabled ? _networkHistory.Recent(days) : _networkEvents.Reverse().ToArray();
         var prefix = !_config.LoggingEnabled ? "本次运行 · 未写入磁盘" :
             _networkHistory.StorageUnavailable ? "历史文件不可用" : $"近 {days} 天";
-        return (events, $"{prefix} · {events.Count} 条 · 阻断 {events.Count(item => item.Kind == NetworkEventKind.Blocked)} 次");
+        return (events, $"{prefix} · {events.Count} 条 · 阻断 {events.Count(item => item.Kind is NetworkEventKind.Blocked or NetworkEventKind.CliBlocked)} 次");
     }
 
     private void TrackNetworkStatus(ClaudeDamnReport report)

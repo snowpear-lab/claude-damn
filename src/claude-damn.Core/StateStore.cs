@@ -53,6 +53,9 @@ public sealed class ClaudeDamnStateStore
             BlockUnconfirmed = state.Blocked && state.BlockUnconfirmed,
             BlockedAt = state.Blocked ? state.BlockedAt : null
         };
+        safe = state.CliBlocked
+            ? safe with { CliTripReason = Sanitize(state.CliTripReason ?? string.Empty) }
+            : safe.WithoutCliBlock();
         File.WriteAllText(temporary, JsonSerializer.Serialize(safe, new JsonSerializerOptions
         {
             WriteIndented = true

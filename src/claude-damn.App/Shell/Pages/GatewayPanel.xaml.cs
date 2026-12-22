@@ -27,6 +27,8 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
     public string Upstream { get; init; } = "";
     public string HealthText { get; init; } = "";
     public string PathCheck { get; init; } = "";
+    public string ClientName { get; init; } = "Claude";
+    public bool AllBlocked { get; init; }
     public double? Upload { get; init; }
     public double? Download { get; init; }
     public string UploadRate => Upload is { } up ? Size(up) + "/s" : "—";
@@ -69,13 +71,19 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
     }
 
     public static FlowView Compose(ClaudeDamnConfig config, ClaudeDamnReport? report, GatewayFlow? flow,
-        GatewayFlow? previous, BlockNotice? trip = null)
+        GatewayFlow? previous, BlockNotice? trip = null, BlockNotice? cliTrip = null)
     {
-        var blocked = trip != null;
         var independent = config.IndependentGatewayEnabled;
-        var network = report?.Network;
-        var client = report == null ? "待检测" : report.ProtectedProcesses.Count == 0 ? "未运行" : $"{report.ProtectedProcesses.Count} 个进程";
+        var dual = config.ProtectCli;
         if (!independent) flow = null;
+        if (!dual) cliTrip = null;
+        else if (cliTrip == null && flow?.CliBlocked == true)
+            cliTrip = new("网关已暂停 Claude CLI 转发，请检查并恢复 CLI。", null);
+        var blocked = trip != null && (!dual || cliTrip != null);
+        var network = report?.Network;
+        var client = dual ? $"桌面 {Count(report)} · CLI {Count(report?.Cli)}"
+            : report == null ? "待检测" : report.ProtectedProcesses.Count == 0 ? "未运行" : $"{report.ProtectedProcesses.Count} 个进程";
+        static string Count(ClaudeDamnReport? side) => side?.ProtectedProcesses.Count.ToString() ?? "—";
         var legacy = flow is { Health: null };
         var starting = flow?.Health is { Ready: false, CheckedAt: null };
         var down = flow != null && flow.Health is not { Ready: true };
@@ -92,10 +100,12 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
         var recent = !blocked && !down && !stale && flow != null && failure is { Stage: not "上游策略阻断" } &&
             failure.At <= flow.At && flow.At - failure.At < TimeSpan.FromSeconds(30);
         var idleFailure = recent && flow!.Active == 0 && sent + received == 0 && failure == flow.Events.FirstOrDefault();
-        var (state, tone, note) = trip switch
+        var unconfirmed = trip?.Unconfirmed == true || cliTrip?.Unconfirmed == true;
+        var blockDetail = dual && blocked ? $"Desktop · {trip!.Reason}\nCLI · {cliTrip!.Reason}" : (trip ?? cliTrip)?.Reason;
+        var (state, tone, note) = blocked switch
         {
-            { Unconfirmed: true } => ("阻断未确认", Tone.Error, $"{trip.Reason}\n未能确认防火墙阻断，请检查管理员助手。"),
-            not null => ("已阻断", Tone.Error, $"{trip.Reason}\n请检查并解除阻断。"),
+            true when unconfirmed => ("阻断未确认", Tone.Error, $"{blockDetail}\n未能确认防火墙阻断，请检查管理员助手。"),
+            true => ("已阻断", Tone.Error, $"{blockDetail}\n请检查并解除阻断。"),
             _ when !independent => (config.ManagedGatewayEnabled ? "系统 TUN" : "连接概览", Tone.Neutral,
                 "显示最近一次检查结果。启用独立网关后可查看实时速率和连接记录。"),
             _ when flow == null => ("未连接", Tone.Warn, "未取得转发数据。请检查管理员助手和上游配置，完全退出 Claude 后重试。"),
@@ -103,6 +113,9 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             _ when starting => ("正在核验", Tone.Neutral, "正在验证上游出口，核验通过后开始转发。"),
             _ when down => ("等待恢复", Tone.Error, $"{flow.Health!.Detail}。网关暂停转发，自动重试当前上游。"),
             _ when stale => ("等待复核", Tone.Warn, "当前会话的出口探测已失效，请运行网关自检。"),
+            _ when trip != null || cliTrip != null =>
+                ((trip != null ? "Desktop " : "CLI ") + (unconfirmed ? "阻断未确认" : "已阻断"),
+                 unconfirmed ? Tone.Error : Tone.Warn, blockDetail!),
             _ => (sent + received > 0 ? "传输中" : flow.Active > 0 ? "已连接" : "等待连接",
                 idleFailure ? Tone.Warn : Tone.Ok, FlowNote(flow, failure, recent))
         };
@@ -119,24 +132,36 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
                 e.Stage == "上游策略阻断" ? Tone.Error : Tone.Warn, Reason(e))).ToArray() ?? [];
         var observed = network?.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.ActiveConnections);
         var endpoints = observed?.Succeeded == true;
-        var verified = !independent || (!stale && flow?.Health is { Ready: true } current &&
-            network?.IndependentGateway is { Ready: true } health && health.Session == flow.Session &&
-            current.Ip == health.Ip && current.Country == health.Country);
-        var check = !independent || flow == null || legacy ? "未核验" : !verified ? "等待出口复核" : network?.WfpPolicyState != "active" ? "WFP 未核验"
-            : !endpoints || network.TcpEndpoints == null ? "未取得进程端点"
-            : observed!.IsCached || (flow.At - observed.ObservedAt).Duration() > TimeSpan.FromSeconds(45) ||
-                report!.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ActiveConnections && c.Evidence.ContainsKey("stale"))
-                ? "端点过期 · 请自检"
-            : network.TcpEndpoints.Any(t => t.RemoteAddress != "127.0.0.1" || t.RemotePort != ClaudeDamnConfig.IndependentPort)
-                ? "发现非网关连接"
-            : network.TcpEndpoints.Any(t => t.LocalAddress == "127.0.0.1" && flow.ClientPorts?.Contains(t.LocalPort) == true &&
-                report!.ProtectedProcesses.Any(p => p.ProcessId == t.ProcessId)) ? "已核对 Claude 连接"
-            : "尚未匹配 Claude 连接";
+        bool Verified(NetworkSnapshot? evidence) => !stale && flow?.Health is { Ready: true } current &&
+            evidence?.IndependentGateway is { Ready: true } health && health.Session == flow.Session &&
+            current.Ip == health.Ip && current.Country == health.Country;
+        string VerifyPath(ClaudeDamnReport? side, bool cli, BlockNotice? notice)
+        {
+            if (notice != null) return notice.Unconfirmed ? "阻断未确认" : "已阻断";
+            if (!independent || flow == null || legacy || side == null) return "未核验";
+            var evidence = side.Network;
+            if (!Verified(evidence)) return "等待出口复核";
+            if (evidence.WfpPolicyState != "active") return "WFP 未核验";
+            var observation = evidence.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.ActiveConnections);
+            if (observation?.Succeeded != true || evidence.TcpEndpoints == null) return "未取得进程端点";
+            if (observation.IsCached || (flow.At - observation.ObservedAt).Duration() > TimeSpan.FromSeconds(45) ||
+                side.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ActiveConnections && c.Evidence.ContainsKey("stale")))
+                return "端点过期 · 请自检";
+            if (evidence.TcpEndpoints.Any(t => t.RemoteAddress != "127.0.0.1" || t.RemotePort != ClaudeDamnConfig.IndependentPort))
+                return "发现非网关连接";
+            if (dual && flow.CliPorts == null) return "缺少分端数据";
+            var matched = evidence.TcpEndpoints.Any(t => t.LocalAddress == "127.0.0.1" && flow.ClientPorts?.Contains(t.LocalPort) == true &&
+                (flow.CliPorts?.Contains(t.LocalPort) == true) == cli && side.ProtectedProcesses.Any(p => p.ProcessId == t.ProcessId));
+            if (dual) return matched ? "已核对" : "尚未匹配";
+            return matched ? "已核对 Claude 连接" : "尚未匹配 Claude 连接";
+        }
+        var check = VerifyPath(report, false, trip);
+        if (dual) check = $"Desktop · {check}\nCLI · {VerifyPath(report?.Cli, true, cliTrip)}";
         return new(state, tone, note, client, independent ? "claude-damn" : "WFP 出站锁",
             independent ? $"127.0.0.1:{ClaudeDamnConfig.IndependentPort}" : network?.WfpPolicyState switch
             { "active" => "已生效", "off" => "未启用", "stale" => "待刷新", _ => "未核验" },
             independent ? "上游出口" : "网络出口",
-            verified && !string.IsNullOrWhiteSpace(network?.ExitCountry) ? network.ExitCountry + " · 已探测" : "待探测",
+            (!independent || Verified(network)) && !string.IsNullOrWhiteSpace(network?.ExitCountry) ? network.ExitCountry + " · 已探测" : "待探测",
             first, second,
             independent ?
             [new("尝试连接", flow?.Attempts.ToString() ?? "—"), new("活跃 TCP", flow?.Active.ToString() ?? "—"),
@@ -155,11 +180,13 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             !config.ManagedGatewayEnabled, independent && flow == null)
         {
             Independent = independent,
-            NoticeTone = recent ? Tone.Warn : tone,
+            AllBlocked = blocked,
+            ClientName = dual ? "Desktop + CLI" : "Claude",
+            NoticeTone = recent && tone == Tone.Ok ? Tone.Warn : tone,
             Upstream = string.IsNullOrWhiteSpace(flow?.Upstream) ? "待连接" : flow.Upstream,
             HealthText = legacy ? "助手需更新" : starting ? "正在探测" : stale ? "等待出口复核" : flow?.Health is { Ready: true } live
                 ? $"{live.Ip} · {live.Country}  /  {live.ProbeMs} ms" : down ? "暂停转发 · 自动重试" : "等待探测",
-            PathCheck = blocked ? state : check,
+            PathCheck = check,
             Upload = same ? sent / seconds : null,
             Download = same ? received / seconds : null
         };
@@ -212,7 +239,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
                     catch (Exception) { /* No sample is distinct from an idle relay. */ }
                 }
                 if (poll.IsCancellationRequested) break;
-                var view = FlowView.Compose(state.Config, state.Presented, sample, _previous, state.Trip);
+                var view = FlowView.Compose(state.Config, state.Presented, sample, _previous, state.Trip, state.CliTrip);
                 if (view.Upload is { } up && view.Download is { } down)
                 {
                     _rates.Enqueue((up, down));
@@ -226,7 +253,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
                 };
                 if (!view.CanSwitch) Setup.Visibility = Visibility.Collapsed;
                 UpdateActions(state);
-                _previous = state.Blocked ? null : sample;
+                _previous = view.AllBlocked ? null : sample;
             } while (await timer.WaitForNextTickAsync(poll.Token));
         }
         catch (OperationCanceledException) when (poll.IsCancellationRequested) { }
@@ -264,6 +291,38 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         catch (Exception) { SetupNote.Text = "配置文件无法读取，请检查 gateway.json。"; }
     }
 
+    internal void OpenCliSetup()
+    {
+        if (DataContext is not StatusViewModel vm) return;
+        if (vm.State.Config.ManagedGatewayEnabled)
+        {
+            vm.Coordinator.ShowCliModeNotice();
+            return;
+        }
+        if (!Setup.IsVisible) ToggleSetup(Configure, new RoutedEventArgs());
+        CliSwitch.Focus();
+        RevealCliSetup();
+    }
+
+    // Focusing the switch queues a scroll of its own. Reveal the whole form after layout.
+    private void RevealCliSetup() => Dispatcher.InvokeAsync(() =>
+    {
+        if (Setup.IsVisible) Setup.BringIntoView();
+    }, System.Windows.Threading.DispatcherPriority.Loaded);
+
+    private void CopyCliProxy(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            System.Windows.Clipboard.SetText(ClaudeCliLauncher.ProxyText);
+            SetupNote.Text = "已复制 3 个代理变量，请在 T3 Code 的 Claude 提供方中逐项填写。";
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            SetupNote.Text = "剪贴板暂时不可用，可选中下方文字手动复制。";
+        }
+    }
+
     private void UpdateActions(AppState state)
     {
         var idle = !_detecting && !state.IsBusy && !state.Exiting;
@@ -283,6 +342,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         UpdateActions(coordinator.State);
         await change;
         UpdateActions(coordinator.State);
+        if (CliProxy.IsVisible) RevealCliSetup();
     }
 
     private async void DetectPort(object sender, RoutedEventArgs args)

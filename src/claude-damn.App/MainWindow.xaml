@@ -780,6 +780,12 @@
                                                  ToolTip="每行一个。精确主机写 api.example.com，后缀写 *.example.com。不会主动请求后缀下的所有子域。"/>
                                     </Grid>
                                     <TextBlock Text="每行一个。精确主机会加入 HTTPS 探测，*.example.com 覆盖根域与子域，仅用于规则。手动修复 Clash 规则会影响共享此配置的其他应用。" TextWrapping="Wrap" Margin="0,8,0,8" Foreground="{StaticResource MutedBrush}"/>
+                                    <CheckBox x:Name="ExitIpAllowlistCheckBox" Content="启用出口 IP 白名单" Margin="0,8,0,6"/>
+                                    <TextBox x:Name="ExitIpAllowlistBox" Style="{StaticResource ClaudeDamnTextBoxStyle}"
+                                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Height="68"
+                                             AutomationProperties.Name="出口 IP 白名单地址"/>
+                                    <TextBlock Text="公网 IPv4 每行一个或用逗号分隔。开启后名单外的出口会阻止 Claude 联网，国家与固定 IP 限制仍生效。"
+                                               TextWrapping="Wrap" Margin="0,6,0,10" Foreground="{StaticResource MutedBrush}"/>
                                     <Expander Header="查看合并后的域名清单" Style="{StaticResource DisclosureStyle}">
                                         <TextBlock x:Name="DomainListText" TextWrapping="Wrap" Margin="0,8,0,0"/>
                                     </Expander>

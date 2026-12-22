@@ -6,7 +6,8 @@ public enum NetworkEventKind
 {
     Route, Address, Availability, Resume, Expired, ListenerUnavailable, BlockUnconfirmed,
     RoutingOff, RoutingOk, RoutingFailed, RoutingUnknown, Blocked, Recovered, HelperOffline,
-    HelperOnline, SettingsChanged, PathChanged, CheckTimeout, CheckFailed
+    HelperOnline, SettingsChanged, PathChanged, CheckTimeout, CheckFailed,
+    CliBlocked, CliRecovered, CliBlockUnconfirmed
 }
 
 public sealed record NetworkEvent(DateTimeOffset Time, NetworkEventKind Kind)
@@ -26,6 +27,9 @@ public sealed record NetworkEvent(DateTimeOffset Time, NetworkEventKind Kind)
         NetworkEventKind.RoutingUnknown => "指定出口未验证",
         NetworkEventKind.Blocked => "已触发阻断",
         NetworkEventKind.Recovered => "已手动解除阻断",
+        NetworkEventKind.CliBlocked => "Claude CLI 已触发阻断",
+        NetworkEventKind.CliRecovered => "Claude CLI 已解除阻断",
+        NetworkEventKind.CliBlockUnconfirmed => "Claude CLI 阻断未确认，等待复检",
         NetworkEventKind.HelperOffline => "管理员助手离线",
         NetworkEventKind.HelperOnline => "管理员助手已恢复",
         NetworkEventKind.SettingsChanged => "防护设置变化",

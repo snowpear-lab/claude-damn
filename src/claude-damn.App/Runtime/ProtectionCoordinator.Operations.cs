@@ -64,6 +64,9 @@ internal sealed partial class ProtectionCoordinator
 
     public IGatewaySetup Gateway => _services.Gateway;
 
+    public void ShowCliModeNotice() => _prompt.Alert("Claude CLI 未接入",
+        "当前使用系统 TUN。要单独保护 Claude CLI，请先停用系统 TUN 托管模式，再启用独立网关。");
+
     public async Task<bool> ChangeIndependentAsync(bool enable, GatewayUpstream? local = null)
     {
         var changed = false;
@@ -124,8 +127,8 @@ internal sealed partial class ProtectionCoordinator
             if (profile != null)
             {
                 if (!helper.SupportsGatewayMonitoring) throw new InvalidOperationException(GatewayHealth.UpdateHelper);
-                if (candidate.GatewayCliEnabled && !helper.SupportsGatewayCli)
-                    throw new InvalidOperationException(GatewayHealth.UpdateHelperForCli);
+                if (candidate.GatewayCliEnabled && helper.CliIssue is { } issue)
+                    throw new InvalidOperationException(issue);
                 if (profile != saved)
                 {
                     await Gateway.InstallAsync(profile, saved);
@@ -135,19 +138,24 @@ internal sealed partial class ProtectionCoordinator
                 _configStore.Save(candidate, true);
                 SyncExternalConfigIfChanged();
             }
-            var result = await _helper.SendAsync(enable ? "gateway-start-claude" : "gateway-disable", null, timeoutMs: 20000);
-            if (!result.Success)
+            if (!await EnterCheckAsync()) return false;
+            HelperCallResult result;
+            try
             {
-                await RunCheckAsync(true);
-                throw new InvalidOperationException(result.Detail);
+                if (!enable) CheckConfig();
+                result = await _helper.SendAsync(enable ? "gateway-start-claude" : "gateway-disable", null, timeoutMs: 20000);
+                if (result.Success && !enable)
+                {
+                    CheckConfig();
+                    await RemoveCliBlockForDisableAsync();
+                    CheckConfig();
+                    _configStore.Save(candidate, true);
+                    SyncExternalConfigIfChanged();
+                }
             }
-            if (!enable)
-            {
-                CheckConfig();
-                _configStore.Save(candidate, true);
-                SyncExternalConfigIfChanged();
-            }
+            finally { _checkGate.Release(); }
             await RunCheckAsync(true);
+            if (!result.Success) throw new InvalidOperationException(result.Detail);
             return true;
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -174,15 +182,81 @@ internal sealed partial class ProtectionCoordinator
             {
                 var helper = await _helper.EnsureStartedAsync();
                 if (!helper.Success) throw new InvalidOperationException(helper.Detail);
-                if (!helper.SupportsGatewayCli) throw new InvalidOperationException(GatewayHealth.UpdateHelperForCli);
+                if (helper.CliIssue is { } issue) throw new InvalidOperationException(issue);
             }
-            if (_exiting || _allowExit || before != _configFingerprint || !_configStore.IsCurrent(before))
-                throw new InvalidOperationException("配置已改变或程序正在退出，已取消切换。");
-            // The helper reads this setting itself and rebuilds the WFP rules on its next verification.
-            _configStore.Save(_config with { GatewayCliEnabled = enable }, true);
-            SyncExternalConfigIfChanged();
+            if (!await EnterCheckAsync()) return;
+            try
+            {
+                void EnsureCurrent()
+                {
+                    if (_exiting || _allowExit || before != _configFingerprint || !_configStore.IsCurrent(before))
+                        throw new InvalidOperationException("配置已改变或程序正在退出，已取消切换。");
+                }
+                EnsureCurrent();
+                if (!enable) await RemoveCliBlockForDisableAsync();
+                EnsureCurrent();
+                // The helper reads this setting itself and rebuilds the WFP rules on its next verification.
+                _configStore.Save(_config with { GatewayCliEnabled = enable }, true);
+                SyncExternalConfigIfChanged();
+            }
+            finally { _checkGate.Release(); }
+            if (_config.IndependentGatewayEnabled) await RunCheckAsync(true);
+            else State.StatusLine = enable ? "已选择 Claude CLI，启用独立网关后开始防护" : "已取消 Claude CLI 接入";
         }
         catch (Exception ex) { _prompt.Alert("Claude CLI 设置未更改", ex.Message); }
+    });
+
+    private async Task RemoveCliBlockForDisableAsync()
+    {
+        if (!State.CliBlocked && !_stateStore.Load().CliBlocked) return;
+        var cleared = await SendHelperAsync("cli-clear-block", null);
+        if (!cleared.Success)
+            throw new InvalidOperationException($"未能解除 Claude CLI 阻断，请重连管理员助手后重试。{cleared.Detail}");
+        ClearCliTrip();
+        RecordNetworkEvent(NetworkEventKind.CliRecovered);
+    }
+
+    public Task<bool> LaunchT3CodeAsync() => RunExclusiveAsync("正在检查 T3 Code 的 Claude CLI…", async () =>
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            if (!_config.ProtectCli)
+                throw new InvalidOperationException("请先启用独立网关，再开启 Claude CLI 防护。");
+            if (_services.FindClaudeCli().Count == 0) throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
+            var executable = _services.FindT3Code() ?? throw new InvalidOperationException(T3CodeLauncher.NotFound);
+            var missing = _services.MissingT3Proxies();
+            if (missing.Count > 0 && !_prompt.Confirm("检查 T3 Code 的 Claude 代理",
+                $"以下提供方的代理变量缺失或无法核实：{string.Join("、", missing)}。\n\n" +
+                "打开 T3 Code 后，请在对应的 Claude 提供方设置中填写以下环境变量，保存后再新建会话。\n" +
+                ClaudeCliLauncher.ProxyText + "\n\n仅打开 T3 Code，不会修改其他提供方或发送消息。",
+                action: "打开 T3 Code")) return;
+
+            // A modal prompt can outlive the gateway proof. Always take the sample after confirmation.
+            var version = _networkChanges.Version;
+            var report = await RunCheckAsync(_lastReport?.Cli is null || _fullCheckPending);
+            var cli = report?.Cli;
+            var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(cli, State.CliBlocked, false);
+            if (!gate.Allowed)
+                throw new InvalidOperationException(State.CliTrip is { } trip
+                    ? $"Claude CLI 已阻断。{trip.Summary}\n请在首页点击「检查并恢复 CLI」。" : gate.Reason);
+            if (!_config.ProtectCli || _fullCheckPending || !NetworkCurrent(version) ||
+                !ReferenceEquals(report, _lastReport) || !_configStore.IsCurrent(_configFingerprint) ||
+                _stateStore.Load().CliBlocked || cli?.Network.CliRelayBlocked == true ||
+                !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, cli, DateTimeOffset.UtcNow))
+                throw new InvalidOperationException("网关、配置或检查结果发生变化，请重新检查后启动。");
+            _services.StartT3Code(executable);
+            State.StatusLine = missing.Count > 0 ? "已打开 T3 Code，请先配置 Claude 提供方的代理变量"
+                : "已打开 T3 Code，在项目中选择 Claude 即可开始会话";
+            _logger.LogAction("launch-t3", "ok", 0, cli!.Checks, _config.LoggingEnabled);
+        }
+        catch (Exception ex)
+        {
+            State.StatusLine = $"未启动 T3 Code：{ex.Message}";
+            _logger.LogAction("launch-t3", "blocked", 0, enabled: _config.LoggingEnabled);
+            _prompt.ShowMainWindow();
+            _prompt.Alert("未启动 T3 Code", ex.Message);
+        }
     });
 
     public Task<bool> EnableWfpAsync() => RunExclusiveAsync("正在启用/刷新 WFP 内核出站锁…", async () =>
