@@ -70,7 +70,7 @@ public sealed class ClaudeDamnConfigStore
         return loaded;
     }
 
-    private const string InvalidFingerprint = "\0";
+    internal const string InvalidFingerprint = "\0";
 
     public string CaptureFingerprint() =>
         TryReadRawContent(out var raw) && TryParseConfig(raw, out _) ? raw : InvalidFingerprint;

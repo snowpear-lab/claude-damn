@@ -176,6 +176,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
     {
         InitializeComponent();
         GatewayIcon.Source = TrayHost.BrandImage;
+        CliVariables.Text = ClaudeCliLauncher.ProxyText;
         Port.TextChanged += (_, _) => SetupNote.Text = "";
         IsVisibleChanged += (_, _) => Refresh();
         DataContextChanged += (_, _) => Refresh();
@@ -269,7 +270,19 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         Configure.Content = Setup.IsVisible ? "收起配置" : "配置上游";
         Switch.IsEnabled = idle && !Setup.IsVisible;
         Disable.IsEnabled = Configure.IsEnabled = CheckGateway.IsEnabled = idle;
-        ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = idle;
+        ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = CliSwitch.IsEnabled = idle;
+        CliSwitch.IsChecked = state.Config.GatewayCliEnabled;
+        CliProxy.Visibility = state.Config.GatewayCliEnabled ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void ToggleCli(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is not StatusViewModel vm) return;
+        var coordinator = vm.Coordinator;
+        var change = coordinator.ChangeGatewayCliAsync(!coordinator.State.Config.GatewayCliEnabled);
+        UpdateActions(coordinator.State);
+        await change;
+        UpdateActions(coordinator.State);
     }
 
     private async void DetectPort(object sender, RoutedEventArgs args)

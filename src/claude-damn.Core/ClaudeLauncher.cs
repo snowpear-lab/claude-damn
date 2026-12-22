@@ -114,15 +114,8 @@ public static class ClaudeLauncher
         }
         if (independent)
         {
-            var env = startInfo.Environment;
-            var count = 0;
-            if (env.TryGetValue("GIT_CONFIG_COUNT", out var raw) &&
-                (!int.TryParse(raw, out count) || count is < 0 or > 4096))
-                throw new InvalidOperationException("无法读取 Git 进程配置数量。");
-            env[$"GIT_CONFIG_KEY_{count}"] = "http.proxy";
-            env[$"GIT_CONFIG_VALUE_{count}"] = $"http://127.0.0.1:{ClaudeDamnConfig.IndependentPort}";
-            env["GIT_CONFIG_COUNT"] = (count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            env["NO_PROXY"] = "localhost,127.0.0.1,::1,.local";
+            ClaudeGit.UseGateway(startInfo.Environment);
+            startInfo.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1,.local";
         }
         return startInfo;
     }

@@ -44,7 +44,7 @@
 
 ## 核心能力
 
-只想接管 Claude Desktop 时，使用[独立网关与流量路径](docs/Claude独立网关.md)。在状态页启用后，WFP 仅放行 Claude 到专用代理端口的 TCP 连接，其他应用保持原有路由和 DNS。UDP、QUIC 及不使用代理的连接会被阻断。流量卡实时显示双向速率、连接、耗时和失败事件。
+只想接管 Claude Desktop 时，使用[独立网关与流量路径](docs/Claude独立网关.md)。在状态页启用后，WFP 仅放行 Claude 到专用代理端口的 TCP 连接，其他应用保持原有路由和 DNS。UDP、QUIC 及不使用代理的连接会被阻断。流量卡实时显示双向速率、连接、耗时和失败事件。终端或 T3 Code 里另装的 Claude CLI 可[单独接入](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code)，默认关闭。
 
 独立网关对本机上游要求 Clash 实时控制器可用。切到直连、代理组指向 DIRECT 或无法核验时，网关暂停转发并关闭旧连接。建议使用 Clash 全局模式并选择代理节点。配置和切换时的限制见[直连防护](docs/Claude独立网关.md#clash-直连防护)。
 
@@ -280,6 +280,8 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `routing-scope` | 输出 Claude 保护范围、进程、规则和出口证明状态 |
 | `routing-simulate <current.json> [proposed.json]` | 离线比较分流规则，不修改配置或阻断状态 |
 | `routing-acceptance <records.json>` | 检查脱敏双出口验收记录，退出码 `0`/`1`/`2` |
+| `gateway-cli [on\|off\|status]` | 设置独立安装的 Claude CLI 是否只走独立网关，并显示 T3 Code 所需的代理变量 |
+| `claude [参数...]` | 在独立网关就绪时启动独立安装的 Claude CLI，返回它的退出码 |
 | `network-history [1\|7\|30]` | 读取结构化网络事件历史 |
 | `snapshot-export <A\|B\|C\|D> <file.csnap>` | 导出 `CSNAP001` 加密快照 *（密码经 stdin 传入）* |
 | `snapshot-import <file.csnap> <A\|B\|C\|D>` | 导入 `CSNAP001` 加密快照 *（密码经 stdin 传入）* |

@@ -569,10 +569,10 @@ internal static class IndependentGatewayTests
         var desktop = new ProcessInfo(201, 0, "Claude", @"C:\Apps\Claude.exe", "sid");
         var git = new ProcessInfo(202, 201, "git", @"C:\Git\git.exe", "sid");
         var child = new ProcessInfo(203, 202, "git-remote-https", @"C:\Git\git-remote-https.exe", "sid");
-        Check(ClaudeGit.HasDesktopAncestor(child, [desktop, git, child], [desktop.Path]) &&
-            !ClaudeGit.HasDesktopAncestor(child, [git, child], [desktop.Path]) &&
-            !ClaudeGit.HasDesktopAncestor(child, [desktop, git with { UserSid = "other" }, child], [desktop.Path]) &&
-            !ClaudeGit.HasDesktopAncestor(child, [git with { ParentProcessId = 203 }, child], [desktop.Path]),
+        Check(ClaudeGit.HasClaudeAncestor(child, [desktop, git, child], [desktop.Path]) &&
+            !ClaudeGit.HasClaudeAncestor(child, [git, child], [desktop.Path]) &&
+            !ClaudeGit.HasClaudeAncestor(child, [desktop, git with { UserSid = "other" }, child], [desktop.Path]) &&
+            !ClaudeGit.HasClaudeAncestor(child, [git with { ParentProcessId = 203 }, child], [desktop.Path]),
             "Git requires live same-user Desktop ancestry");
         var first = new TransportEndpoint(203, "TCP", "127.0.0.1", 51000, "127.0.0.1", 51001);
         var second = first with { LocalPort = 51001, RemotePort = 51000 };

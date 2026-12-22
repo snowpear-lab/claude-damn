@@ -129,7 +129,8 @@ internal static class ShellRender
                                 if (ring.Score != 96) throw new InvalidOperationException("独立网关首页评分环未绑定三项参考分");
                             });
                         await RenderAsync(Path.Combine(outputFolder, "gateway-setup.png"), (_, _, _) => Task.FromResult(healthy),
-                            false, verify: VerifyGatewaySetupAsync);
+                            false, prepare: services => services.ConfigStore.Save(services.ConfigStore.Load() with { GatewayCliEnabled = true }),
+                            verify: VerifyGatewaySetupAsync);
                         var selfChecks = 0;
                         var session = Guid.NewGuid();
                         var outage = new GatewayHealth(false, "上游建连或 SOCKS5 握手失败", Session: session, CheckedAt: DateTimeOffset.UtcNow);
@@ -443,6 +444,8 @@ internal static class ShellRender
         panel.Configure.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         if (!panel.Setup.IsVisible || panel.Switch.IsEnabled) throw new InvalidOperationException("配置上游时应使用保存并启用");
+        if (panel.CliSwitch.IsChecked != true || !panel.CliProxy.IsVisible || !panel.CliVariables.Text.Contains("HTTPS_PROXY=http://127.0.0.1:37429"))
+            throw new InvalidOperationException("启用独立 CLI 后应显示可复制的代理变量");
         panel.Port.Text = "37429";
         panel.ApplyPort.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         if (!panel.Setup.IsVisible || !panel.SetupNote.Text.Contains("不能作为上游"))

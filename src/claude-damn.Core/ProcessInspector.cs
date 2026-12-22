@@ -10,7 +10,13 @@ internal readonly record struct RawProcessEntry(int ProcessId, int ParentProcess
 
 public sealed class WindowsProcessInspector : IProcessInspector
 {
-    public IReadOnlyList<ProcessInfo> FindClaudeProcessTree()
+    public IReadOnlyList<ProcessInfo> FindClaudeProcessTree() => FindTree([]);
+
+    // Only gateway authorization includes the standalone CLI. Account switching and launch
+    // checks keep using the Desktop tree, so they never close a session owned by another app.
+    public IReadOnlyList<ProcessInfo> FindGatewayProcessTree(IReadOnlyList<string> cliPaths) => FindTree(cliPaths);
+
+    private static IReadOnlyList<ProcessInfo> FindTree(IReadOnlyList<string> cliPaths)
     {
         var rawEntries = ProcessSnapshot.ReadRawEntries();
         if (rawEntries.Count == 0)
@@ -21,13 +27,14 @@ public sealed class WindowsProcessInspector : IProcessInspector
         var currentSid = OperatingSystem.IsWindows()
             ? WindowsIdentity.GetCurrent().User?.Value ?? string.Empty
             : string.Empty;
-        return FilterClaudeTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid);
+        return FilterClaudeTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths);
     }
 
     internal static IReadOnlyList<ProcessInfo> FilterClaudeTree(
         IReadOnlyList<RawProcessEntry> entries,
         Func<int, (string Path, string Sid)> inspector,
-        string currentSid)
+        string currentSid,
+        IReadOnlyList<string>? cliPaths = null)
     {
         // Phase 1: Pure in-memory filter on process name + parent-child graph (zero OpenProcess syscalls on unrelated PIDs)
         var candidateRoots = new List<RawProcessEntry>();
@@ -51,7 +58,8 @@ public sealed class WindowsProcessInspector : IProcessInspector
         {
             var inspected = inspector(root.ProcessId);
             inspectedCache[root.ProcessId] = inspected;
-            if (IsClaudePath(inspected.Path) &&
+            if ((IsClaudePath(inspected.Path) ||
+                 cliPaths?.Contains(inspected.Path, StringComparer.OrdinalIgnoreCase) == true) &&
                 (string.IsNullOrEmpty(inspected.Sid) ||
                  string.IsNullOrEmpty(currentSid) ||
                  string.Equals(inspected.Sid, currentSid, StringComparison.OrdinalIgnoreCase)))

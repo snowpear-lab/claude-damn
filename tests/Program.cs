@@ -84,6 +84,7 @@ if (args is ["--render-prompts", var promptFolder])
 
 var failures = new List<string>();
 await GatewayTests.RunAsync(failures);
+await ClaudeCliTests.RunAsync(failures);
 var domainAuditConfig = new ClaudeDamnConfig(ClaudeDomains: ["*.custom.example", "login.example"]);
 var auditHosts = WindowsEnvironmentProbe.AuditTargets(domainAuditConfig,
     ["CDN.Claude.Ai.", "cdn.claude.ai", "nested.custom.example", "claude.ai.invalid", "notclaude.ai", "127.0.0.1"]);

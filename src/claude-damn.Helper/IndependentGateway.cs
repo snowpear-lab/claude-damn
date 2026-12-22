@@ -63,16 +63,18 @@ internal sealed class IndependentGateway : IDisposable
         var sid = identity.User?.Value ?? throw new InvalidOperationException("无法验证当前用户");
         ClientKind Authorize(IPEndPoint peer)
         {
-            // The independent gateway covers the Desktop binaries and the
-            // bundled Claude Code binaries discovered under Claude-Data. Read
+            // The independent gateway covers the Desktop binaries, the bundled
+            // Claude Code binaries discovered under Claude-Data and, when the
+            // user opted in, the standalone CLI. Read
             // the cached installation on each authorization so a newly
             // downloaded Code version is accepted after the WFP refresh.
             var current = ClaudeInstallDiscovery.Discover();
-            var tree = new WindowsProcessInspector().FindClaudeProcessTree();
+            var tree = new WindowsProcessInspector().FindGatewayProcessTree(current.GatewayCliPaths);
             var owner = new NativeNetworkEvidence().GatewayClient(tree, peer.Port, ClaudeDamnConfig.IndependentPort);
             if (owner == null || owner.UserSid != sid) return ClientKind.Denied;
             if (current.GatewayPaths.Contains(owner.Path, StringComparer.OrdinalIgnoreCase)) return ClientKind.Claude;
-            return ClaudeGit.IsHttpsChild(owner, tree, current.ExecutablePaths) ? ClientKind.GitHttps : ClientKind.Denied;
+            var roots = current.ExecutablePaths.Concat(current.GatewayCliPaths).ToArray();
+            return ClaudeGit.IsHttpsChild(owner, tree, roots) ? ClientKind.GitHttps : ClientKind.Denied;
         }
         var relay = new IndependentGateway(profile, Authorize, ClaudeDamnConfig.IndependentPort);
         try

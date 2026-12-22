@@ -19,6 +19,8 @@ public sealed record ClaudeInstallation(
 {
     public IReadOnlyList<string> NetworkPaths { get; init; } = ExecutablePaths;
     public IReadOnlyList<string> GatewayPaths { get; init; } = ExecutablePaths;
+    // Standalone CLI binaries the user chose to route through the independent gateway.
+    public IReadOnlyList<string> GatewayCliPaths { get; init; } = [];
 }
 
 public static class ClaudeInstallDiscovery
@@ -111,7 +113,7 @@ public static class ClaudeInstallDiscovery
         {
             NetworkPaths = IsolationAudit.NetworkTargets(desktopPaths,
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), appData, activeDataPath)
-        });
+        }, SelectedCliPaths());
 
         lock (DiscoveryCacheLock)
         {
@@ -125,15 +127,31 @@ public static class ClaudeInstallDiscovery
     // Package discovery can stay cached, but Desktop may download a new bundled Code at any time.
     // List only its version folders so the gateway notices without waiting for the cache to expire.
     public static ClaudeInstallation DiscoverForGateway(bool forceRefresh) =>
-        forceRefresh ? Discover(forceRefresh: true) : WithCurrentGatewayPaths(Discover());
+        forceRefresh ? Discover(forceRefresh: true) : WithCurrentGatewayPaths(Discover(), SelectedCliPaths());
 
-    internal static ClaudeInstallation WithCurrentGatewayPaths(ClaudeInstallation install)
+    private static volatile bool _gatewayCli;
+
+    internal static IReadOnlyList<string> SelectedCliPaths(ClaudeDamnConfigStore? store = null)
     {
+        var config = (store ?? new ClaudeDamnConfigStore()).Load(out var fingerprint);
+        // An unreadable config must not lift the block from a CLI that was already covered.
+        if (fingerprint != ClaudeDamnConfigStore.InvalidFingerprint) _gatewayCli = config.GatewayCliEnabled;
+        return _gatewayCli ? ClaudeCliLauncher.InstalledPaths() : [];
+    }
+
+    internal static ClaudeInstallation WithCurrentGatewayPaths(ClaudeInstallation install,
+        IReadOnlyList<string>? cliPaths = null)
+    {
+        cliPaths ??= [];
         var paths = install.ExecutablePaths.Concat(IsolationAudit.BundledCodePaths(install.ActiveDataPath));
         if (install.MsixDataPath != null &&
             !install.MsixDataPath.Equals(install.ActiveDataPath, StringComparison.OrdinalIgnoreCase))
             paths = paths.Concat(IsolationAudit.BundledCodePaths(install.MsixDataPath));
-        return install with { GatewayPaths = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray() };
+        return install with
+        {
+            GatewayPaths = paths.Concat(cliPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            GatewayCliPaths = cliPaths
+        };
     }
 
     internal static string? ResolvePackageRoot(string registeredPath, string packageFullName)

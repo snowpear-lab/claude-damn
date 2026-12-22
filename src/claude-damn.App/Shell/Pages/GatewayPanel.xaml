@@ -78,6 +78,21 @@
                 </DockPanel>
                 <TextBlock x:Name="SetupNote" Margin="0,8,0,0" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite"/>
+                <DockPanel Margin="0,14,0,0">
+                    <ui:ToggleSwitch x:Name="CliSwitch" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="18,0,0,0"
+                                     Click="ToggleCli" AutomationProperties.Name="独立安装的 Claude CLI 走独立网关"/>
+                    <StackPanel>
+                        <TextBlock Text="独立安装的 Claude CLI" FontWeight="SemiBold"/>
+                        <TextBlock Text="包括 T3 Code 等工具调用的 claude。启用后只能通过独立网关联网。"
+                                   Style="{StaticResource ShellCaption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </DockPanel>
+                <StackPanel x:Name="CliProxy" Visibility="Collapsed" Margin="0,10,0,0">
+                    <TextBlock Text="在 T3 Code 的 Claude 环境变量中填写" Style="{StaticResource ShellCaption}"/>
+                    <TextBox x:Name="CliVariables" IsReadOnly="True" Margin="0,6,0,0" Padding="11,7" TextWrapping="Wrap"
+                             FontFamily="{StaticResource ShellMonoFont}" Background="{StaticResource ShellInsetBrush}"
+                             AutomationProperties.Name="Claude CLI 代理环境变量"/>
+                </StackPanel>
             </StackPanel>
             <Grid Margin="22,0,22,14">
                 <Grid.ColumnDefinitions>

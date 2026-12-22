@@ -9,6 +9,16 @@ public static class IsolationAudit
         string home, string roaming, string data)
     {
         var paths = new List<string>(desktop);
+        paths.AddRange(StandaloneCliPaths(home, roaming));
+        paths.AddRange(BundledCodePaths(data));
+        return paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    // The npm shim and its native package can be hard links to one file. Windows reports
+    // whichever name started the process, so both must be covered.
+    internal static IReadOnlyList<string> StandaloneCliPaths(string home, string roaming)
+    {
+        var paths = new List<string>();
         void Add(string root, string relative)
         {
             if (!Path.IsPathFullyQualified(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return;
@@ -21,12 +31,11 @@ public static class IsolationAudit
         Add(roaming, npm + @"bin\claude.exe");
         foreach (var arch in new[] { "x64", "arm64" })
             Add(roaming, npm + $@"node_modules\@anthropic-ai\claude-code-win32-{arch}\claude.exe");
-        paths.AddRange(BundledCodePaths(data));
-        return paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return paths;
     }
 
     // Desktop downloads its own CLI under <version>/[<build hash>/]claude.exe.
-    // Do not follow links or include standalone CLI installations in the desktop gateway.
+    // Do not follow links. Standalone installations are listed separately and need an explicit opt-in.
     internal static IReadOnlyList<string> BundledCodePaths(string data)
     {
         if (!Path.IsPathFullyQualified(data) || data.StartsWith(@"\\")) return [];

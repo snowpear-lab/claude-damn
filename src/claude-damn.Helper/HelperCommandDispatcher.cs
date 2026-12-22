@@ -280,6 +280,7 @@ internal sealed class HelperCommandDispatcher
                     wfpDetail = wfp.Detail,
                     supportsGatewayMonitoring = true,
                     supportsGatewayRouteGuard = true,
+                    supportsGatewayCli = true,
                     gatewayReady = _gateway?.Matches(request.AdapterGuid, request.AllowLoopback) == true,
                     firewallApiOk = fw.ApiOk,
                     firewallActiveRuleCount = fw.ActiveRuleCount,

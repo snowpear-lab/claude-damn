@@ -6,13 +6,13 @@
 
 安全启动会给 EXE 或 MSIX 传入 `--proxy-server=http://127.0.0.1:37429`。Desktop 会跳过 SOCKS 代理，无法把它传给本地 Code 会话，详见 [Claude Code 网络配置](https://code.claude.com/docs/en/network-config)。切换版本后请完全退出 Claude，再安全启动并打开本地 Code 会话。
 
-Desktop 和内置 Code 通过 HTTP CONNECT 建立隧道。专用端口仍兼容旧的 SOCKS5 客户端，两种连接都经过相同的进程授权、出口检查和 SOCKS5 上游。网关只接受隧道请求，不转发普通明文 HTTP 请求，不解密 HTTPS。域名交给上游解析。外部浏览器、另装的 Claude Code、未纳入 Desktop 身份的工具和系统服务不在该转发范围内。
+Desktop 和内置 Code 通过 HTTP CONNECT 建立隧道。专用端口仍兼容旧的 SOCKS5 客户端，两种连接都经过相同的进程授权、出口检查和 SOCKS5 上游。网关只接受隧道请求，不转发普通明文 HTTP 请求，不解密 HTTPS。域名交给上游解析。另装的 Claude Code 默认不在转发范围内，需要[单独开启](#独立安装的-claude-cli-与-t3-code)。外部浏览器、未纳入 Desktop 身份的工具和系统服务不在该转发范围内。
 
 「可以启动 Claude」表示环境检查通过。点击后，程序会等待 Claude 主窗口出现，进程提前退出时会显示退出码。独立模式不再传入新版 Claude 拒绝的 `--host-resolver-rules` 参数。对于移到其他磁盘的 MSIX 安装，网关同时核对注册目录及其指向的同名 WindowsApps 包目录。
 
 ### Claude 启动的 Git
 
-独立模式在启动进程的环境中追加 Git 的 `http.proxy` 配置。网关只接受同一用户、能追溯到 Desktop 且路径与本机 Git for Windows 安装记录匹配的 `git-remote-https.exe`，仅允许 HTTP CONNECT 到 TCP 443。不会写入 Git 全局或仓库配置，也不会把共享的 Git 程序加入系统范围的 WFP 阻断规则。
+独立模式在启动进程的环境中追加 Git 的 `http.proxy` 配置。网关只接受同一用户、能追溯到 Desktop 或已开启的独立 CLI，且路径与本机 Git for Windows 安装记录匹配的 `git-remote-https.exe`，仅允许 HTTP CONNECT 到 TCP 443。不会写入 Git 全局或仓库配置，也不会把共享的 Git 程序加入系统范围的 WFP 阻断规则。
 
 Git 的 SSH、自定义远程助手和覆盖代理的特殊仓库配置不在转发保证范围内。对共享 Git 的连接检查有采样间隔，无法保证在首次直连前拦截。
 
@@ -22,10 +22,36 @@ Git 的 SSH、自定义远程助手和覆盖代理的特殊仓库配置不在转
 
 阻断提示按原因汇总，最多列出 6 条连接的进程、PID 和目标端口。运行日志仅记录分类数量。流量卡上的「累计异常」包含网关连接中断等事件，不能据此判断发生了多少次全局阻断。
 
+### 独立安装的 Claude CLI 与 T3 Code
+
+默认只保护 Desktop 和它自带的 Code。在终端或 T3 Code 等工具里使用另装的 Claude CLI 时，点击「流量路径 → 配置上游」，打开「独立安装的 Claude CLI」，也可以执行 `claude-damn.Cli.exe gateway-cli on`。设置单独保存，独立网关运行时才生效。
+
+开启后，WFP 会阻断该 CLI 的直连、UDP 和其他本机端口，只放行到 `127.0.0.1:37429` 的 TCP。**没有代理变量的 `claude` 会断网**，所以需要换一种方式启动：
+
+- 终端：`claude-damn.Cli.exe claude [参数...]`。网关未就绪时不会启动。参数原样传给 Claude，代理变量只对这个进程生效。
+- T3 Code：在 Claude 提供方的环境变量中逐项添加下面三项，保存后新建会话。这些变量只传给 Claude，不影响 Codex 等其他提供方。
+
+```text
+HTTPS_PROXY=http://127.0.0.1:37429
+HTTP_PROXY=http://127.0.0.1:37429
+NO_PROXY=localhost,127.0.0.1,::1,.local
+```
+
+支持当前用户的官方脚本安装（`%USERPROFILE%\.local\bin`、`%USERPROFILE%\.claude\local`）和默认目录下的 npm 全局安装（`%APPDATA%\npm`）。自定义 npm 目录、winget、nvm 等位置不受限制，也不能使用网关。`gateway-cli status` 会列出识别到的文件。
+
+开启前请核对以下限制：
+
+- `ANTHROPIC_BASE_URL` 指向本机中转时，CLI 无法连接该地址。网关不会为中转放行，因为中转程序自身的出口不受保护。开启时若在 Claude 用户设置中发现这类地址，会显示提醒。项目设置和 T3 Code 环境变量中的同名配置需自行检查。
+- 其他本机端口也不可用，包括 T3 Code 或 IDE 提供的本机 HTTP MCP。通过标准输入输出通信的 MCP 仍可启动。
+- Claude 运行的 `curl`、`npm`、`gh` 等程序会继承代理变量，但网关不为它们转发。Git 的 HTTPS 操作可以使用。
+- T3 Code 自己发出的请求不经过网关。它读取 Claude 用量时会用 Claude 登录凭据直接访问 Anthropic，不需要时可在该提供方设置中关闭用量访问。
+- 切换开关、更新或重装 CLI 后，网关会重建规则并短暂断开现有连接，通常在几秒内恢复。之后请重启仍在运行的 CLI 会话。
+- 首页的 Claude 进程数、连接核验和保护阻断时的结束进程仍只针对 Desktop，不会关闭 T3 Code 里的会话。CLI 的限制由 WFP 执行。切换账号前仍需先退出所有 Claude CLI 会话。
+
 ### 连接核验范围
 
 - WFP 对识别到的 Desktop 安装路径和 MSIX 包设置持久的 IPv4、IPv6 出站阻断。Helper 独占监听端口，动态会话仅放行到该端口的 IPv4 TCP。每次接入都核对进程树、安装路径、当前用户和已建立的 IPv4 回环 TCP 端点，不复用上次的授权。定期检查仍采集 IPv4 和 IPv6 的 TCP、UDP 端点。关闭动态会话后，通用阻断仍保留。
-- WFP 也限制 Desktop 数据目录下已识别的内置 Claude Code，覆盖 `claude-code/<版本>/claude.exe` 和 `claude-code/<版本>/<构建哈希>/claude.exe`。内置 Code 与 Desktop 一样只能通过本机专用 TCP 端口访问上游，独立安装的命令行工具不在此范围内。网关通常每 5 秒复核一次内置 Code 目录，网络探测较慢时会延后，新版本在被发现前可能尚未受 WFP 限制。检测到更新或新增内置 Code 后，助手会暂停转发并按新路径重建双栈阻断和专用放行规则。重建失败时会保持阻断，助手会稍后重试，也可重启独立网关后再复核。
+- WFP 也限制 Desktop 数据目录下已识别的内置 Claude Code，覆盖 `claude-code/<版本>/claude.exe` 和 `claude-code/<版本>/<构建哈希>/claude.exe`。内置 Code 与 Desktop 一样只能通过本机专用 TCP 端口访问上游，独立安装的命令行工具默认不在此范围内，开启后按相同方式限制。网关通常每 5 秒复核一次内置 Code 目录，网络探测较慢时会延后，新版本在被发现前可能尚未受 WFP 限制。检测到更新或新增内置 Code 后，助手会暂停转发并按新路径重建双栈阻断和专用放行规则。重建失败时会保持阻断，助手会稍后重试，也可重启独立网关后再复核。
 - 独立模式使用应用代理和 WFP 访问限制，**未安装透明重定向驱动**。客户端忽略代理参数时，该连接会失败。UDP、QUIC、其他本机回环和直连均不放行。语音、视频、回调登录、本地 MCP 等功能可能受限。显式 IPv6 目标需要上游支持并在安装时使用 `-ForwardIpv6`。域名最终使用的地址族取决于上游解析。
 - 首页「额外 UDP 阻断」控制单独的 Windows 防火墙规则。关闭时，「Claude 出站 UDP 阻断」根据独立网关的 WFP 规则显示核验结果。开启后还必须核验额外规则，缺失或失效会阻止启动。这里核验的是规则，未进行抓包。UDP 绑定数只表示本机打开的端点数量，不能据此判断是否向外发送了数据。
 - 不提供对 Windows DNS Client 代发查询的独立归属保证。仅检查客户端的代理路径，不承诺上游使用固定公网 IP。独立模式与指定出口签名证明、Clash 遥测阻断、系统 TUN 托管模式互斥。原有 TCP-only 额外防火墙策略若启用仍会检查。
@@ -66,6 +92,7 @@ Git 的 SSH、自定义远程助手和覆盖代理的特殊仓库配置不在转
 .\claude-damn.Cli.exe gateway-status
 .\claude-damn.Cli.exe checkdetail
 .\claude-damn.Cli.exe gateway-flow
+.\claude-damn.Cli.exe gateway-cli status
 ```
 
 ## 读懂流量路径

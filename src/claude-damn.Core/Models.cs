@@ -436,7 +436,8 @@ public sealed record ClaudeDamnConfig(
     string? RoutingGatewayPublicKey = null,
     bool BlockDesktopTelemetry = false,
     bool ManagedGatewayEnabled = false,
-    bool IndependentGatewayEnabled = false)
+    bool IndependentGatewayEnabled = false,
+    bool GatewayCliEnabled = false)
 {
     public const int IndependentPort = 37429;
     public const string GatewayAdapter = "claude-damn-tun";

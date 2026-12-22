@@ -124,6 +124,8 @@ internal sealed partial class ProtectionCoordinator
             if (profile != null)
             {
                 if (!helper.SupportsGatewayMonitoring) throw new InvalidOperationException(GatewayHealth.UpdateHelper);
+                if (candidate.GatewayCliEnabled && !helper.SupportsGatewayCli)
+                    throw new InvalidOperationException(GatewayHealth.UpdateHelperForCli);
                 if (profile != saved)
                 {
                     await Gateway.InstallAsync(profile, saved);
@@ -155,6 +157,33 @@ internal sealed partial class ProtectionCoordinator
         catch (Exception ex) { _prompt.Alert("独立网关未完成切换", ex.Message); }
         return false;
     }
+
+    public Task<bool> ChangeGatewayCliAsync(bool enable) => RunExclusiveAsync("正在检查 Claude CLI…", async () =>
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            var before = _configFingerprint;
+            if (enable && _services.FindClaudeCli().Count == 0)
+                throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
+            if (!_prompt.Confirm(enable ? "让 Claude CLI 走独立网关" : "取消 Claude CLI 走独立网关",
+                enable ? ClaudeCliLauncher.EnableNotice(ClaudeCliLauncher.UsesLocalApi())
+                    : "关闭后，独立网关不再限制独立安装的 Claude CLI，也不再为它转发。CLI 将按自己的代理设置联网，请同时移除 T3 Code 等工具里填写的代理变量。是否继续？",
+                action: enable ? "启用" : "关闭")) return;
+            if (enable && _config.IndependentGatewayEnabled)
+            {
+                var helper = await _helper.EnsureStartedAsync();
+                if (!helper.Success) throw new InvalidOperationException(helper.Detail);
+                if (!helper.SupportsGatewayCli) throw new InvalidOperationException(GatewayHealth.UpdateHelperForCli);
+            }
+            if (_exiting || _allowExit || before != _configFingerprint || !_configStore.IsCurrent(before))
+                throw new InvalidOperationException("配置已改变或程序正在退出，已取消切换。");
+            // The helper reads this setting itself and rebuilds the WFP rules on its next verification.
+            _configStore.Save(_config with { GatewayCliEnabled = enable }, true);
+            SyncExternalConfigIfChanged();
+        }
+        catch (Exception ex) { _prompt.Alert("Claude CLI 设置未更改", ex.Message); }
+    });
 
     public Task<bool> EnableWfpAsync() => RunExclusiveAsync("正在启用/刷新 WFP 内核出站锁…", async () =>
     {
@@ -681,7 +710,8 @@ internal sealed partial class ProtectionCoordinator
                 ? ClaudeDamnConfigStore.SanitizeAndValidate(uiCandidate with
                 {
                     IndependentGatewayEnabled = latestDisk.IndependentGatewayEnabled,
-                    ManagedGatewayEnabled = latestDisk.ManagedGatewayEnabled
+                    ManagedGatewayEnabled = latestDisk.ManagedGatewayEnabled,
+                    GatewayCliEnabled = latestDisk.GatewayCliEnabled
                 }, throwOnError: true)
                 : SettingsService.MergeUiEditsOverLatestConfig(uiBaseline, latestDisk, uiCandidate);
 

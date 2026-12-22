@@ -53,6 +53,9 @@ internal sealed class CoordinatorServices
     /// <summary>Lists the running Claude process tree (used while the network changes).</summary>
     public Func<IReadOnlyList<ProcessInfo>> FindClaudeProcesses { get; init; } = () => new WindowsProcessInspector().FindClaudeProcessTree();
 
+    /// <summary>Standalone Claude Code installations of the current user.</summary>
+    public Func<IReadOnlyList<string>> FindClaudeCli { get; init; } = ClaudeCliLauncher.InstalledPaths;
+
     /// <summary>Watches Claude processes and network changes. Off in tests.</summary>
     public bool WatchSystem { get; init; } = true;
 

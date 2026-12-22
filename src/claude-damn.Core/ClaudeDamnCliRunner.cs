@@ -19,6 +19,9 @@ public sealed class ClaudeDamnCliContext
     public TextWriter Error { get; init; } = Console.Error;
     public TextReader In { get; init; } = Console.In;
     public Func<string, string?> GetEnvironmentVariable { get; init; } = Environment.GetEnvironmentVariable;
+    public Func<IReadOnlyList<string>> FindClaudeCli { get; init; } = ClaudeCliLauncher.InstalledPaths;
+    public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
+    internal Func<System.Diagnostics.ProcessStartInfo, CancellationToken, Task<int>> RunClaude { get; init; } = ClaudeCliLauncher.RunAsync;
 }
 
 /// <summary>
@@ -137,6 +140,8 @@ public static class ClaudeDamnCliRunner
                             throw new InvalidOperationException("管理员助手未就绪，请重连后重试。");
                         if (!GatewayHealth.SupportsRouteGuard(status))
                             throw new InvalidOperationException(GatewayHealth.UpdateHelper);
+                        if (config.GatewayCliEnabled && !GatewayHealth.SupportsCli(status))
+                            throw new InvalidOperationException(GatewayHealth.UpdateHelperForCli);
                     }
                     var response = await ctx.SendHelper(helperCommand, cancellationToken);
                     var ok = response.TryGetProperty("ok", out var result) && result.ValueKind == JsonValueKind.True;
@@ -148,6 +153,48 @@ public static class ClaudeDamnCliRunner
                     }
                     ctx.Out.WriteLine(response.GetRawText());
                     exitCode = ok ? 0 : 1;
+                    break;
+                }
+                case "gateway-cli":
+                {
+                    var action = args.Length == 1 ? "status" : args[1].Trim().ToLowerInvariant();
+                    if (args.Length > 2 || action is not ("on" or "off" or "status"))
+                        throw new ArgumentException("用法: gateway-cli [on|off|status]");
+                    var installed = ctx.FindClaudeCli();
+                    if (action == "on" && installed.Count == 0)
+                        throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
+                    if (action == "on" && config.IndependentGatewayEnabled)
+                    {
+                        var status = await ctx.SendHelper("status", cancellationToken);
+                        if (!status.TryGetProperty("ok", out var connected) || connected.ValueKind != JsonValueKind.True)
+                            throw new InvalidOperationException("管理员助手未就绪，请重连后重试。");
+                        if (!GatewayHealth.SupportsCli(status))
+                            throw new InvalidOperationException(GatewayHealth.UpdateHelperForCli);
+                    }
+                    if (action != "status")
+                    {
+                        if (!ctx.ConfigStore.IsCurrent(configFingerprint))
+                            throw new InvalidOperationException("配置不可读或已变更，请重试");
+                        config = config with { GatewayCliEnabled = action == "on" };
+                        ctx.ConfigStore.Save(config, preserveExistingApiKeyIfEmpty: true);
+                    }
+                    ctx.Out.WriteLine($"独立 CLI 走网关：{(config.GatewayCliEnabled ? "已启用" : "未启用")}" +
+                        (config.GatewayCliEnabled && !config.IndependentGatewayEnabled ? "，将在启用独立网关后生效" : ""));
+                    foreach (var path in installed) ctx.Out.WriteLine(path);
+                    if (installed.Count == 0) ctx.Out.WriteLine(ClaudeCliLauncher.NotFound);
+                    if (config.GatewayCliEnabled) ctx.Out.WriteLine(ClaudeCliLauncher.EnableNotice(ctx.UsesLocalApi()));
+                    break;
+                }
+                case "claude":
+                {
+                    if (config is not { IndependentGatewayEnabled: true, GatewayCliEnabled: true })
+                        throw new InvalidOperationException("请先启用独立网关，再执行 gateway-cli on。");
+                    var executable = ctx.FindClaudeCli().FirstOrDefault()
+                        ?? throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
+                    var gateway = await ctx.SendHelper("gateway-status", cancellationToken);
+                    if (!gateway.TryGetProperty("ok", out var ready) || ready.ValueKind != JsonValueKind.True)
+                        throw new InvalidOperationException("独立网关未就绪，未启动 Claude。请先执行网关自检。");
+                    exitCode = await ctx.RunClaude(ClaudeCliLauncher.CreateStartInfo(executable, args[1..]), cancellationToken);
                     break;
                 }
                 case "wfp-loopback-test":
@@ -480,6 +527,7 @@ public static class ClaudeDamnCliRunner
                         ["wfpStrictEnabled"] = config.WfpStrictEnabled,
                         ["managedGatewayEnabled"] = config.ManagedGatewayEnabled,
                         ["independentGatewayEnabled"] = config.IndependentGatewayEnabled,
+                        ["gatewayCliEnabled"] = config.GatewayCliEnabled,
                         ["wfpAllowLoopback"] = config.WfpAllowLoopback,
                         ["tcpOnlyEnabled"] = config.TcpOnlyEnabled,
                         ["blockDesktopTelemetry"] = config.BlockDesktopTelemetry,
@@ -842,6 +890,7 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  routing-acceptance <records.json>");
         sb.AppendLine("  live-audit | disconnect-test | wfp-loopback-test");
         sb.AppendLine("  gateway-start --claude-only | gateway-start --system-tun (系统路由与 DNS) | gateway-status | gateway-flow | gateway-stop | gateway-disable");
+        sb.AppendLine("  gateway-cli [on|off|status] | claude [参数...]   (独立安装的 Claude CLI 走独立网关)");
         sb.AppendLine("  network-history [1|7|30]");
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");

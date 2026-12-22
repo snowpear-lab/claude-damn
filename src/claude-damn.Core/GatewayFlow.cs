@@ -30,6 +30,12 @@ public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", st
         response.TryGetProperty("supportsGatewayRouteGuard", out var support) &&
         support.ValueKind == System.Text.Json.JsonValueKind.True;
 
+    public const string UpdateHelperForCli = "当前助手不支持独立安装的 Claude CLI，请更新并重启管理员助手。";
+
+    public static bool SupportsCli(System.Text.Json.JsonElement response) =>
+        response.TryGetProperty("supportsGatewayCli", out var support) &&
+        support.ValueKind == System.Text.Json.JsonValueKind.True;
+
     public bool IsFresh(DateTimeOffset now) => CheckedAt is { } at && at <= now && now - at <= TimeSpan.FromSeconds(45);
 
     public bool MatchesPolicy(ClaudeDamnConfig config) => Ready && ClaudeEgress.IsPublicTarget(Ip)
