@@ -121,7 +121,7 @@ public sealed partial class WindowsEnvironmentProbe
         {
             var sample = flow.Deserialize<GatewayFlow>()!;
             if (sample.Health == null) return new(false, GatewayHealth.UpdateHelper);
-            if (sample.Session != sample.Health.Session) return new(false, "网关会话已变化，请重新自检");
+            if (sample.Session != sample.Health.Session) return new(false, "网关会话已变化，请执行完整检查");
             health = sample.Health;
         }
         if (health == null) return new(false, "独立网关未启动或未响应，请重新启用");
@@ -143,7 +143,7 @@ public sealed partial class WindowsEnvironmentProbe
         if (!GatewayHealth.SupportsRouteGuard(reply) || health.CheckedAt == null) return new(false, GatewayHealth.UpdateHelper);
         if (!reply.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
             health.Session == Guid.Empty || !health.IsFresh(_clock.UtcNow))
-            return new(false, "出口探测已过期或未通过核验，请重新自检");
+            return new(false, "出口探测已过期或未通过核验，请执行完整检查");
         return health;
     }
 
@@ -195,13 +195,13 @@ public sealed partial class WindowsEnvironmentProbe
                     ? latest : new(false, "查询期间网关会话或出口已变化，请重新检测");
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception) { health = new(false, "无法复核独立网关会话，请重新自检"); }
+            catch (Exception) { health = new(false, "无法复核独立网关会话，请执行完整检查"); }
             if (!health.Ready) reputation = null;
         }
         var now = _clock.UtcNow;
         if (health.Ready && !health.IsFresh(now))
         {
-            health = new(false, "出口探测已过期，请重新自检");
+            health = new(false, "出口探测已过期，请执行完整检查");
             reputation = null;
         }
         // Only publish a new reading after both the upstream and relay have

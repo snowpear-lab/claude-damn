@@ -60,36 +60,11 @@ internal sealed record BlockNotice(string Reason, DateTimeOffset? At, bool Uncon
         state with { Blocked = true, TripReason = Reason, BlockedAt = At, BlockUnconfirmed = Unconfirmed };
 }
 
-internal sealed record MainWindowUiDecision(
-    ProtectionBadgeState Badge,
-    bool CanLaunchClaude,
-    string LaunchGateReason,
-    bool CanRecoverNow,
-    string TripReasonDisplay,
-    string ExitPathSummary);
-
 /// <summary>
-/// Pure, UI-thread-independent presentation and gate mapper for MainWindow.
-/// Shared by live WPF rendering and automated WPF state/color/gate tests.
+/// Pure, UI-thread-independent presentation of a report: the overall badge and the text of one check.
 /// </summary>
 internal static class UiPresentationState
 {
-    public static readonly IReadOnlyList<string> RequiredStatusBrushKeys = new[]
-    {
-        "StatusOkBrush",
-        "StatusOkBackgroundBrush",
-        "StatusWarnBrush",
-        "StatusWarnBackgroundBrush",
-        "StatusErrorBrush",
-        "StatusErrorBackgroundBrush",
-        "StatusUnknownBrush",
-        "StatusUnknownBackgroundBrush",
-        "StatusSkipBrush",
-        "AccentBrush",
-        "AccentHoverBrush",
-        "MutedBrush"
-    };
-
     public static ProtectionBadgeState ComputeBadge(
         ClaudeDamnReport? report,
         bool blocked,
@@ -121,57 +96,6 @@ internal static class UiPresentationState
         }
 
         return new ProtectionBadgeState("正常", "StatusOkBackgroundBrush", "StatusOkBrush");
-    }
-
-    public static MainWindowUiDecision Evaluate(
-        ClaudeDamnReport? report,
-        bool blocked,
-        bool ignoreWebRtc,
-        string? existingTripReason = null)
-    {
-        var badge = ComputeBadge(report, blocked, ignoreWebRtc);
-        var launchGate = ProtectionPolicyEvaluator.EvaluateLaunchGate(report, blocked, ignoreWebRtc);
-        var effectiveFailures = report is null
-            ? Array.Empty<CheckResult>()
-            : ProtectionPolicyEvaluator.GetEffectiveBlockingFailures(report, ignoreWebRtc);
-
-        var canRecoverNow = blocked && report is not null && !report.Network.ProxyPathSkipped && effectiveFailures.Count == 0;
-        var tripReason = blocked && !string.IsNullOrWhiteSpace(existingTripReason) && existingTripReason != "暂无"
-            ? existingTripReason
-            : effectiveFailures.Count > 0
-                ? ProtectionPolicyEvaluator.FormatTripReason(effectiveFailures)
-                : blocked ? "当前仍处于阻断锁定中，点击「检查并解除阻断」确认恢复" : "暂无";
-
-        var exitSummary = FormatExitPathSummary(report?.Network);
-        return new MainWindowUiDecision(
-            badge,
-            launchGate.Allowed,
-            launchGate.Reason,
-            canRecoverNow,
-            tripReason,
-            exitSummary);
-    }
-
-    public static string FormatExitPathSummary(NetworkSnapshot? network)
-    {
-        if (network is null)
-        {
-            return "—";
-        }
-
-        var primary = string.IsNullOrWhiteSpace(network.ExitIp)
-            ? "IPv4 未取得"
-            : $"{network.ExitIp}（{network.ExitCountry}）";
-
-        if (!network.SystemProxyConfigured)
-        {
-            return primary;
-        }
-
-        var tunPart = string.IsNullOrWhiteSpace(network.TunDirectExitIp)
-            ? "TUN 直连未取得"
-            : $"TUN {network.TunDirectExitIp}（{network.TunDirectExitCountry}）";
-        return $"代理 {primary} | {tunPart}";
     }
 
     public static string FormatCheckEvidence(CheckResult? check)

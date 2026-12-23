@@ -289,35 +289,18 @@
                 <Border x:Name="TelemetrySettings" Style="{StaticResource ShellCard}" Padding="22,18" Margin="0,0,0,24">
                     <StackPanel>
                         <DockPanel>
-                            <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.BlockTelemetry}" AutomationProperties.Name="阻断 Claude Desktop 崩溃上报"/>
+                            <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.BlockTelemetry}" AutomationProperties.Name="拦截遥测和错误上报"/>
                             <StackPanel>
-                                <TextBlock Text="阻断 Claude Desktop 崩溃上报" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Text="仅覆盖已知的 Sentry 上报域名。独立网关直接拒绝该域名的连接，不改动 Clash。普通模式通过 Clash 规则或 DNS 阻断，影响共用代理的应用，请先退出 Claude，保存后可能重启代理。" Style="{StaticResource RowHint}"/>
-                            </StackPanel>
-                        </DockPanel>
-                        <DockPanel Margin="0,16,0,0">
-                            <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.BlockGatewayAnalytics}" AutomationProperties.Name="独立网关阻断分析服务"/>
-                            <StackPanel>
-                                <TextBlock Text="独立网关阻断分析服务" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Text="仅在独立网关生效。拒绝 Desktop 和 CLI 连接 Datadog、Segment、Statsig 的已知域名，并断开已有连接。可能影响功能开关和诊断。" Style="{StaticResource RowHint}"/>
-                            </StackPanel>
-                        </DockPanel>
-                        <DockPanel Margin="0,16,0,0">
-                            <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.DisableCliTelemetry}" AutomationProperties.Name="关闭 Claude CLI 用量统计和错误上报"/>
-                            <StackPanel>
-                                <TextBlock Text="关闭 Claude CLI 用量统计和错误上报" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Text="仅对通过本工具新启动的 CLI 设置环境变量，可能影响远程控制。T3 Code 会在下次从首页启动时更新 Claude 提供方，关闭时请手动移除两个 DISABLE_ 变量。" Style="{StaticResource RowHint}"/>
+                                <TextBlock Text="拦截遥测和错误上报" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock Text="独立网关拒绝 Desktop 和 CLI 连接 Sentry、Datadog、Segment、Statsig 的已知域名，并断开已有连接，不改动 Clash。可能影响功能开关和诊断。" Style="{StaticResource RowHint}"
+                                           Visibility="{Binding GatewayMode, Converter={StaticResource BoolToVisibility}}"/>
+                                <TextBlock Text="通过 Clash 规则或 DNS 阻断 Claude Desktop 的 Sentry 上报域名，影响共用代理的应用。请先退出 Claude，保存后可能重启代理。分析服务域名仅在独立网关模式拦截。" Style="{StaticResource RowHint}"
+                                           Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
+                                <TextBlock Text="同时关闭由本工具新启动的 Claude CLI 的用量统计和错误上报，可能影响远程控制。T3 Code 会在下次从首页启动时更新。关闭此开关后，请在 T3 Code 中手动移除两个 DISABLE_ 变量。" Style="{StaticResource RowHint}"/>
                             </StackPanel>
                         </DockPanel>
                         <Border Background="{Binding TelemetryTone, Converter={StaticResource ToneSoftBrush}}" CornerRadius="8" Padding="12,9" Margin="0,14,0,0">
                             <DockPanel>
-                                <Button DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}" Command="{Binding VerifyTelemetryCommand}" Margin="12,-4,-6,-4"
-                                        ToolTip="按已保存的设置核验网关阻断、拒绝规则或全局 DNS，并检查现有上报连接">
-                                    <StackPanel Orientation="Horizontal">
-                                        <ui:SymbolIcon Symbol="ArrowClockwise20" FontSize="14" Margin="0,0,5,0"/>
-                                        <TextBlock Text="复检规则"/>
-                                    </StackPanel>
-                                </Button>
                                 <Ellipse DockPanel.Dock="Left" Width="7" Height="7" Margin="0,0,9,0" VerticalAlignment="Center"
                                          Fill="{Binding TelemetryTone, Converter={StaticResource ToneBrush}}"/>
                                 <TextBlock Text="{Binding TelemetryText}" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12.5"
@@ -334,7 +317,10 @@
                     <Expander.Header>
                         <StackPanel>
                             <TextBlock Text="代理客户端与检查周期" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock Text="客户端模式、VPN 网卡、Clash 代理组、WebRTC 规则、检查间隔" Style="{StaticResource RowHint}"/>
+                            <TextBlock Text="客户端模式、VPN 网卡、Clash 代理组、WebRTC 规则、检查间隔" Style="{StaticResource RowHint}"
+                                       Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
+                            <TextBlock Text="客户端模式、FlClash 控制端口、检查间隔" Style="{StaticResource RowHint}"
+                                       Visibility="{Binding GatewayMode, Converter={StaticResource BoolToVisibility}}"/>
                         </StackPanel>
                     </Expander.Header>
                     <Grid>
@@ -353,22 +339,28 @@
                         <TextBlock Text="代理客户端模式" Style="{StaticResource FieldLabel}"/>
                         <ComboBox Grid.Column="1" ItemsSource="{Binding ProxyModes}" DisplayMemberPath="Label" SelectedValuePath="Key"
                                   SelectedValue="{Binding Form.ProxyClientMode}" Margin="0,0,0,10" AutomationProperties.Name="代理客户端模式"/>
-                        <TextBlock Grid.Row="1" Text="VPN 网卡关键词" Style="{StaticResource FieldLabel}"/>
+                        <TextBlock Grid.Row="1" Text="VPN 网卡关键词" Style="{StaticResource FieldLabel}"
+                                   Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
                         <ui:TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Form.VpnPattern, UpdateSourceTrigger=PropertyChanged}"
-                                    PlaceholderText="留空使用内置多客户端识别规则" Margin="0,0,0,10" AutomationProperties.Name="VPN 网卡关键词"/>
+                                    PlaceholderText="留空使用内置多客户端识别规则" Margin="0,0,0,10" AutomationProperties.Name="VPN 网卡关键词"
+                                    Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
                         <TextBlock Grid.Row="2" Text="FlClash 控制端口" Style="{StaticResource FieldLabel}"/>
                         <ui:TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Form.FlClashController, UpdateSourceTrigger=PropertyChanged}" FontFamily="{StaticResource ShellMonoFont}"
                                     PlaceholderText="留空或 auto 自动探测，仅允许 127.0.0.1:端口" Margin="0,0,0,10" AutomationProperties.Name="FlClash 控制端口"/>
-                        <TextBlock Grid.Row="3" Text="Clash 置顶代理组" Style="{StaticResource FieldLabel}"/>
-                        <DockPanel Grid.Row="3" Grid.Column="1" Margin="0,0,0,10">
+                        <TextBlock Grid.Row="3" Text="Clash 置顶代理组" Style="{StaticResource FieldLabel}"
+                                   Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
+                        <DockPanel Grid.Row="3" Grid.Column="1" Margin="0,0,0,10"
+                                   Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}">
                             <Button DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}" Content="自动识别" Margin="8,0,0,0"
                                     Command="{Binding DetectProxyGroupCommand}" ToolTip="从 clash-verge.yaml / config.yaml 读取首个 select 代理组"/>
                             <ui:TextBox Text="{Binding Form.ClashProxyGroup, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Clash 置顶代理组"/>
                         </DockPanel>
-                        <TextBlock Grid.Row="4" Text="WebRTC 规则策略" Style="{StaticResource FieldLabel}"/>
+                        <TextBlock Grid.Row="4" Text="WebRTC 规则策略" Style="{StaticResource FieldLabel}"
+                                   Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
                         <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{Binding WebRtcModes}" DisplayMemberPath="Label" SelectedValuePath="Key"
                                   SelectedValue="{Binding Form.WebRtcPolicy}" Margin="0,0,0,10" AutomationProperties.Name="WebRTC 规则策略"
-                                  ToolTip="proxy：STUN UDP 走代理组；reject：拒绝 UDP 3478/5349/19302"/>
+                                  ToolTip="proxy：STUN UDP 走代理组；reject：拒绝 UDP 3478/5349/19302"
+                                  Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
                         <TextBlock Grid.Row="5" Text="检查间隔" Style="{StaticResource FieldLabel}"/>
                         <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal">
                             <ui:TextBox Width="90" Text="{Binding Form.LightInterval, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="轻量检查间隔，秒"/>

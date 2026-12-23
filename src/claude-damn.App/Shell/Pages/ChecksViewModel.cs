@@ -264,9 +264,9 @@ internal static class ChecksComposer
             ClaudeDamnCheckIds.CliConnections => "请核对 T3 Code 的 Claude 代理变量，并关闭连接其他本机端口的工具。复检后在首页恢复 CLI。",
             ClaudeDamnCheckIds.EgressIp => "请核对代理节点与设置中的目标地区、指定出口 IP。确认连接后重新检查。",
             ClaudeDamnCheckIds.ProxyClient or ClaudeDamnCheckIds.VpnAdapter => "请确认代理客户端正在运行，并核对当前代理模式和网卡设置。",
-            ClaudeDamnCheckIds.DefaultRoute or ClaudeDamnCheckIds.ClaudeRouting => "请核对流量路径和出口配置。使用独立网关时，可在网络概览中运行网关自检。",
+            ClaudeDamnCheckIds.DefaultRoute or ClaudeDamnCheckIds.ClaudeRouting => "请核对流量路径和出口配置。使用独立网关时，可在首页运行完整检查。",
             ClaudeDamnCheckIds.Dns or ClaudeDamnCheckIds.ClaudeDomains => "请检查 DNS 解析与代理分流规则，确认目标域名可达后复检。",
-            ClaudeDamnCheckIds.Timezone or ClaudeDamnCheckIds.Locale => "请对照出口地区与系统区域设置，在诊断工具中检查地区适配。",
+            ClaudeDamnCheckIds.Timezone or ClaudeDamnCheckIds.Locale => "请对照出口地区与系统区域设置。地区格式可在诊断工具中调整。",
             ClaudeDamnCheckIds.HelperService or ClaudeDamnCheckIds.WfpPolicy => "请确认管理员助手已连接，再运行完整检查以核验防护策略。",
             _ => "请根据检测结果核对当前环境，调整后点击复检。"
         };

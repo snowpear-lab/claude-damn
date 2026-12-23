@@ -580,7 +580,7 @@ public sealed class ClaudeDamnCheckEngine
             var ready = ProtectionPolicyEvaluator.GatewayEvidenceCurrent(config, network, _clock.UtcNow);
             checks.Add(Result(ClaudeDamnCheckIds.DefaultRoute, "Claude 独立网关", ready ? CheckStatus.Ok : CheckStatus.Fail,
                 true, ready ? $"仅放行专用代理端口 TCP {ClaudeDamnConfig.IndependentPort}"
-                    : network.IndependentGateway is { Ready: true } ? "网关出口证据已失效或与当前策略不符，请重新自检"
+                    : network.IndependentGateway is { Ready: true } ? "网关出口证据已失效或与当前策略不符，请执行完整检查"
                     : network.IndependentGateway?.Detail ?? "独立网关未就绪"));
             checks.Add(EvaluateHelperService(network));
             checks.Add(EvaluateFirewallReadiness(network));
@@ -803,7 +803,7 @@ public sealed class ClaudeDamnCheckEngine
     {
         const string id = ClaudeDamnCheckIds.ActiveConnections;
         if (!Collected(network, id) || network.TcpEndpoints is not { } endpoints)
-            return Result(id, title, CheckStatus.Fail, true, "连接信息采集失败，无法确认 Claude 的连接是否都经过独立网关。请重新自检")
+            return Result(id, title, CheckStatus.Fail, true, "连接信息采集失败，无法确认 Claude 的连接是否都经过独立网关。请执行完整检查")
                 with { Evidence = new Dictionary<string, string> { ["unexpected"] = "unknown" } };
 
         var unexpectedEndpoints = endpoints
@@ -1160,7 +1160,7 @@ public sealed class ClaudeDamnCheckEngine
             blocking: false,
             matched
                 ? $"系统地区格式 {network.CurrentLocale} 与出口目标一致"
-                : $"系统地区 {network.CurrentLocale}（期望 {network.ExpectedLocale}，可在维护工具一键同步）");
+                : $"系统地区 {network.CurrentLocale}（期望 {network.ExpectedLocale}，可在诊断工具中同步）");
     }
 
     private CheckResult EvaluateGatewayDomain(ClaudeDamnConfig config, NetworkSnapshot network, bool ready)

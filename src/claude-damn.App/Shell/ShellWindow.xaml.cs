@@ -174,7 +174,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     {
         // Nav_Checked fires from InitializeComponent before the pages exist.
         if (_pages is null) return;
-        // Like the legacy tabs: pick up a config edited outside the app (CLI, another install) when moving between pages.
+        // Pick up a config edited outside the app (CLI, another install) when moving between pages.
         if (!_coordinator.State.IsBusy) _coordinator.SyncExternalConfigIfChanged();
         PageHost.Content = _pages.Get(key);
     }

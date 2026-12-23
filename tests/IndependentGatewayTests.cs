@@ -1005,7 +1005,7 @@ internal static class IndependentGatewayTests
         }};
         var dualView = FlowView.Compose(dualConfig, dualReport, dualFlow, sample);
         Check(dualView.PathCheck == "Desktop · 已核对\nCLI · 已核对" && dualView.Client == "桌面 1 · CLI 1",
-            "网关自检分别核对两端的进程与连接");
+            "完整检查分别核对两端的进程与连接");
         Check(!FlowView.Compose(dualConfig, dualReport, dualFlow with { CliPorts = sample.ClientPorts }, sample).PathCheck.Contains("已核对")
             && !FlowView.Compose(dualConfig, dualReport, dualFlow with { CliPorts = null }, sample).PathCheck.Contains("已核对"),
             "端口分组相反或不可用时不能确认任何一端");
@@ -1015,7 +1015,7 @@ internal static class IndependentGatewayTests
             FlowView.Compose(dualConfig, dualReport, dualFlow with { CliBlocked = true }, sample) is
             { State: "CLI 已阻断", PathCheck: "Desktop · 已核对\nCLI · 已阻断", Upload: 12, Ingress.Dimmed: false } &&
             FlowView.Compose(dualConfig, dualReport, dualFlow, sample, blockedSide, blockedSide) is
-            { AllBlocked: true, Upload: null, Ingress.Dimmed: true }, "单端阻断保留另一端的速率和网关自检");
+            { AllBlocked: true, Upload: null, Ingress.Dimmed: true }, "单端阻断保留另一端的速率和核对结果");
         var continued = FlowView.Compose(cfg, null, next, sample);
         Check(continued.Ingress.Pulse is { Send: true, Receive: true } && continued.Ingress.Pulse != view.Ingress.Pulse &&
             continued.Egress.Pulse == continued.Ingress.Pulse, "consecutive samples refresh both links");

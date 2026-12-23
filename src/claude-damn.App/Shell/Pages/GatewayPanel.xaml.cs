@@ -185,7 +185,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             _ when legacy => ("助手需更新", Tone.Error, GatewayHealth.UpdateHelper),
             _ when starting => ("正在核验", Tone.Neutral, "正在验证上游出口，核验通过后开始转发。"),
             _ when down => ("等待恢复", Tone.Error, $"{flow.Health!.Detail}。网关暂停转发，自动重试当前上游。"),
-            _ when stale => ("等待复核", Tone.Warn, "当前会话的出口探测已失效，请运行网关自检。"),
+            _ when stale => ("等待复核", Tone.Warn, "当前会话的出口探测已失效，请运行完整检查。"),
             _ when trip != null || cliTrip != null =>
                 ((trip != null ? "Desktop " : "CLI ") + (unconfirmed ? "阻断未确认" : "已阻断"),
                  unconfirmed ? Tone.Error : Tone.Warn, blockDetail!),
@@ -219,7 +219,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             if (observation?.Succeeded != true || evidence.TcpEndpoints == null) return "未取得进程端点";
             if (observation.IsCached || (flow.At - observation.ObservedAt).Duration() > TimeSpan.FromSeconds(45) ||
                 side.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ActiveConnections && c.Evidence.ContainsKey("stale")))
-                return "端点过期 · 请自检";
+                return "端点过期 · 请完整检查";
             if (evidence.TcpEndpoints.Any(t => t.RemoteAddress != "127.0.0.1" || t.RemotePort != ClaudeDamnConfig.IndependentPort))
                 return "发现非网关连接";
             if (dual && flow.CliPorts == null) return "缺少分端数据";
@@ -247,7 +247,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             !independent ? "关于独立网关" : history.Length > 0 ? "最近连接事件" : "暂无连接记录", history,
             independent ? (flow?.Health == null ? "" : $"已恢复 {flow.Reconnects} 次。") +
                 (flow?.Errors > 0 && failure == null ? "累计异常包含之前的连接事件，当前没有可用的异常明细。" : "") +
-                "网关自检核对进程和转发端口，短连接可能已结束。探测耗时不代表模型响应时间。"
+                "完整检查会核对进程和转发端口，短连接可能已结束。探测耗时不代表模型响应时间。"
                 : "首次启用会识别本机 SOCKS5 上游，确认后申请管理员授权。仅转发 Claude 的代理 TCP 连接，阻断直连、UDP 和 QUIC。",
             !independent ? "启用独立网关" : flow == null ? "重启独立网关" : "停用独立网关",
             !config.ManagedGatewayEnabled, independent && flow == null)
@@ -411,7 +411,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         var idle = !_detecting && !state.IsBusy && !state.Exiting;
         Configure.Content = Setup.IsVisible ? "收起配置" : "配置上游";
         Switch.IsEnabled = idle && !Setup.IsVisible;
-        Disable.IsEnabled = Configure.IsEnabled = CheckGateway.IsEnabled = CheckTelemetry.IsEnabled = idle;
+        Disable.IsEnabled = Configure.IsEnabled = CheckTelemetry.IsEnabled = idle;
         ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = CliSwitch.IsEnabled = idle;
         var selected = state.Config.CliScope != GatewayCliScope.Off;
         CliSwitch.IsChecked = selected;
@@ -480,25 +480,6 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         CheckTelemetry.Content = "复检中…";
         try { await vm.Coordinator.RetestAsync(ClaudeDamnCheckIds.LiveRoutes); }
         finally { CheckTelemetry.Content = "复检遥测"; }
-    }
-
-    private async void SelfCheck(object sender, RoutedEventArgs args)
-    {
-        if (DataContext is not StatusViewModel vm) return;
-        var coordinator = vm.Coordinator;
-        if (!coordinator.State.Config.IndependentGatewayEnabled) return;
-        CheckGateway.Content = "自检中…";
-        try
-        {
-            var check = coordinator.FullCheckAsync();
-            UpdateActions(coordinator.State);
-            await check;
-        }
-        finally
-        {
-            CheckGateway.Content = "网关自检";
-            UpdateActions(coordinator.State);
-        }
     }
 
     private async void DisableMode(object sender, RoutedEventArgs args)

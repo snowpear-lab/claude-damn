@@ -31,8 +31,23 @@ internal static class ToolsViewTests
                 () => @"C:\configs\proxy.json", () => exportTo);
 
             var all = tools.AllTools.ToArray();
-            if (all.Select(tool => tool.Key).Distinct().Count() != all.Length || all.Length != 15)
-                failures.Add($"工具页应列出 15 个不重复的工具（实际 {all.Length}）");
+            if (all.Select(tool => tool.Key).Distinct().Count() != all.Length || all.Length != 14)
+                failures.Add($"工具页应有 14 个不重复的工具（实际 {all.Length}）");
+            string[] Shown() => tools.Groups.SelectMany(group => group.Tools).Select(tool => tool.Key).ToArray();
+            string[] clashTun = ["one-click-fix", "adapt-region", "write-clash-rules", "enable-wfp", "disable-wfp"];
+            var normal = Shown();
+            if (clashTun.Except(normal).Any() || normal.Contains("sync-locale"))
+                failures.Add($"普通模式应列出 Clash 与 WFP 工具，地区只保留一个入口（{string.Join("、", normal)}）");
+            var raised = 0;
+            tools.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(tools.Groups)) raised++; };
+            coordinator.State.Config = coordinator.State.Config with { IndependentGatewayEnabled = true };
+            var gateway = Shown();
+            if (raised != 1 || gateway.Intersect(clashTun).Any() || !gateway.Contains("sync-locale") ||
+                !gateway.Contains("clash-status") || tools.Groups.Any(group => group.Tools.Count == 0))
+                failures.Add($"网关模式应隐藏无法使用的工具，保留地区格式和只读诊断（{string.Join("、", gateway)}）");
+            coordinator.State.Config = coordinator.State.Config with { IndependentGatewayEnabled = false };
+            if (!Shown().SequenceEqual(normal))
+                failures.Add("停用网关后应恢复隐藏的工具");
             var changing = all.Where(tool => tool.Risk != ToolRisk.ReadOnly).ToArray();
             if (changing.Where(tool => tool.Risk == ToolRisk.Disruptive).Any(tool => tool.Confirm is null))
                 failures.Add("可能中断网络或关闭 Claude 的工具必须先确认");

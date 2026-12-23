@@ -47,51 +47,20 @@ public partial class App : System.Windows.Application
 
         base.OnStartup(e);
 
-        Window window;
-        if (UseLegacyUi(e.Args))
-        {
-            // The legacy window keeps its own implicit controls and light appearance.
-            AddShellTheme(Resources).SetDark(false);
-            window = new MainWindow();
-        }
-        else
-        {
-            UseNewUiResources(Resources);
-            window = new ShellWindow();
-        }
-
+        LoadUiResources(Resources);
+        var window = new ShellWindow();
         MainWindow = window;
         window.Show();
     }
 
-    /// <summary>
-    /// The new UI is the default. <c>--legacy-ui</c> opens the old window for one more release, as a fallback;
-    /// <c>--new-ui</c> is still accepted from shortcuts made while the new UI was opt-in.
-    /// </summary>
-    internal static bool UseLegacyUi(IEnumerable<string> args) =>
-        args.Any(arg => string.Equals(arg, "--legacy-ui", StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>
-    /// The legacy look sets implicit TextBox, ScrollBar and ListView styles on the application.
-    /// They would override WPF-UI's, so the new UI drops them and loads WPF-UI and the shared shell palette.
-    /// </summary>
-    internal static void UseNewUiResources(ResourceDictionary resources, bool? dark = null)
+    /// <summary>Loads WPF-UI and the shell palette.</summary>
+    internal static void LoadUiResources(ResourceDictionary resources, bool? dark = null)
     {
-        foreach (var type in new[] { typeof(System.Windows.Controls.TextBox), typeof(System.Windows.Controls.Primitives.ScrollBar), typeof(System.Windows.Controls.ListView), typeof(System.Windows.Controls.ListViewItem) })
-        {
-            resources.Remove(type);
-        }
-
         var useDark = dark ?? ShellPalette.ReadDark();
         resources.MergedDictionaries.Add(new ThemesDictionary { Theme = useDark ? ApplicationTheme.Dark : ApplicationTheme.Light });
         resources.MergedDictionaries.Add(new ControlsDictionary());
-        AddShellTheme(resources).Apply(useDark);
-    }
-
-    internal static ShellPalette AddShellTheme(ResourceDictionary resources)
-    {
         resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/claude-damn.App;component/Shell/ShellTheme.xaml", UriKind.Absolute) });
-        return (ShellPalette)resources["ShellPalette"];
+        ((ShellPalette)resources["ShellPalette"]).Apply(useDark);
     }
 
     protected override void OnExit(ExitEventArgs e)

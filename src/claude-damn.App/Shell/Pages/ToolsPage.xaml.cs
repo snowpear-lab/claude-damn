@@ -15,7 +15,7 @@ public partial class ToolsPage : System.Windows.Controls.UserControl
         Unloaded += (_, _) => viewModel.PropertyChanged -= ViewModel_PropertyChanged;
     }
 
-    // Appended output stays in view, like the legacy tool output box.
+    // Appended output stays in view.
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(ToolsViewModel.Output))

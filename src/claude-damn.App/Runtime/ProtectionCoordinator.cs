@@ -160,7 +160,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     // ---------------------------------------------------------------- lifecycle
 
-    /// <summary>Startup sequence formerly run on MainWindow.Loaded.</summary>
+    /// <summary>Startup sequence, run once the main window has loaded.</summary>
     public async Task StartAsync()
     {
         var helperReady = await EnsureHelperAvailableAsync();
@@ -607,7 +607,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         await RunCheckAsync(true);
     }
 
-    /// <summary>Publishes a report to the UI (formerly MainWindow.Render's non-visual part).</summary>
+    /// <summary>Publishes a report to the UI.</summary>
     private void Present(ClaudeDamnReport report)
     {
         ScheduleProofExpiry(report);

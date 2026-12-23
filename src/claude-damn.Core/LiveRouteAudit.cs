@@ -37,7 +37,7 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
         var enabled = config.BlockDesktopTelemetry;
         var current = health is { Ready: true } && health.Session != Guid.Empty && health.IsFresh(now);
         var sample = current ? health!.Telemetry : null;
-        var issue = !current ? "独立网关未就绪，请执行网关自检" :
+        var issue = !current ? "独立网关未就绪，请执行完整检查" :
             sample == null ? "助手未提供遥测记录，请更新并重启管理员助手" :
             config.BlockGatewayAnalytics && (sample.BlockAnalytics == null || sample.Services == null)
                 ? "助手不支持分析服务阻断，请更新并重启管理员助手" :
@@ -79,7 +79,7 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
                 (false, true) => "独立网关已核验分析服务阻断",
                 _ => "独立网关仅审计"
             }) + $"，本次会话已拦截 {GatewayBlocked} 次",
-        (false, _, _, _) when GlobalDnsScriptPresent => "已关闭，仍有托管 DNS 脚本。请在维护工具中修复 Clash 置顶规则",
+        (false, _, _, _) when GlobalDnsScriptPresent => "已关闭，仍有托管 DNS 脚本。请在诊断工具中修复 Clash 置顶规则",
         (false, true, true, _) => "开关已关闭，仍有置顶 REJECT 规则",
         (false, true, _, _) when RejectPresent => "开关已关闭，规则列表中仍有该域名的 REJECT 规则",
         (false, true, _, _) when ControllerMode == "global" => "已关闭。全局模式下仅审计",

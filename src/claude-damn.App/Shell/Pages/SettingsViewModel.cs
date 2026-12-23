@@ -21,7 +21,7 @@ internal sealed partial class OptionalCheckOption(string id, string title) : Obs
 
 /// <summary>
 /// The editable settings form, without windows or services: load a config, edit fields, read the config back,
-/// list what differs from the saved one. Same rules as the legacy settings tab.
+/// list what differs from the saved one.
 /// </summary>
 internal sealed partial class SettingsForm : ObservableObject
 {
@@ -55,8 +55,6 @@ internal sealed partial class SettingsForm : ObservableObject
     [ObservableProperty] private bool _wfpLoopback;
     [ObservableProperty] private bool _tcpOnly;
     [ObservableProperty] private bool _blockTelemetry;
-    [ObservableProperty] private bool _blockGatewayAnalytics;
-    [ObservableProperty] private bool _disableCliTelemetry;
     [ObservableProperty] private bool _routing;
     [ObservableProperty] private string _routingKey = string.Empty;
     [ObservableProperty] private bool _allowOptionalFailures;
@@ -105,9 +103,7 @@ internal sealed partial class SettingsForm : ObservableObject
         WfpStrict = config.WfpStrictEnabled;
         WfpLoopback = config.WfpAllowLoopback;
         TcpOnly = config.TcpOnlyEnabled;
-        BlockTelemetry = config.BlockDesktopTelemetry;
-        BlockGatewayAnalytics = config.BlockGatewayAnalytics;
-        DisableCliTelemetry = config.DisableCliTelemetry;
+        BlockTelemetry = BlocksAllTelemetry(config);
         Routing = config.ClaudeRoutingEnabled;
         RoutingKey = config.RoutingGatewayPublicKey ?? string.Empty;
         AllowOptionalFailures = config.AllowOptionalFailures;
@@ -132,7 +128,7 @@ internal sealed partial class SettingsForm : ObservableObject
     }
 
     /// <summary>The routing part of the form over the draft or saved config: what 预检 reads. Never throws.</summary>
-    public ClaudeDamnConfig RoutingDraft() => (DraftBase ?? Baseline) with
+    public ClaudeDamnConfig RoutingDraft() => WithTelemetry(DraftBase ?? Baseline) with
     {
         ProxyClientMode = ProxyClientMode,
         ExpectedExitIp = ExpectedIp.Trim(),
@@ -145,12 +141,27 @@ internal sealed partial class SettingsForm : ObservableObject
         WfpStrictEnabled = WfpStrict,
         WfpAllowLoopback = WfpLoopback,
         TcpOnlyEnabled = TcpOnly,
-        BlockDesktopTelemetry = BlockTelemetry,
-        BlockGatewayAnalytics = BlockGatewayAnalytics,
-        DisableCliTelemetry = DisableCliTelemetry,
         ClaudeRoutingEnabled = Routing,
         RoutingGatewayPublicKey = RoutingKey.Trim()
     };
+
+    private static bool BlocksAllTelemetry(ClaudeDamnConfig config) =>
+        config is { BlockDesktopTelemetry: true, BlockGatewayAnalytics: true, DisableCliTelemetry: true };
+
+    /// <summary>The CLI can set the three telemetry flags one by one. Only moving the switch changes such a mix.</summary>
+    private ClaudeDamnConfig WithTelemetry(ClaudeDamnConfig config) => BlockTelemetry == BlocksAllTelemetry(config) ? config : config with
+    {
+        BlockDesktopTelemetry = BlockTelemetry,
+        BlockGatewayAnalytics = BlockTelemetry,
+        DisableCliTelemetry = BlockTelemetry
+    };
+
+    private bool TelemetryChanged(ClaudeDamnConfig saved)
+    {
+        var draft = WithTelemetry(DraftBase ?? Baseline);
+        return draft.BlockDesktopTelemetry != saved.BlockDesktopTelemetry ||
+            draft.BlockGatewayAnalytics != saved.BlockGatewayAnalytics || draft.DisableCliTelemetry != saved.DisableCliTelemetry;
+    }
 
     /// <summary>Every field as a config. Throws <see cref="ArgumentException"/> on unparsable numbers.</summary>
     public ClaudeDamnConfig Read()
@@ -210,9 +221,7 @@ internal sealed partial class SettingsForm : ObservableObject
         Text("Claude 自定义域名", ClaudeDomains, string.Join(Environment.NewLine, b.ClaudeDomains ?? Array.Empty<string>()));
         Flag("WFP 出站锁", WfpStrict, b.WfpStrictEnabled);
         Flag("WFP 本机回环", WfpLoopback, b.WfpAllowLoopback);
-        Flag("桌面遥测", BlockTelemetry, b.BlockDesktopTelemetry);
-        Flag("网关分析服务", BlockGatewayAnalytics, b.BlockGatewayAnalytics);
-        Flag("CLI 遥测", DisableCliTelemetry, b.DisableCliTelemetry);
+        if (TelemetryChanged(b)) changes.Add("遥测拦截");
         Flag("TCP-only", TcpOnly, b.TcpOnlyEnabled);
         Flag("指定出口验证", Routing, b.ClaudeRoutingEnabled);
         Text("网关公钥", RoutingKey, b.RoutingGatewayPublicKey);
@@ -238,7 +247,7 @@ internal sealed partial class SettingsForm : ObservableObject
         _ => Custom
     };
 
-    /// <summary>Fills the protection switches of a preset. Returns the hint the legacy tab showed.</summary>
+    /// <summary>Fills the protection switches of a preset. Returns the hint to show.</summary>
     public string ApplyPreset(string preset)
     {
         var strict = preset == Strict;
@@ -269,17 +278,23 @@ internal sealed partial class SettingsForm : ObservableObject
     /// <summary>The telemetry line under the switch: pending change, or the last audit for the saved setting.</summary>
     public (string Text, Tone Tone) TelemetryState(ClaudeDamnConfig saved, LiveRouteAudit? audit)
     {
-        var enabled = BlockTelemetry;
-        if (BlockGatewayAnalytics != saved.BlockGatewayAnalytics || DisableCliTelemetry != saved.DisableCliTelemetry)
-            return ("遥测设置待保存。网关策略保存后复检，CLI 启动设置适用于新会话。", Tone.Neutral);
-        var pending = enabled != saved.BlockDesktopTelemetry;
+        var enabled = WithTelemetry(DraftBase ?? Baseline).BlockDesktopTelemetry;
+        var pending = TelemetryChanged(saved);
         var current = audit?.MatchesTelemetryMode(saved) == true ? audit : null;
         var text = pending
-            ? enabled && !saved.IndependentGatewayEnabled && audit?.ControllerMode == "global"
+            ? enabled && !saved.BlockDesktopTelemetry && !saved.IndependentGatewayEnabled && audit?.ControllerMode == "global"
                 ? "待开启。保存后将通过 Clash Verge 的 DNS 和 hosts 阻断上报域名，保留全局模式。"
-                : $"待{(enabled ? "开启" : "关闭")}。保存设置后应用更改。"
+                : "遥测设置待保存。保存后应用更改，CLI 设置适用于新会话。"
             : current?.ControllerMode == "gateway" ? current.Summary
             : current?.TelemetryState ?? (enabled ? "已开启，规则待核验。" : "已关闭，规则待核验。");
+        if (!pending && !BlockTelemetry)
+        {
+            var on = new List<string>();
+            if (saved.BlockDesktopTelemetry) on.Add("桌面上报");
+            if (saved.BlockGatewayAnalytics) on.Add("分析服务");
+            if (saved.DisableCliTelemetry) on.Add("CLI 上报");
+            if (on.Count > 0) text = $"目前只开启了{string.Join("和", on)}拦截，打开开关可全部拦截。{text}";
+        }
         var tone = pending || current is not { Collected: true } ? Tone.Neutral
             : current.BlockingEnabled && current.MatchesTelemetrySetting(enabled) ? Tone.Ok
             : current.BlockingEnabled || current.RejectPresent || current.GlobalDnsScriptPresent ? Tone.Warn : Tone.Neutral;
@@ -359,7 +374,11 @@ internal sealed partial class SettingsViewModel : ObservableObject, IDisposable
                 NotifyCommands();
                 break;
             case nameof(AppState.RenderRevision) or nameof(AppState.Config):
-                if (e.PropertyName == nameof(AppState.Config)) QuickError = string.Empty;
+                if (e.PropertyName == nameof(AppState.Config))
+                {
+                    QuickError = string.Empty;
+                    OnPropertyChanged(nameof(GatewayMode));
+                }
                 OnPropertyChanged(nameof(Quick));
                 ToggleProtectionCommand.NotifyCanExecuteChanged();
                 RefreshTelemetry();
@@ -412,7 +431,6 @@ internal sealed partial class SettingsViewModel : ObservableObject, IDisposable
     {
         SaveCommand.NotifyCanExecuteChanged();
         PreviewDraftCommand.NotifyCanExecuteChanged();
-        VerifyTelemetryCommand.NotifyCanExecuteChanged();
         LoadPreviousCommand.NotifyCanExecuteChanged();
         ResetDefaultsCommand.NotifyCanExecuteChanged();
         DiscardCommand.NotifyCanExecuteChanged();
@@ -454,13 +472,10 @@ internal sealed partial class SettingsViewModel : ObservableObject, IDisposable
     private async Task PreviewDraftAsync()
     {
         var revision = _draftRevision;
-        var text = await _coordinator.PreviewRoutingAsync(Form.RoutingDraft, draft: true);
+        var text = await _coordinator.PreviewRoutingAsync(Form.RoutingDraft);
         if (text is null || revision != _draftRevision) return;
         DraftResult = text;
     }
-
-    [RelayCommand(CanExecute = nameof(Idle))]
-    private Task VerifyTelemetryAsync() => _coordinator.RetestAsync(ClaudeDamnCheckIds.LiveRoutes);
 
     private bool CanSave() => Idle && IsDirty;
 

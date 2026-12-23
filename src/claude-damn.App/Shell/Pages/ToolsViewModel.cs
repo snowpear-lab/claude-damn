@@ -78,6 +78,7 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
     private readonly Func<string, string, bool> _confirm;
     private readonly Func<string?> _pickProxyConfig;
     private readonly Func<string?> _pickExportFile;
+    private readonly IReadOnlyList<ToolGroup> _groups;
     private ToolItem? _running;
 
     [ObservableProperty] private string _output = string.Empty;
@@ -109,7 +110,7 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
             "只测指定代理，不改系统代理。支持 http、https、socks5、socks5h（需显式端口），或含 proxy_url 的 JSON 配置文件。",
             SymbolRegular.PlugConnected24, ToolRisk.ReadOnly, () => _coordinator.DiagnoseProxyAsync(ProxyUrl), actionText: "运行诊断");
 
-        Groups =
+        _groups =
         [
             new("修复", "异常时使用。可能改动系统设置，完成后自动复检。",
             [
@@ -128,11 +129,8 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
                     "地区格式不匹配时，按目标地区更新当前用户的日期和数字格式。部分应用重启后生效。",
                     SymbolRegular.LocalLanguage24, ToolRisk.Changes, coordinator.SyncLocaleAsync, actionText: "同步")
             ]),
-            new("代理规则与 WFP", "查看和修复 Clash 置顶规则，管理 Claude 的内核出站锁。",
+            new("代理规则与 WFP", "修复 Clash 置顶规则，管理 Claude 的内核出站锁。",
             [
-                new("clash-status", "Clash 规则状态",
-                    "查看 Clash Verge 或 FlClash 的运行模式和前 18 条内核规则，不改动配置。",
-                    SymbolRegular.TextBulletListLtr24, ToolRisk.ReadOnly, coordinator.ClashStatusAsync, actionText: "查看"),
                 new("write-clash-rules", "修复 Clash 置顶规则",
                     "规则模式下修复置顶规则，全局模式下同步桌面遥测 DNS 配置。",
                     SymbolRegular.ArrowSync24, ToolRisk.Disruptive, coordinator.WriteClashRulesAsync,
@@ -148,9 +146,9 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
             ]),
             new("诊断", "只读体检与导出，不改动系统。",
             [
-                new("preview-routing", "预检 Claude 分流",
-                    "按已保存的设置，查看 Claude 域名会匹配哪些代理规则。实际出口仍需单独核验。",
-                    SymbolRegular.BranchFork24, ToolRisk.ReadOnly, PreviewRoutingAsync, actionText: "预检"),
+                new("clash-status", "Clash 规则状态",
+                    "查看 Clash Verge 或 FlClash 的运行模式和前 18 条内核规则，不改动配置。",
+                    SymbolRegular.TextBulletListLtr24, ToolRisk.ReadOnly, coordinator.ClashStatusAsync, actionText: "查看"),
                 new("fingerprint", "设备指纹体检",
                     "字体、显卡、分辨率和地区等信息。",
                     SymbolRegular.Fingerprint24, ToolRisk.ReadOnly, coordinator.FingerprintAsync, actionText: "体检"),
@@ -171,13 +169,28 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
         RefreshAvailability();
     }
 
-    public IReadOnlyList<ToolGroup> Groups { get; }
+    // The independent gateway refuses these or replaces what they set up. It leaves only the user's locale
+    // to sync, which region adaptation already covers in the other modes.
+    private static readonly HashSet<string> WithoutGateway = ["one-click-fix", "adapt-region", "write-clash-rules", "enable-wfp", "disable-wfp"];
+    private static readonly HashSet<string> WithGateway = ["sync-locale"];
+
+    /// <summary>The tools that work in the current mode.</summary>
+    public IReadOnlyList<ToolGroup> Groups
+    {
+        get
+        {
+            var hidden = _coordinator.State.Config.IndependentGatewayEnabled ? WithoutGateway : WithGateway;
+            return _groups.Select(group => group with { Tools = group.Tools.Where(tool => !hidden.Contains(tool.Key)).ToArray() })
+                .Where(group => group.Tools.Count > 0).ToArray();
+        }
+    }
 
     public ToolItem BrowserTool { get; }
 
     public ToolItem ProxyTool { get; }
 
-    public IEnumerable<ToolItem> AllTools => Groups.SelectMany(group => group.Tools).Append(BrowserTool).Append(ProxyTool);
+    /// <summary>Every tool, including those the current mode hides.</summary>
+    public IEnumerable<ToolItem> AllTools => _groups.SelectMany(group => group.Tools).Append(BrowserTool).Append(ProxyTool);
 
     public bool HasOutput => Output.Length > 0;
 
@@ -203,6 +216,7 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
     private void State_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(AppState.IsBusy) or nameof(AppState.Exiting)) RefreshAvailability();
+        else if (e.PropertyName == nameof(AppState.Config)) OnPropertyChanged(nameof(Groups));
     }
 
     private void Coordinator_ToolOutput(ToolOutputEvent output)
@@ -238,14 +252,6 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
     private void PickProxyConfig()
     {
         if (_pickProxyConfig() is { } file) ProxyUrl = file;
-    }
-
-    private async Task PreviewRoutingAsync()
-    {
-        var text = await _coordinator.PreviewRoutingAsync(() => _coordinator.State.Config, draft: false);
-        if (text is null) return;
-        Output = text;
-        OutputTime = DateTime.Now.ToString("HH:mm:ss");
     }
 
     private Task ExportDiagnosticsAsync() =>

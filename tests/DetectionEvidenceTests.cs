@@ -516,7 +516,7 @@ internal static class DetectionEvidenceTests
             Check(reEnabledSaved.TcpOnlyEnabled && guiStore.Load().TcpOnlyEnabled && reEnabledNotice.Contains("未确认", StringComparison.Ordinal),
                 "GUI 启用 TCP-only 应保持 Fail-Closed 先落盘 true 并提示助手未确认");
 
-            var appVersion = typeof(ClaudeDamn.App.MainWindow).Assembly.GetName().Version;
+            var appVersion = typeof(ClaudeDamn.App.App).Assembly.GetName().Version;
             Check(appVersion is not null && appVersion >= new Version(1, 0, 5),
                 $"本地构建程序集版本不得回落为 1.0.0（实际 {appVersion}）");
 

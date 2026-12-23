@@ -33,6 +33,7 @@ internal static class SettingsViewTests
             var confirm = false;
             using var settings = new SettingsViewModel(coordinator, (_, _) => confirm);
             var toggle = settings.ToggleProtectionCommand;
+            if (settings.GatewayMode) failures.Add("普通模式应显示首页防护开关");
             await toggle.ExecuteAsync("Wfp");
             if (store.Load().WfpStrictEnabled || helper.Commands.Count != 0 || toggle.CanExecute("Loopback"))
                 failures.Add("取消首页 WFP 开启不得写入配置或应用规则，未启用时不得单独放行回环");
@@ -63,7 +64,7 @@ internal static class SettingsViewTests
             settings.DiscardCommand.Execute(null);
             store.Save(config with { IndependentGatewayEnabled = true, WfpStrictEnabled = true });
             coordinator.SyncExternalConfigIfChanged();
-            if (toggle.CanExecute("Wfp") || toggle.CanExecute("Loopback") || !settings.Quick.Wfp)
+            if (!settings.GatewayMode || toggle.CanExecute("Wfp") || toggle.CanExecute("Loopback") || !settings.Quick.Wfp)
                 failures.Add("网关运行时不得通过首页移除 WFP 或放行回环");
             await coordinator.ExitAsync();
         }
@@ -91,14 +92,29 @@ internal static class SettingsViewTests
         if (form.IsDirty || !form.ExitIpAllowlistEnabled || !form.ExitIpAllowlist.Contains("8.8.8.8"))
             failures.Add("白名单载入应保留开关和地址");
         form.Load(saved, asBaseline: true);
-        form.BlockGatewayAnalytics = form.DisableCliTelemetry = true;
+        form.BlockTelemetry = true;
         var telemetry = SettingsService.MergeUiEditsOverLatestConfig(saved, saved, form.Read());
-        if (!form.IsDirty || form.Changes().Count != 2 || !telemetry.BlockGatewayAnalytics ||
-            !telemetry.DisableCliTelemetry || telemetry.BlockDesktopTelemetry)
-            failures.Add("分析服务与 CLI 开关应独立保存，不改动桌面规则");
+        if (!form.Changes().SequenceEqual(["遥测拦截"]) || !form.TelemetryState(saved, null).Text.Contains("待保存") ||
+            telemetry is not { BlockDesktopTelemetry: true, BlockGatewayAnalytics: true, DisableCliTelemetry: true })
+            failures.Add("遥测开关应同时开启桌面、分析服务和 CLI 拦截");
         form.Load(telemetry, asBaseline: true);
-        if (form.IsDirty || !form.DisableCliTelemetry || !form.BlockGatewayAnalytics)
-            failures.Add("遥测开关应完整载入");
+        if (form.IsDirty || !form.BlockTelemetry || form.TelemetryState(telemetry, null).Text.StartsWith("目前只", StringComparison.Ordinal))
+            failures.Add("三项全部开启时遥测开关应显示为开");
+        form.BlockTelemetry = false;
+        if (form.Read() is not { BlockDesktopTelemetry: false, BlockGatewayAnalytics: false, DisableCliTelemetry: false })
+            failures.Add("关闭遥测开关应关闭全部三项");
+        // Flags set one by one from the CLI survive saving other settings.
+        var mixed = saved with { DisableCliTelemetry = true };
+        form.Load(mixed, asBaseline: true);
+        form.ExpectedCountry = "JP";
+        if (form.BlockTelemetry || !form.Changes().SequenceEqual(["期望出口国家"]) ||
+            form.Read() is not { BlockDesktopTelemetry: false, BlockGatewayAnalytics: false, DisableCliTelemetry: true } ||
+            !form.TelemetryState(mixed, null).Text.Contains("CLI 上报", StringComparison.Ordinal))
+            failures.Add("单独设置的遥测项应如实显示，保存其他设置时不得改动");
+        form.BlockTelemetry = true;
+        form.BlockTelemetry = false;
+        if (!form.Changes().SequenceEqual(["期望出口国家"]) || !form.Read().DisableCliTelemetry)
+            failures.Add("遥测开关切换后再切回应恢复原设置");
         form.Load(saved, asBaseline: true);
 
         if (form.Changes().Count != 0 || form.IsDirty)

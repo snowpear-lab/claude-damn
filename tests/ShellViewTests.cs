@@ -5,16 +5,11 @@ using ClaudeDamn.App.Runtime;
 using ClaudeDamn.App.Shell;
 using ClaudeDamn.Core;
 
-/// <summary>New UI as the default, and its version / OTA update entry. Never runs the update itself.</summary>
+/// <summary>The version / OTA update entry of the main window. Never runs the update itself.</summary>
 internal static class ShellViewTests
 {
     internal static Task RunAsync(ICollection<string> failures)
     {
-        if (App.UseLegacyUi(Array.Empty<string>()) || App.UseLegacyUi(new[] { "--new-ui" }))
-            failures.Add("不带参数或带 --new-ui 启动时应打开新界面");
-        if (!App.UseLegacyUi(new[] { "--LEGACY-UI" }))
-            failures.Add("--legacy-ui 应打开旧界面");
-
         return ProtectionCoordinatorTests.OnDispatcherAsync(() => DriveAsync(failures));
     }
 

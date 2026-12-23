@@ -18,7 +18,7 @@ internal enum Tone
 
 internal static class Tones
 {
-    /// <summary>Maps the legacy brush keys that Core/App presentation code returns to a tone.</summary>
+    /// <summary>Maps the brush keys that Core/App presentation code returns to a tone.</summary>
     public static Tone FromKey(string? key) => key switch
     {
         "StatusOkBrush" or "StatusOkBackgroundBrush" => Tone.Ok,

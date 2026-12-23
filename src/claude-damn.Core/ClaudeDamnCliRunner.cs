@@ -251,7 +251,7 @@ public static class ClaudeDamnCliRunner
                         ?? throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
                     var gateway = await ctx.SendHelper("gateway-status", cancellationToken);
                     if (!gateway.TryGetProperty("ok", out var ready) || ready.ValueKind != JsonValueKind.True)
-                        throw new InvalidOperationException("独立网关未就绪，未启动 Claude。请先执行网关自检。");
+                        throw new InvalidOperationException("独立网关未就绪，未启动 Claude。请先执行完整检查。");
                     if (GatewayHealth.CliIssue(gateway) is { } issue) throw new InvalidOperationException(issue);
                     if (!CliGatewayReady(gateway, config) ||
                         ctx.StateStore.Load().CliBlocked || !ctx.ConfigStore.IsCurrent(configFingerprint))
@@ -287,7 +287,7 @@ public static class ClaudeDamnCliRunner
                         !GatewayHealth.SupportsRouteGuard(reply) || !reply.TryGetProperty("flow", out var value) ||
                         value.Deserialize<GatewayFlow>() is not { Health: { } health } flow || flow.Session != health.Session)
                     {
-                        ctx.Error.WriteLine("未核验独立网关会话，请执行网关自检");
+                        ctx.Error.WriteLine("未核验独立网关会话，请执行完整检查");
                         return 1;
                     }
                     if (config.ProtectCli && (GatewayHealth.CliIssue(reply) != null || flow.CliPorts == null))

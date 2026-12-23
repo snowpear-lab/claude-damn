@@ -27,7 +27,7 @@ internal static class ShellRender
             {
                 // A plain Application: ClaudeDamn.App.App.OnStartup would open the real UI with real protection.
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                if (!promptsOnly) ClaudeDamn.App.App.UseNewUiResources(app.Resources, dark: true);
+                ClaudeDamn.App.App.LoadUiResources(app.Resources, dark: true);
                 Console.WriteLine("[render] resources ready");
                 var dispatcher = Dispatcher.CurrentDispatcher;
                 dispatcher.BeginInvoke(async () =>
@@ -36,20 +36,6 @@ internal static class ShellRender
                     {
                         if (promptsOnly)
                         {
-                            // Legacy mode has no WPF-UI controls dictionary.
-                            ClaudeDamn.App.App.AddShellTheme(app.Resources).SetDark(false);
-                            var legacy = new PromptDialog("载入旧设置", "要用上次保存的配置替换当前草稿吗？", false, "替换草稿")
-                            {
-                                ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Left = -4000, Top = 0
-                            };
-                            legacy.ContentRendered += (_, _) =>
-                            {
-                                var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(legacy.Cancel);
-                                ((System.Windows.Automation.Provider.IInvokeProvider)peer).Invoke();
-                            };
-                            if (legacy.ShowDialog() == true) throw new InvalidOperationException("取消操作不能确认修改");
-                            app.Resources.MergedDictionaries.Clear();
-                            ClaudeDamn.App.App.UseNewUiResources(app.Resources, dark: true);
                             VerifyPrompts(outputFolder, app);
                             return;
                         }
@@ -103,8 +89,9 @@ internal static class ShellRender
                             state.RenderRevision++;
                             if (state.Monitor.IpQuality is not { QualityScore: 71.4, Blacklist: "未提供" })
                                 throw new InvalidOperationException("独立网关首页应显示有效的四项已核实得分和缺失项");
-                            if (window.Settings.Quick is not { TcpOnly: false, TcpTitle: "额外 UDP 防护", TcpStatus: "网关已限制 UDP" })
-                                throw new InvalidOperationException("首页应区分网关 UDP 核验结果和额外防火墙开关");
+                            window.UpdateLayout();
+                            if (Descendants<StatusPage>(window).Single().ProtectionBar.IsVisible)
+                                throw new InvalidOperationException("网关模式首页不应显示由网关管理的防护开关");
                             panel.ShowSample(FlowView.Compose(state.Config, report, flow,
                                 flow with { At = now.AddSeconds(-1), Upload = 60000, Download = 280000 }, state.Trip, state.CliTrip) with
                             {
@@ -217,11 +204,8 @@ internal static class ShellRender
                                     var click = typeof(ToggleButton).GetMethod("OnClick", System.Reflection.BindingFlags.Instance |
                                         System.Reflection.BindingFlags.NonPublic)!;
                                     foreach (var toggle in switches) click.Invoke(toggle, null);
-                                    if (window.Settings.Form is not { BlockTelemetry: true, BlockGatewayAnalytics: true, DisableCliTelemetry: true })
-                                        throw new InvalidOperationException("三个遥测开关未独立绑定");
-                                    click.Invoke(switches[0], null);
-                                    if (window.Settings.Form is not { BlockTelemetry: false, BlockGatewayAnalytics: true, DisableCliTelemetry: true })
-                                        throw new InvalidOperationException("切换桌面上报不应改动其他设置");
+                                    if (switches.Length != 1 || !window.Settings.Form.BlockTelemetry || !window.Settings.IsDirty)
+                                        throw new InvalidOperationException("遥测设置应只有一个开关，切换后等待保存");
                                     section.UpdateLayout();
                                     section.BringIntoView();
                                 });
@@ -338,16 +322,17 @@ internal static class ShellRender
                             ShowFlow(window);
                             var panel = Descendants<GatewayPanel>(window).Single();
                             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-                            if (!panel.CheckGateway.IsVisible || !panel.CheckGateway.IsEnabled)
-                                throw new InvalidOperationException("网关自检入口不可用");
-                            panel.CheckGateway.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                            var fullCheck = Descendants<System.Windows.Controls.Button>(window).Single(b => b.IsVisible &&
+                                ReferenceEquals(b.Command, ((StatusViewModel)panel.DataContext).FullCheckCommand));
+                            if (!fullCheck.IsEnabled) throw new InvalidOperationException("首页完整检查入口不可用");
+                            fullCheck.Command.Execute(null);
                             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                             var state = window.Coordinator.State;
                             if (selfChecks != 1 || state.Badge?.Label == "正常" || state.Presented?.Network.IndependentGateway != outage)
-                                throw new InvalidOperationException("网关自检必须发起一次完整检查，并更新首页状态");
+                                throw new InvalidOperationException("完整检查按钮必须发起一次完整检查，并更新首页状态");
                             panel.ShowSample(FlowView.Compose(state.Config, state.Presented, new GatewayFlow(session, DateTimeOffset.UtcNow,
                                 19, 0, 18, 1, 102401, 850006, null, [], "127.0.0.1:7897", outage), null));
-                            Console.WriteLine("[render] gateway self-check verified");
+                            Console.WriteLine("[render] gateway full check verified");
                         });
                         await RenderAsync(Path.Combine(outputFolder, "gateway-light.png"), (_, _, _) => Task.FromResult(healthy), false, window =>
                         {
@@ -356,6 +341,27 @@ internal static class ShellRender
                         });
                         await RenderAsync(Path.Combine(outputFolder, "settings-light.png"), (_, _, _) => Task.FromResult(healthy), false,
                             window => window.Navigate("Settings"));
+                        await RenderAsync(Path.Combine(outputFolder, "gateway-tools.png"), (_, _, _) => Task.FromResult(gatewayReport), false,
+                            window => window.Navigate("Tools"), services => services.ConfigStore.Save(gatewayConfig), window =>
+                            {
+                                if (Descendants<System.Windows.Controls.TextBlock>(window).Any(t => t.IsVisible && t.Text is "一键修复环境" or "启用 / 刷新 WFP 锁" or "修复 Clash 置顶规则"))
+                                    throw new InvalidOperationException("网关模式不应列出无法使用的工具");
+                                return Task.CompletedTask;
+                            });
+                        await RenderAsync(Path.Combine(outputFolder, "gateway-settings.png"), (_, _, _) => Task.FromResult(gatewayReport), false,
+                            window =>
+                            {
+                                window.Navigate("Settings");
+                                window.UpdateLayout();
+                            }, services => services.ConfigStore.Save(gatewayConfig), async window =>
+                            {
+                                var section = Descendants<System.Windows.Controls.Expander>(window).First();
+                                section.IsExpanded = true;
+                                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                                if (Descendants<System.Windows.Controls.TextBlock>(section).Any(t => t.IsVisible && t.Text is "VPN 网卡关键词" or "Clash 置顶代理组" or "WebRTC 规则策略"))
+                                    throw new InvalidOperationException("网关模式不应显示只用于 Clash 规则和 TUN 的设置");
+                                Descendants<SettingsPage>(window).Single().TelemetrySettings.BringIntoView();
+                            });
                         await RenderAsync(Path.Combine(outputFolder, "gateway-min.png"), (_, _, _) => Task.FromResult(healthy), false, window =>
                         {
                             ToggleTheme(window);
@@ -586,6 +592,8 @@ internal static class ShellRender
             var last = (FrameworkElement)((FrameworkElement)mini.Content).FindName("LastCheckText");
             if (last.TranslatePoint(new Point(0, last.ActualHeight), mini).Y > mini.Height - 6)
                 throw new InvalidOperationException("小窗内容超出窗口高度");
+            if (((FrameworkElement)mini.Content).FindName("OpenButton") is not FrameworkElement { ActualHeight: >= 24, ActualWidth: <= 100 })
+                throw new InvalidOperationException("小窗按钮尺寸异常");
             var file = new PngBitmapEncoder();
             file.Frames.Add(BitmapFrame.Create(shot));
             using (var stream = File.Create(Path.Combine(outputFolder, dark ? "mini-dark.png" : "mini-light.png"))) file.Save(stream);
@@ -773,8 +781,9 @@ internal static class ShellRender
         var page = Descendants<StatusPage>(window).Single();
         double Top(FrameworkElement element) => element.TranslatePoint(new System.Windows.Point(), page).Y;
         if (Top(page.StatusHeader) < 0 ||
-            Top(page.StatusHeader) + page.StatusHeader.ActualHeight > Top(page.ProtectionBar) ||
-            Top(page.ProtectionBar) + page.ProtectionBar.ActualHeight > Top(page.QualityCard) ||
+            page.ProtectionBar.IsVisible && (Top(page.StatusHeader) + page.StatusHeader.ActualHeight > Top(page.ProtectionBar) ||
+                Top(page.ProtectionBar) + page.ProtectionBar.ActualHeight > Top(page.QualityCard)) ||
+            Top(page.StatusHeader) + page.StatusHeader.ActualHeight > Top(page.QualityCard) ||
             Top(page.QualityCard) + page.QualityCard.ActualHeight > page.ActualHeight)
             throw new InvalidOperationException("最小窗口首屏应从上到下完整显示启动状态、防护开关和 IP 质量");
         return Descendants<QualityRing>(window).Single();

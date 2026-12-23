@@ -73,15 +73,10 @@ internal sealed class ShellPalette : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    internal void SetDark(bool dark)
+    public void Apply(bool dark, bool persist = false)
     {
         Dark = dark;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs("Item[]"));
-    }
-
-    public void Apply(bool dark, bool persist = false)
-    {
-        SetDark(dark);
         var theme = dark ? ApplicationTheme.Dark : ApplicationTheme.Light;
         ApplicationThemeManager.Apply(theme, Wpf.Ui.Controls.WindowBackdropType.None, false);
         ApplicationAccentColorManager.Apply(this["Primary"], theme);

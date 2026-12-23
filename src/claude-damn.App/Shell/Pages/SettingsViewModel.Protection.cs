@@ -6,7 +6,7 @@ using CommunityToolkit.Mvvm.Input;
 namespace ClaudeDamn.App.Shell.Pages;
 
 internal sealed record ProtectionSummary(bool Wfp, bool TcpOnly, bool Loopback,
-    string WfpStatus, string TcpStatus, string LoopbackStatus, string TcpTitle);
+    string WfpStatus, string TcpStatus, string LoopbackStatus);
 
 internal sealed partial class SettingsViewModel
 {
@@ -16,6 +16,9 @@ internal sealed partial class SettingsViewModel
 
     public string QuickNotice => IsDirty ? "设置页有未保存的更改，请先保存或放弃更改。" : QuickError;
     public bool HasQuickNotice => QuickNotice.Length > 0;
+
+    /// <summary>The independent gateway sets WFP and loopback itself and has no use for the Clash and TUN settings.</summary>
+    public bool GatewayMode => _coordinator.State.Config.IndependentGatewayEnabled;
 
     private static string? LockReason(ClaudeDamnConfig config) =>
         config.IndependentGatewayEnabled || config.ManagedGatewayEnabled ? "网关要求" :
@@ -39,18 +42,17 @@ internal sealed partial class SettingsViewModel
             };
             wfp = state.Monitor?.Caption(ClaudeDamnCheckIds.WfpPolicy, wfp) ?? "等待检查";
             var tcp = network?.TcpOnlyState == "active" ? "规则仍生效" : "未开启";
-            if (config.TcpOnlyEnabled || config.IndependentGatewayEnabled)
+            if (config.TcpOnlyEnabled)
             {
                 var source = state.Presented?.Checks.FirstOrDefault(c => c.Id == ClaudeDamnCheckIds.TcpOnlyPolicy)
                     ?.Evidence.GetValueOrDefault("udp_source");
-                tcp = source == (config.TcpOnlyEnabled ? "tcp-only" : "gateway-wfp") && state.Monitor != null
+                tcp = source == "tcp-only" && state.Monitor != null
                     ? state.Monitor.ProtectionStatus(ClaudeDamnCheckIds.TcpOnlyPolicy).Text : "等待检查";
             }
             var loopback = reason is not null ? reason + "关闭" :
                 !config.WfpStrictEnabled ? "需先开启 WFP" : config.WfpAllowLoopback ? "允许本机服务" : "限制本机服务";
             return new(config.WfpStrictEnabled, config.TcpOnlyEnabled, config.WfpAllowLoopback,
-                reason is null ? wfp : $"{reason} · {wfp}", tcp, loopback,
-                config.IndependentGatewayEnabled ? "额外 UDP 防护" : "仅限 TCP");
+                reason is null ? wfp : $"{reason} · {wfp}", tcp, loopback);
         }
     }
 

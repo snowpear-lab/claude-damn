@@ -51,9 +51,6 @@
                 <Button x:Name="Configure" DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}"
                         Content="配置上游" Padding="10,6" Margin="0,0,6,0" Click="ToggleSetup"
                         Visibility="{Binding CanSwitch, Converter={StaticResource BoolToVisibility}}"/>
-                <Button x:Name="CheckGateway" DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}"
-                        Content="网关自检" Padding="10,6" Click="SelfCheck" ToolTip="重新检查 WFP、上游出口和 Claude 进程连接"
-                        Visibility="{Binding Independent, Converter={StaticResource BoolToVisibility}}"/>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="流量路径" FontSize="17" FontWeight="SemiBold"/>
                     <Border Style="{StaticResource ShellChip}" Margin="11,0,0,0" Background="{Binding Tone, Converter={StaticResource ToneSoftBrush}}">

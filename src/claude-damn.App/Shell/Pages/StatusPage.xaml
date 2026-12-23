@@ -98,7 +98,8 @@
                 </Border>
             </StackPanel>
 
-            <Border x:Name="ProtectionBar" Style="{StaticResource ShellCard}" Margin="0,0,0,14" Padding="0,12">
+            <Border x:Name="ProtectionBar" Style="{StaticResource ShellCard}" Margin="0,0,0,14" Padding="0,12"
+                    Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}">
                 <StackPanel>
                     <UniformGrid Columns="3">
                         <DockPanel Margin="20,0">
@@ -114,11 +115,11 @@
                         <Border BorderBrush="{StaticResource ShellDividerBrush}" BorderThickness="1,0" Padding="20,0">
                             <DockPanel>
                                 <ui:ToggleSwitch DockPanel.Dock="Right" VerticalAlignment="Center"
-                                    AutomationProperties.Name="{Binding Quick.TcpTitle}" IsChecked="{Binding Quick.TcpOnly, Mode=OneWay}"
+                                    AutomationProperties.Name="仅限 TCP" IsChecked="{Binding Quick.TcpOnly, Mode=OneWay}"
                                     Command="{Binding ToggleProtectionCommand}" CommandParameter="TcpOnly"
-                                    ToolTip="额外添加 Windows 防火墙规则，只拦截 Claude 出站 UDP。网关代理使用 TCP，关闭此开关会保留网关的 WFP 限制。"/>
+                                    ToolTip="额外添加 Windows 防火墙规则，只拦截 Claude 出站 UDP"/>
                                 <StackPanel>
-                                    <TextBlock Text="{Binding Quick.TcpTitle}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="仅限 TCP" FontWeight="SemiBold"/>
                                     <TextBlock Text="{Binding Quick.TcpStatus}" Style="{StaticResource ShellCaption}" Margin="0,3,0,0"/>
                                 </StackPanel>
                             </DockPanel>

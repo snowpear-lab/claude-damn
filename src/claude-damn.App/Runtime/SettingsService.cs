@@ -189,7 +189,7 @@ internal static class SettingsService
         if (savedConfig.IndependentGatewayEnabled)
         {
             var gateway = audit?.MatchesTelemetryMode(savedConfig) == true ? audit : null;
-            return (gateway?.Summary ?? "未取得独立网关遥测结果，请执行网关自检。",
+            return (gateway?.Summary ?? "未取得独立网关遥测结果，请执行完整检查。",
                 gateway?.MatchesTelemetrySetting(savedConfig.BlockDesktopTelemetry) == true);
         }
         var verified = repair?.Success != false && audit?.MatchesTelemetrySetting(savedConfig.BlockDesktopTelemetry) == true &&
@@ -198,12 +198,12 @@ internal static class SettingsService
             ? telemetry.Global
                 ? savedConfig.BlockDesktopTelemetry ? audit!.TelemetryState + "。" : "已关闭，已移除托管 DNS 配置。"
                 : savedConfig.BlockDesktopTelemetry ? "已核验首条拒绝规则，本次未发现该域名的上报连接。" : "已关闭，当前规则列表中没有该域名的精确拒绝规则。"
-            : repair is { Success: false } ? "规则更新失败。" + repair.Message + " 请在维护工具中修复 Clash 置顶规则后复检。"
+            : repair is { Success: false } ? "规则更新失败。" + repair.Message + " 请在诊断工具中修复 Clash 置顶规则后复检。"
             : telemetry.Message.Length > 0 ? telemetry.Message
             : audit is { GlobalProxyConflict: true } or { ConnectVerified: false } ? audit.TelemetryState
             : audit?.RejectPresent == true && !savedConfig.BlockDesktopTelemetry ? "仍有该域名的拒绝规则，请检查代理配置中的自定义规则并复检。"
             : audit?.DesktopIngestCount > 0 && savedConfig.BlockDesktopTelemetry ? "仍有上报连接，请退出 Claude 后复检。"
-            : "尚未核验遥测规则。请复检规则，若仍未生效，请在维护工具中修复 Clash 置顶规则。";
+            : "尚未核验遥测规则。请在首页点击「复检遥测」，若仍未生效，请在诊断工具中修复 Clash 置顶规则。";
         return (result, verified);
     }
 }

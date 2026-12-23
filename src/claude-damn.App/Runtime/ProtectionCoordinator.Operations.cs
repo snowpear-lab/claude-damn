@@ -777,22 +777,22 @@ internal sealed partial class ProtectionCoordinator
     }
 
     /// <summary>
-    /// Reads the routing rules for <paramref name="input"/> (the draft or the saved config).
+    /// Reads the routing rules for the unsaved settings from <paramref name="input"/>.
     /// Returns null when the operation did not start or the app is exiting.
     /// </summary>
-    public async Task<string?> PreviewRoutingAsync(Func<ClaudeDamnConfig> input, bool draft)
+    public async Task<string?> PreviewRoutingAsync(Func<ClaudeDamnConfig> input)
     {
         string? output = null;
         await RunExclusiveAsync("正在读取分流规则…", async () =>
         {
             try
             {
-                var source = draft ? input() : _configStore.Load();
+                var source = input();
                 var config = ClaudeDamnConfigStore.SanitizeAndValidate(source with { ClaudeRoutingEnabled = false }, true)
                     with { ClaudeRoutingEnabled = source.ClaudeRoutingEnabled };
                 var version = _networkChanges.Version;
                 using var cycle = CancellationTokenSource.CreateLinkedTokenSource(_networkCycle.Token, _checkCancellation.Token);
-                var preview = await Task.Run(() => RoutingPresentation.PreviewAsync(config, cycle.Token, draft));
+                var preview = await Task.Run(() => RoutingPresentation.PreviewAsync(config, cycle.Token, true));
                 output = NetworkCurrent(version) ? preview : "网络已变化，请重新预检。";
             }
             catch (ArgumentException error)

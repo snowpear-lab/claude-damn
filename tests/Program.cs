@@ -4,9 +4,6 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using System.Windows;
-using System.Windows.Media;
-using System.Xml.Linq;
 using ClaudeDamn.App;
 using ClaudeDamn.Core;
 using ClaudeDamn.Helper;
@@ -1778,100 +1775,26 @@ finally
 }
 
 // =========================================================================
-// 17. WPF Resource Dictionary, Status Colors & Button Gate Tests (STA)
+// 17. Report Presentation & Launch Gate Tests
 // =========================================================================
-string? wpfResourceError = null;
-var staThread = new Thread(() =>
-{
-    try
-    {
-        var appXamlPath = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..",
-            "src", "claude-damn.App", "App.xaml"));
-        if (!File.Exists(appXamlPath))
-        {
-            wpfResourceError = $"未找到 App.xaml：{appXamlPath}";
-            return;
-        }
+MonitorSnapshotTests.Run(evidenceReport, failures);
 
-        var xdoc = XDocument.Load(appXamlPath);
-        XNamespace wpfNs = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-        XNamespace xNs = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var dictEl = xdoc.Descendants(wpfNs + "ResourceDictionary").FirstOrDefault();
-        if (dictEl is null)
-        {
-            var appResourcesEl = xdoc.Descendants(wpfNs + "Application.Resources").FirstOrDefault();
-            if (appResourcesEl is null)
-            {
-                wpfResourceError = "App.xaml 缺少 Application.Resources";
-                return;
-            }
+ProtectionBadgeState Badge(ClaudeDamnReport report, bool blocked, bool ignoreWebRtc) =>
+    UiPresentationState.ComputeBadge(report, blocked, ignoreWebRtc);
+bool CanLaunch(ClaudeDamnReport report, bool blocked, bool ignoreWebRtc) =>
+    ProtectionPolicyEvaluator.EvaluateLaunchGate(report, blocked, ignoreWebRtc).Allowed;
 
-            dictEl = new XElement(
-                wpfNs + "ResourceDictionary",
-                new XAttribute(XNamespace.Xmlns + "x", xNs.NamespaceName),
-                new XAttribute(XNamespace.Xmlns + "ui", xdoc.Root!.GetNamespaceOfPrefix("ui")!),
-                appResourcesEl.Elements());
-        }
-
-        var dict = (ResourceDictionary)MonitorLayoutTests.ParseAppXaml(dictEl);
-        MonitorLayoutTests.Run(evidenceReport, dict, Path.Combine(Path.GetDirectoryName(appXamlPath)!, "MainWindow.xaml"), failures);
-        foreach (var key in UiPresentationState.RequiredStatusBrushKeys)
-        {
-            if (!dict.Contains(key) || dict[key] is not SolidColorBrush)
-            {
-                wpfResourceError = $"App.xaml 缺少状态画刷资源键或类型不是 SolidColorBrush：{key}";
-                return;
-            }
-        }
-    }
-    catch (Exception ex)
-    {
-        wpfResourceError = $"WPF 资源或监控布局验证失败：{ex}";
-    }
-});
-staThread.SetApartmentState(ApartmentState.STA);
-staThread.Start();
-staThread.Join();
-Assert(wpfResourceError is null, wpfResourceError ?? string.Empty, failures);
-
-var uiHealthy = UiPresentationState.Evaluate(evidenceReport, blocked: false, ignoreWebRtc: false);
-Assert(uiHealthy.Badge.Label == "正常" &&
-       uiHealthy.Badge.ForegroundResourceKey == "StatusOkBrush" &&
-       uiHealthy.CanLaunchClaude &&
-       uiHealthy.TripReasonDisplay == "暂无",
-    "WPF 展示模型在健康状态下应显示绿色正常并开放安全启动", failures);
-
-var uiBlockedHealthy = UiPresentationState.Evaluate(evidenceReport, blocked: true, ignoreWebRtc: false);
-Assert(uiBlockedHealthy.Badge.Label == "已阻断" &&
-       uiBlockedHealthy.Badge.ForegroundResourceKey == "StatusWarnBrush" &&
-       !uiBlockedHealthy.CanLaunchClaude &&
-       uiBlockedHealthy.CanRecoverNow,
-    "WPF 展示模型在已阻断但当前检查健康时应禁止直接启动并允许解除阻断", failures);
-
-var uiBlockedFail = UiPresentationState.Evaluate(smFailReport, blocked: true, ignoreWebRtc: false);
-foreach (var laterReport in new[] { smFailReport, evidenceReport })
-{
-    var retained = UiPresentationState.Evaluate(laterReport, true, false, "路由变化导致出口证明失效");
-    Assert(retained.TripReasonDisplay == "路由变化导致出口证明失效" && !retained.CanLaunchClaude,
-        "后续巡检无论通过或出现其他异常，都不得覆盖中断时的原因或解锁", failures);
-}
-Assert(!uiBlockedFail.CanLaunchClaude && !uiBlockedFail.CanRecoverNow && !string.IsNullOrWhiteSpace(uiBlockedFail.TripReasonDisplay),
-    "WPF 展示模型在已阻断且仍有失败时必须禁止启动与解除并展示原因", failures);
-
-var uiWebRtcUnknownRaw = UiPresentationState.Evaluate(incompleteBrowserReport, blocked: false, ignoreWebRtc: false);
-var uiWebRtcUnknownIgnored = UiPresentationState.Evaluate(incompleteBrowserReport, blocked: false, ignoreWebRtc: true);
-Assert(uiWebRtcUnknownRaw.Badge.Label == "未验证" && uiWebRtcUnknownIgnored.Badge.Label == "正常",
-    "忽略 WebRTC 未验证开关应正确影响 WPF 主状态徽章", failures);
-
-var uiWebRtcLeakIgnored = UiPresentationState.Evaluate(leakingBrowserReport, blocked: false, ignoreWebRtc: true);
-Assert(uiWebRtcLeakIgnored.Badge.Label == "异常" &&
-       uiWebRtcLeakIgnored.Badge.ForegroundResourceKey == "StatusErrorBrush" &&
-       !uiWebRtcLeakIgnored.CanLaunchClaude,
+Assert(Badge(evidenceReport, false, false) is { Label: "正常", ForegroundResourceKey: "StatusOkBrush" } &&
+       CanLaunch(evidenceReport, false, false),
+    "健康状态下应显示绿色正常并开放安全启动", failures);
+Assert(Badge(evidenceReport, true, false) is { Label: "已阻断", ForegroundResourceKey: "StatusWarnBrush" } &&
+       !CanLaunch(evidenceReport, true, false) && !CanLaunch(smFailReport, true, false),
+    "已阻断时无论当前检查是否通过，都应禁止直接启动", failures);
+Assert(Badge(incompleteBrowserReport, false, false).Label == "未验证" && Badge(incompleteBrowserReport, false, true).Label == "正常",
+    "忽略 WebRTC 未验证开关应正确影响主状态徽章", failures);
+Assert(Badge(leakingBrowserReport, false, true) is { Label: "异常", ForegroundResourceKey: "StatusErrorBrush" } &&
+       !CanLaunch(leakingBrowserReport, false, true),
     "开启忽略 WebRTC 未验证时，确认公网泄露仍必须显示红色异常并禁止启动", failures);
-
-Assert(UiPresentationState.FormatExitPathSummary(dualCountryDiverge.Network).Contains("114.114.114.114", StringComparison.Ordinal),
-    "系统代理启用时出口摘要必须同时包含代理与 TUN 双路径地址", failures);
 
 // =========================================================================
 // 18. Multi-Account Claude Code CLI Graceful-Exit Red Line

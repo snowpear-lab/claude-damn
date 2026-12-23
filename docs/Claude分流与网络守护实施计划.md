@@ -4,10 +4,10 @@
 
 ## 使用入口
 
-1. 在「维护工具」点击「预检 Claude 分流」读取已保存的配置，或在「防护设置」点击「预检当前设置（不保存）」检查草稿。两种预检都会检查扩展清单，条件满足时还会查询网关策略声明。预检不发起 Claude 业务连接，不能证明实际公网出口。
-2. 受控环境按 [指定出口网关接口](指定出口网关接口.md) 接入证明服务。打开「检查与防护设置」，填写期望出口 IPv4 和受控网关公钥。「填入严格设置」会选中 WFP、TCP-only 和指定出口验证并关闭回环。保存前可逐项调整。回环和 UDP 限制可能影响本地 MCP、通话等功能。
+1. 在「设置」点击「预检当前设置」检查当前填写的内容，不需要保存。也可运行 `claude-damn.Cli.exe routing-preview` 读取已保存的配置。预检会检查扩展清单，条件满足时还会查询网关策略声明。预检不发起 Claude 业务连接，不能证明实际公网出口。
+2. 受控环境按 [指定出口网关接口](指定出口网关接口.md) 接入证明服务。打开「设置」，填写期望出口 IPv4 和受控网关公钥。「防护强度」选择「严格」会选中 WFP、TCP-only 和指定出口验证并关闭回环。保存前可逐项调整。回环和 UDP 限制可能影响本地 MCP、通话等功能。
 3. 保存后查看「Claude 分流与指定出口」的检查详情和近期网络事件。启用后增加第 25 项硬检查。缺少有效证据会禁止启动，运行中的客户端可能被终止。修复后手动检查并解除阻断。
-4. 如需停用指定出口验证，取消勾选并保存。「填入标准设置」会保留 WFP，关闭回环、TCP-only 和指定出口验证。预设不会自行清除已有阻断。
+4. 如需停用指定出口验证，取消勾选并保存。选择「标准」会开启 WFP，关闭回环、TCP-only 和指定出口验证。预设不会自行清除已有阻断。
 
 CLI 支持 `routing-preview [json]`、`routing-scope`、`check-item claude-routing`、`network-history [1|7|30]`、`routing-acceptance <records.json>`、`get-check-config` 和 `set-check-config`。可通过 `claudeRoutingEnabled`、`expectedExitIp`、`routingGatewayPublicKey` 和 `claudeDomains` 配置指定出口和补充域名。`routing-preview` 退出码仅表示命令执行情况。
 
