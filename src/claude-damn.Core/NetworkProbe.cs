@@ -47,7 +47,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
     private HttpsBatch _lastClaudeHttps = new(new Dictionary<string, string>(), null);
     private (string Org, string Type, string Detail) _lastAsn = (string.Empty, string.Empty, string.Empty);
     private ClashAuditResult? _lastClashAudit;
-    private (string Previous, int Count) _usageHistory = (string.Empty, 0);
+    private (string Previous, int Count, TimeSpan Span) _usageHistory = (string.Empty, 0, default);
     private DateTimeOffset? _usageSampleAt;
     private DateTimeOffset? _usageStartedAt;
 
@@ -64,7 +64,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         if (!running || config.IsCheckDisabled(ClaudeDamnCheckIds.IpConsistency))
         {
             _usageStartedAt = _usageSampleAt = null;
-            _usageHistory = (string.Empty, 0);
+            _usageHistory = (string.Empty, 0, default);
         }
         else if (!snapshot.ProxyPathSkipped && !snapshot.LocalPolicyPending &&
                  ClaudeEgress.IsPublicTarget(snapshot.ExitIp) && config.AllowsExitIp(snapshot.ExitIp) &&
@@ -84,13 +84,13 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     // Diagnostic history must never interrupt protection.
-                    _usageHistory = (string.Empty, 0);
+                    _usageHistory = (string.Empty, 0, default);
                 }
             }
         }
-        else _usageHistory = (string.Empty, 0);
+        else _usageHistory = (string.Empty, 0, default);
         return snapshot with { PreviousExitIp = _usageHistory.Previous, IpDriftCount48h = _usageHistory.Count,
-            ClaudeUsageActive = running };
+            ExitSampleSpan = _usageHistory.Span, ClaudeUsageActive = running };
     }
 
     public WindowsEnvironmentProbe(

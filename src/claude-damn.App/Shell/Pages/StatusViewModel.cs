@@ -35,6 +35,8 @@ internal sealed class StatusIpQuality
     public double? Score => Snapshot.QualityScore;
     public string Points => Score is { } score ? $"{score:0.#}" : "—";
     public string Caption => Score is null ? "暂无评分" : Coverage == 6 ? "综合分 / 100" : $"已核实 {Coverage}/6 项";
+    /// <summary>Why the score is below the sum of the rows. Shown in front of the description.</summary>
+    public string CapNotice => Snapshot.CapNotice;
     public string SourceDetails { get; }
     public string Confidence { get; }
     public string Description { get; }
@@ -84,10 +86,11 @@ internal sealed class StatusIpQuality
         if (Snapshot.StabilityQuality != null && monitor?.Rows.FirstOrDefault(r => r.Check.Id == ClaudeDamnCheckIds.IpConsistency)?.Check.ObservedAt is { } usageAt)
             details.Add($"本地出口采样    {usageAt.ToLocalTime():MM-dd HH:mm:ss} · 近 48 小时 {Snapshot.Stability}");
         details.Add("评分取最高有效风险分，代理和机房按任一来源命中计算。风险分越低越好。未核实项暂不得分。");
+        details.Add($"分项合计后按最严重的问题封顶。代理、VPN、Tor、黑名单、失陷或滥用命中最高 {IpQualitySnapshot.HitCap} 分，机房地址最高 {IpQualitySnapshot.HostingCap} 分，住宅属性未确认最高 {IpQualitySnapshot.UnconfirmedCap} 分。");
         details.Add("失陷或滥用标记命中得 0 分，只有历史报告得 7.5 分，两项均未命中得 15 分。历史报告不代表确认滥用。");
-        details.Add("近 48 小时使用 1、2、3 个及以上出口分别得 10、5、0 分。需有至少两次 Claude 运行时的采样。");
+        details.Add("近 48 小时只用一个出口且采样跨度满 24 小时得 10 分，未满时待核实。用过 2 个出口得 5 分，3 个及以上得 0 分。仅统计 Claude 运行时的采样。");
         SourceDetails = string.Join("\n", details);
-        var prefix = comparison is null ? "" : $"{comparison}   ·   ";
+        var prefix = (CapNotice.Length == 0 ? "" : "   ·   ") + (comparison is null ? "" : $"{comparison}   ·   ");
         if (monitor?.IpQualityPoint is not { } point)
         {
             History = [];

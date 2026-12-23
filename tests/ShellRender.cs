@@ -233,6 +233,10 @@ internal static class ShellRender
                                         t.Text.Contains("AS64500") && t.Text.Contains("IPLocate") && t.Text.Contains("住宅属性") &&
                                         t.Text.Contains("Spamhaus DROP")))
                                     throw new InvalidOperationException("首页应直接展开来源字段并允许实时刷新");
+                                if (!Descendants<System.Windows.Controls.TextBlock>(page.QualityCard).Any(t => t.IsVisible &&
+                                    new System.Windows.Documents.TextRange(t.ContentStart, t.ContentEnd).Text
+                                        .StartsWith("住宅属性未确认，最高 80 分（分项合计 86.4）", StringComparison.Ordinal)))
+                                    throw new InvalidOperationException("分数被封顶时，卡片应直接显示原因和分项合计");
                             });
                         foreach (var side in new string?[] { null, "Desktop", "CLI" })
                         {
@@ -810,7 +814,7 @@ internal static class ShellRender
         if (ring.Score != 75) throw new InvalidOperationException("分数环未收到新读数");
         Update(original);
         await Task.Delay(500);
-        if (ring.Score != 23.4 || VisualTreeHelper.GetDrawing(ring).Children.Count != 2)
+        if (ring.Score != 20 || VisualTreeHelper.GetDrawing(ring).Children.Count != 2)
             throw new InvalidOperationException("分数环未恢复到复检分数");
         Update(new(EvidenceFreshness.AfterTimeout(report, 45000), state.Config));
         await Task.Delay(100);

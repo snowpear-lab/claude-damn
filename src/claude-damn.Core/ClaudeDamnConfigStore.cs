@@ -491,30 +491,33 @@ public sealed class IpHistoryStore
         _historyPath = Path.Combine(_directory, "claude-usage-ips.log");
     }
 
-    public (string PreviousIp, int UniqueCount48h) RecordAndInspect(string currentIp, DateTimeOffset nowUtc)
+    public (string PreviousIp, int UniqueCount48h, TimeSpan Span) RecordAndInspect(string currentIp, DateTimeOffset nowUtc)
     {
         var now = nowUtc.ToUnixTimeSeconds();
-        var lastSeen = new Dictionary<string, long>(StringComparer.Ordinal);
+        var seen = new Dictionary<string, (long First, long Last)>(StringComparer.Ordinal);
         var previous = string.Empty;
         if (File.Exists(_historyPath))
         {
             foreach (var line in File.ReadLines(_historyPath, Encoding.ASCII))
             {
                 var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length != 2 || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var stamp)
+                if (parts.Length is not (2 or 3) || !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var stamp)
                     || stamp < now - WindowSeconds || stamp > now || !IPAddress.TryParse(parts[0], out _)) continue;
-                lastSeen[parts[0]] = stamp;
+                // Older versions wrote only the last sighting.
+                var first = parts.Length == 3 && long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var start)
+                    && start > 0 && start <= stamp ? start : stamp;
+                seen[parts[0]] = (first, stamp);
                 previous = parts[0];
             }
         }
-        if (!IPAddress.TryParse(currentIp, out _)) return (previous, lastSeen.Count);
+        if (!IPAddress.TryParse(currentIp, out _)) return (previous, seen.Count, default);
 
-        // Only the most recent sighting of each IP matters. The last line is the previous exit.
+        // Each line is IP, last sighting, first sighting. The last line is the previous exit.
         Directory.CreateDirectory(_directory);
-        lastSeen.Remove(currentIp);
-        var lines = lastSeen.Select(pair => $"{pair.Key} {pair.Value}").Append($"{currentIp} {now}");
+        var since = seen.Remove(currentIp, out var known) ? known.First : now;
+        var lines = seen.Select(pair => $"{pair.Key} {pair.Value.Last} {pair.Value.First}").Append($"{currentIp} {now} {since}");
         WriteAtomically(_historyPath, string.Join('\n', lines) + "\n", Encoding.ASCII);
-        return (previous, lastSeen.Count + 1);
+        return (previous, seen.Count + 1, TimeSpan.FromSeconds(now - since));
     }
 
     private static void WriteAtomically(string path, string content, Encoding encoding)

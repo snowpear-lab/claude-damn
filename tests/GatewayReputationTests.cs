@@ -138,14 +138,14 @@ internal static class GatewayReputationTests
             active = true;
             var connected = await Light();
             var view = View(connected);
-            Check(view.Score == 86.4 && view.Caption.Contains("5/6") && view.Description.Contains("3/3") &&
+            Check(view.Score == 80 && view.CapNotice.Contains("分项合计 86.4") && view.Caption.Contains("5/6") && view.Description.Contains("3/3") &&
                 view.Rows[3].Score == 100 && new MonitorSnapshot(connected, config).IpQuality.Blacklist == "未命中" &&
                 connected.Checks.Single(c => c.Id == ClaudeDamnCheckIds.IpRepBlacklist).Status == CheckStatus.Ok &&
                 handler.RequestCount == 4 && statusCalls == 2, "恢复后的首次轻量检查必须查询并显示真实可计分项");
             var stamp = clock.UtcNow;
             clock.UtcNow = stamp.AddMinutes(59);
             var cached = await Light();
-            Check(View(cached).Score == 91.4 && View(cached).Rows.Last().Reading == "2 个出口" && handler.RequestCount == 4 && statusCalls == 2 &&
+            Check(View(cached).CapNotice.Contains("分项合计 91.4") && View(cached).Rows.Last().Reading == "2 个出口" && handler.RequestCount == 4 && statusCalls == 2 &&
                 cached.Checks.Single(c => c.Id == ClaudeDamnCheckIds.IpRepScore) is { IsCached: true } score &&
                 score.ObservedAt == stamp, "两次轻量检查复用同一外部信誉采样，运行期间新的出口记录应独立计分");
             foreach (var id in new[] { ClaudeDamnCheckIds.IpRepProxy, ClaudeDamnCheckIds.EgressIp, ClaudeDamnCheckIds.WfpPolicy })
@@ -169,7 +169,7 @@ internal static class GatewayReputationTests
             offline = false;
             risk = 0;
             var retry = await engine.RunSingleCheckAsync(failed, ClaudeDamnCheckIds.IpRepScore, config, default);
-            Check(View(retry).Score == 95 && handler.RequestCount == 16, "手动复检应立即重试失败的查询，零风险分有效");
+            Check(View(retry).CapNotice.Contains("分项合计 95") && handler.RequestCount == 16, "手动复检应立即重试失败的查询，零风险分有效");
             address = "9.9.9.9";
             changeDuringRequest = true;
             var changed = await Light();

@@ -775,17 +775,24 @@ try
     var t0 = new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero);
     File.WriteAllText(Path.Combine(histDir, "iphistory.log"), $"8.8.8.8 {t0.ToUnixTimeSeconds()}");
     File.WriteAllText(Path.Combine(histDir, "lastip.txt"), "8.8.8.8");
-    Assert(hist.RecordAndInspect("198.51.100.1", t0) == ("", 1), "旧版混合历史不能计入 Claude 使用统计", failures);
+    Assert(hist.RecordAndInspect("198.51.100.1", t0) == ("", 1, TimeSpan.Zero), "旧版混合历史不能计入 Claude 使用统计", failures);
     hist.RecordAndInspect("198.51.100.2", t0.AddHours(10));
-    var (prev, unique3) = hist.RecordAndInspect("198.51.100.3", t0.AddHours(20));
+    var (prev, unique3, _) = hist.RecordAndInspect("198.51.100.3", t0.AddHours(20));
     Assert(prev == "198.51.100.2", "应记录上一次出口 IP", failures);
     Assert(unique3 == 3, "48 小时内 3 个不同出口 IP 应计数为 3", failures);
 
     // 60 hours later -> first two pruned, only 198.51.100.3 + new IP remain
-    var (_, uniquePruned) = hist.RecordAndInspect("198.51.100.4", t0.AddHours(60));
+    var (_, uniquePruned, _) = hist.RecordAndInspect("198.51.100.4", t0.AddHours(60));
     Assert(uniquePruned == 2, "超过 48 小时的旧记录应被自动裁剪", failures);
-    Assert(hist.RecordAndInspect("198.51.100.5", t0.AddHours(110)) == ("", 1),
+    Assert(hist.RecordAndInspect("198.51.100.5", t0.AddHours(110)) == ("", 1, TimeSpan.Zero),
         "超过 48 小时的上次出口不应造成误警", failures);
+    var t1 = t0.AddHours(200);
+    File.WriteAllText(Path.Combine(histDir, "claude-usage-ips.log"), $"198.51.100.6 {t1.ToUnixTimeSeconds()}\n");
+    Assert(hist.RecordAndInspect("198.51.100.6", t1.AddHours(10)) == ("198.51.100.6", 1, TimeSpan.FromHours(10)) &&
+        hist.RecordAndInspect("198.51.100.6", t1.AddHours(30)).Span == TimeSpan.FromHours(30),
+        "旧版记录应能继续使用，采样跨度从首次采样算起", failures);
+    Assert(hist.RecordAndInspect("198.51.100.6", t1.AddHours(79)) == ("", 1, TimeSpan.Zero),
+        "中断超过 48 小时后应重新累计采样跨度", failures);
 
     var store = new ClaudeDamnConfigStore(Path.Combine(histDir, "config.json"));
     var allow = new ClaudeDamnConfig(ExitIpAllowlistEnabled: true, ExitIpAllowlist: ["1.1.1.1", " 8.8.8.8 ", "1.1.1.1"]);

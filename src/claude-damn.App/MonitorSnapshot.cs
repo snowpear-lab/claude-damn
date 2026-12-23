@@ -45,10 +45,14 @@ internal sealed record IpQualitySnapshot(
     double? AbuseQuality = null,
     double? StabilityQuality = null,
     string Abuse = "—",
-    string Stability = "—")
+    string Stability = "—",
+    string CapNotice = "")
 {
     public const int RiskWeight = 30, ProxyWeight = 20, HostingWeight = 10, BlacklistWeight = 15,
         AbuseWeight = 15, StabilityWeight = 10;
+
+    /// <summary>The most a score can reach after a hit, on a hosting address, or without a confirmed residential line.</summary>
+    public const int HitCap = 20, HostingCap = 50, UnconfirmedCap = 80;
 }
 
 internal sealed record IpQualityScorePoint(DateTimeOffset ObservedAt, string Address, double Score,
@@ -167,7 +171,7 @@ internal sealed class MonitorSnapshot
                 IsVpn = sources.Any(s => s.Vpn == true) ? true : proxy.IsVpn,
                 IsTor = sources.Any(s => s.Tor == true) ? true : proxy.IsTor
             };
-        if (Usable(ClaudeDamnCheckIds.IpRepHosting) && sources.Any(s => s.Hosting == true)) hosting = true;
+        if (Usable(ClaudeDamnCheckIds.IpRepHosting) && sources.Any(s => s.MarksHosting())) hosting = true;
         var reputationQuality = 100d - risk;
         var proxyQuality = ProxyQualityScore(proxy);
         var hostingQuality = BinaryQuality(hosting);
@@ -180,7 +184,14 @@ internal sealed class MonitorSnapshot
         var count48 = record != null && Usable(ClaudeDamnCheckIds.IpConsistency) && _network.IpDriftCount48h > 0 &&
             !string.IsNullOrEmpty(_network.PreviousExitIp)
             ? _network.IpDriftCount48h : (int?)null;
-        double? stabilityQuality = count48 switch { null => null, 1 => 100, 2 => 50, _ => 0 };
+        // A second exit counts at once. Staying on one exit needs a full day of samples.
+        double? stabilityQuality = count48 switch
+        {
+            null => null,
+            1 => _network.ExitSampleSpan >= TimeSpan.FromDays(1) ? 100 : null,
+            2 => 50,
+            _ => 0
+        };
         double? score = null;
         if (new[] { reputationQuality, proxyQuality, hostingQuality, blacklistQuality, abuseQuality }.Any(x => x.HasValue))
             score = Math.Round(((reputationQuality ?? 0) * IpQualitySnapshot.RiskWeight +
@@ -189,14 +200,27 @@ internal sealed class MonitorSnapshot
                 (blacklistQuality ?? 0) * IpQualitySnapshot.BlacklistWeight +
                 (abuseQuality ?? 0) * IpQualitySnapshot.AbuseWeight +
                 (stabilityQuality ?? 0) * IpQualitySnapshot.StabilityWeight) / 100d, 1);
+        // Clean items must not outweigh a serious finding, so the worst one limits the total.
+        var hits = new List<string>();
+        if (proxy?.IsProxy == true) hits.Add("代理");
+        if (proxy?.IsVpn == true) hits.Add("VPN");
+        if (proxy?.IsTor == true) hits.Add("Tor");
+        if (blacklistQuality == 0) hits.Add("黑名单");
+        if (abuseHit) hits.Add("失陷或滥用标记");
+        var (cap, reason) = hits.Count > 0 ? (IpQualitySnapshot.HitCap, $"命中风险项（{string.Join("、", hits)}）")
+            : hosting == true ? (IpQualitySnapshot.HostingCap, "有机房标记")
+            : IpSourceReading.ConfirmResidential(sources) ? (100, "")
+            : (IpQualitySnapshot.UnconfirmedCap, "住宅属性未确认");
+        var capNotice = score > cap ? $"{reason}，最高 {cap} 分（分项合计 {score:0.#}）" : "";
+        if (score > cap) score = cap;
         var hasFail = checks.Any(check => check.Status == CheckStatus.Fail);
         var hasWarn = checks.Any(check => check.Status == CheckStatus.Warn) || sources.Any(s => s.Abuse == true) ||
-            record?.Isc?.Count > 0 || record?.SourceErrors?.Count > 0;
+            record?.Isc?.Count > 0 || record?.SourceErrors?.Count > 0 || cap <= IpQualitySnapshot.HostingCap;
         var hasUnknown = score is null || abuseQuality == null || stabilityQuality == null || checks.Any(check => check.Status == CheckStatus.Unknown) ||
                          checks.Any(check => State(check) is not null and not "已跳过");
         var status = stale ? "已过期" : hasFail ? "高风险" : score is null ? "未验证" : hasWarn ? "需要关注"
             : checks.Any(NotProvided) || abuseQuality == null || stabilityQuality == null ? "部分验证"
-            : hasUnknown ? "未验证" : "质量良好";
+            : hasUnknown ? "未验证" : "未发现风险";
         var tone = stale ? "StatusUnknownBrush" : hasFail ? "StatusErrorBrush" : hasWarn ? "StatusWarnBrush"
             : hasUnknown ? "StatusUnknownBrush" : "StatusOkBrush";
         var address = string.IsNullOrWhiteSpace(_network.ExitIp) ? "出口 IP 未取得" : _network.ExitIp;
@@ -230,7 +254,8 @@ internal sealed class MonitorSnapshot
             hostingQuality,
             blacklistQuality, abuseQuality, stabilityQuality,
             abuseHit ? "有标记" : reported ? "有报告" : abuseQuality.HasValue ? "未命中" : "待核实",
-            count48 is { } n ? $"{n} 个出口" : "待采样");
+            count48 is not { } n ? "待采样" : stabilityQuality is null ? $"{(int)_network.ExitSampleSpan.TotalHours}/24 小时" : $"{n} 个出口",
+            capNotice);
     }
 
     private static double? BinaryQuality(bool? value) => value is { } flag ? (flag ? 0d : 100d) : null;

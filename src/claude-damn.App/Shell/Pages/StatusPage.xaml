@@ -176,7 +176,7 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <Grid Width="128" Height="128" Margin="0,0,16,0" VerticalAlignment="Center"
-                              ToolTip="按六项权重累计已核实的分数。缺失项保留待核实分值，无法据此判定风险。">
+                              ToolTip="按六项权重累计已核实的分数，再按最严重的问题封顶。缺失项保留待核实分值，无法据此判定风险。">
                             <Ellipse Margin="-20" Opacity="0.13" IsHitTestVisible="False"
                                      Fill="{Binding View.IpQuality.Tone, Converter={StaticResource ToneBrush}}">
                                 <Ellipse.OpacityMask>
@@ -265,8 +265,9 @@
                         <DockPanel>
                             <TextBlock DockPanel.Dock="Right" Margin="12,0,0,0" Style="{StaticResource ShellCaption}"
                                        Text="{Binding View.IpQuality.Confidence, StringFormat='数据可信度 · {0}'}" ToolTip="{Binding View.Freshness}"/>
-                            <TextBlock Text="{Binding View.IpQuality.Description}" TextWrapping="Wrap" Style="{StaticResource ShellCaption}"
-                                       ToolTip="缺失项不加分，也不视为命中。点击来源明细查看各平台返回值。"/>
+                            <TextBlock TextWrapping="Wrap" Style="{StaticResource ShellCaption}"
+                                       ToolTip="缺失项不加分，也不视为命中。点击来源明细查看各平台返回值和封顶规则。"><Run Text="{Binding View.IpQuality.CapNotice, Mode=OneWay}" FontWeight="SemiBold"
+                                       Foreground="{StaticResource ShellTextBrush}"/><Run Text="{Binding View.IpQuality.Description, Mode=OneWay}"/></TextBlock>
                         </DockPanel>
                     </Border>
                     <Border x:Name="SourcePanel" Visibility="Collapsed" Margin="0,12,0,0" Padding="14,10"

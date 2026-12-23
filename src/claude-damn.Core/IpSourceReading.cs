@@ -1,7 +1,18 @@
 namespace ClaudeDamn.Core;
 
 public sealed record IpSourceReading(string Name, double? Score, bool? Proxy, bool? Vpn, bool? Tor, bool? Hosting,
-    string? Asn = null, string? NetworkType = null, bool? Abuse = null);
+    string? Asn = null, string? NetworkType = null, bool? Abuse = null)
+{
+    /// <summary>The hosting flag and the network type are separate fields and can disagree.</summary>
+    public bool MarksHosting() => Hosting == true || string.Equals(NetworkType, "hosting", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Needs a residential label that no source contradicts. An ISP label alone proves nothing.</summary>
+    public static bool ConfirmResidential(IReadOnlyList<IpSourceReading> sources)
+    {
+        var types = sources.Select(s => s.NetworkType?.ToLowerInvariant()).OfType<string>().ToArray();
+        return types.Contains("residential") && types.All(t => t is "residential" or "isp") && !sources.Any(s => s.MarksHosting());
+    }
+}
 
 public sealed record DropReading(bool? Listed, DateTimeOffset? Published = null, string? Copyright = null, string? Error = null);
 public sealed record IscReading(long? Count, DateOnly? LastSeen = null, string? Error = null);
@@ -68,8 +79,8 @@ internal static class IpReputationComparison
         }
         var types = sources.Select(s => s.NetworkType?.ToLowerInvariant()).OfType<string>().Distinct().ToArray();
         var residential = types.Contains("residential");
-        var hosting = sources.Any(s => s.Hosting == true);
-        evidence["住宅属性"] = residential && !hosting && types.All(t => t is "residential" or "isp")
+        var hosting = sources.Any(s => s.MarksHosting());
+        evidence["住宅属性"] = IpSourceReading.ConfirmResidential(sources)
             ? "有住宅网络标记，无法证明是家庭独享线路"
             : residential ? "来源分歧，住宅属性未确认"
             : hosting ? "有机房标记，住宅属性未确认"

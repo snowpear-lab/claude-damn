@@ -71,17 +71,38 @@ internal static class StatusViewTests
         var state = new AppState();
         var first = Sample(reputation);
         var verified = reputation with { Score = 0,
-            Sources = [new("ProxyCheck", 0, false, false, false, false, Abuse: false),
-                new("IPLocate", null, false, false, false, false, Abuse: false)] };
+            Sources = [new("ProxyCheck", 0, false, false, false, false, NetworkType: "Residential", Abuse: false),
+                new("IPLocate", null, false, false, false, false, NetworkType: "isp", Abuse: false)] };
         var stable = report with
         {
-            Network = report.Network with { IpReputation = verified, IpDriftCount48h = 1, PreviousExitIp = report.Network.ExitIp },
+            Network = report.Network with { IpReputation = verified, IpDriftCount48h = 1, PreviousExitIp = report.Network.ExitIp,
+                ExitSampleSpan = TimeSpan.FromHours(24) },
             Checks = report.Checks.Select(c => c.Id == ClaudeDamnCheckIds.IpConsistency
                 ? c with { Status = CheckStatus.Ok, Evidence = new Dictionary<string, string>() } : c).ToArray()
         };
         if (new MonitorSnapshot(stable, config).IpQuality.QualityScore != 100 ||
             new MonitorSnapshot(stable with { Network = stable.Network with { PreviousExitIp = "" } }, config).IpQuality.QualityScore != 90)
             failures.Add("六项均通过才可满分，只有一次出口采样时稳定性保留待核实");
+        IpQualitySnapshot Rate(IpReputationRecord record, int hours = 24) => new MonitorSnapshot(stable with
+            { Network = stable.Network with { IpReputation = record, ExitSampleSpan = TimeSpan.FromHours(hours) } }, config).IpQuality;
+        IpReputationRecord Second(Func<IpSourceReading, IpSourceReading> change) =>
+            verified with { Sources = [verified.Sources![0], change(verified.Sources[1])] };
+        if (Rate(verified) is not { CapNotice: "", Status: "未发现风险" } ||
+            Rate(verified, 23) is not { QualityScore: 90, StabilityQuality: null, Stability: "23/24 小时", Status: "部分验证" })
+            failures.Add("只用一个出口时，采样跨度满 24 小时才能得到稳定性分");
+        foreach (var (record, limit, total, reason) in new (IpReputationRecord, int, int, string)[]
+        {
+            (Second(s => s with { NetworkType = "business" }), 80, 100, "住宅属性未确认"),
+            (Second(s => s with { NetworkType = "hosting" }), 50, 90, "有机房标记"),
+            (Second(s => s with { Hosting = true }), 50, 90, "有机房标记"),
+            (Second(s => s with { Vpn = true, Hosting = true }), 20, 70, "命中风险项（VPN）"),
+            (Second(s => s with { Tor = true, Abuse = true }), 20, 65, "命中风险项（Tor、失陷或滥用标记）"),
+            (verified with { BlacklistCount = 1 }, 20, 85, "命中风险项（黑名单）")
+        })
+            if (Rate(record) is var rated && (rated.QualityScore != limit ||
+                rated.CapNotice != $"{reason}，最高 {limit} 分（分项合计 {total}）" ||
+                rated.Status != (limit == 80 ? "未发现风险" : "需要关注")))
+                failures.Add($"{reason}时应封顶 {limit} 分并说明原因，实际 {rated.QualityScore} 分，{rated.Status}，{rated.CapNotice}");
         state.RecordIpQualityScore(first);
         var view = StatusView.Compose(report, first, null, false, "", state.IpQualityHistory).IpQuality;
         if (view.Score != 71.4 || view.Risk != "12/100" || view.HasTrend ||

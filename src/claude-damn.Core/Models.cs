@@ -377,7 +377,8 @@ public sealed record NetworkSnapshot(
     bool ClaudeUsageActive = false,
     string? CliProtectionIssue = null,
     bool CliRelayBlocked = false,
-    bool? T3SettingsVerified = null);
+    bool? T3SettingsVerified = null,
+    TimeSpan ExitSampleSpan = default);
 
 public sealed record LaunchGateDecision(
     bool Allowed,
