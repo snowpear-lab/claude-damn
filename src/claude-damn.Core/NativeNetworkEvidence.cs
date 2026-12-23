@@ -106,20 +106,36 @@ public sealed class NativeNetworkEvidence
 
     public ConnectionTableEvidence CaptureConnections(IReadOnlyList<ProcessInfo> processes, DateTimeOffset now)
     {
-        var tcp = new List<TransportEndpoint>();
+        var rows = new List<TransportEndpoint>();
         var udp = new List<TransportEndpoint>();
+        CollectionObservation observation;
         try
         {
             var owners = processes.Select(process => process.ProcessId).ToHashSet();
             foreach (var family in new[] { 2, 23 })
             {
-                ReadRows(false, family, owners, tcp);
+                ReadRows(false, family, owners, rows);
                 ReadRows(true, family, owners, udp);
             }
-            return new(tcp, udp, new(true, now));
+            observation = new(true, now);
         }
-        catch (Exception error) { return new(tcp, udp, new(false, now, error.GetType().Name)); }
+        catch (Exception error) { observation = new(false, now, error.GetType().Name); }
+        return new(EstablishedConnections(rows), udp, observation);
     }
+
+    // TCP tables have no direction flag. Only infer an accept from this owner's
+    // listener in the same snapshot, on this address or its family's wildcard.
+    internal static TransportEndpoint[] EstablishedConnections(IReadOnlyList<TransportEndpoint> rows)
+    {
+        var listeners = rows.Where(r => r.RemoteAddress.Length == 0)
+            .Select(r => (r.ProcessId, r.LocalAddress, r.LocalPort)).ToHashSet();
+        return rows.Where(t => t.RemoteAddress.Length > 0).Select(t =>
+            listeners.Contains((t.ProcessId, t.LocalAddress, t.LocalPort)) ||
+            listeners.Contains((t.ProcessId, Wildcard(t.LocalAddress), t.LocalPort))
+                ? t with { Accepted = true } : t).ToArray();
+    }
+
+    private static string Wildcard(string address) => address.Contains(':') ? "::" : "0.0.0.0";
 
     // The listener is bound exclusively to IPv4 loopback TCP. Re-read that table
     // for every accept. Periodic leak detection still reads all four tables.
@@ -154,7 +170,7 @@ public sealed class NativeNetworkEvidence
                 var peer = rows.FirstOrDefault(r => r.LocalPort == t.RemotePort && r.RemotePort == t.LocalPort &&
                                r.LocalAddress == t.RemoteAddress && r.RemoteAddress == t.LocalAddress)
                     ?? rows.FirstOrDefault(r => r.RemoteAddress.Length == 0 && r.LocalPort == t.RemotePort &&
-                               (r.LocalAddress == t.RemoteAddress || r.LocalAddress is "0.0.0.0" or "::"));
+                        (r.LocalAddress == t.RemoteAddress || r.LocalAddress == Wildcard(t.RemoteAddress)));
                 if (peer != null) peers[t] = peer.ProcessId;
             }
             return peers;
@@ -162,7 +178,7 @@ public sealed class NativeNetworkEvidence
         catch { return new Dictionary<TransportEndpoint, int>(); }
     }
 
-    // Without owners, every process is read and listeners are included with an empty remote address.
+    // Listeners are included with an empty remote address. Without owners, every process is read.
     private void ReadRows(bool udp, int family, HashSet<int>? owners, List<TransportEndpoint> rows,
         int? clientPort = null)
     {
@@ -195,7 +211,7 @@ public sealed class NativeNetworkEvidence
                     var pid = Marshal.ReadInt32(row, rowSize - 4);
                     if (owners != null && !owners.Contains(pid)) continue;
                     var state = udp ? TcpState.Unknown : (TcpState)Marshal.ReadInt32(row, family == 2 ? 0 : 48);
-                    var listening = owners == null && state == TcpState.Listen;
+                    var listening = !udp && state == TcpState.Listen;
                     if (!udp && !listening && state != TcpState.Established) continue;
                     var localOffset = family == 2 && !udp ? 4 : 0;
                     var localPortOffset = family == 2 ? udp ? 4 : 8 : 20;

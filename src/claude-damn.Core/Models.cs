@@ -284,6 +284,8 @@ public sealed record CollectionObservation(
 public sealed record TransportEndpoint(int ProcessId, string Protocol, string LocalAddress, int LocalPort,
     string RemoteAddress = "", int RemotePort = 0, string PeerName = "")
 {
+    // The other side connected to a port that Claude itself listens on.
+    internal bool Accepted { get; init; }
     internal bool IsLoopback => System.Net.IPAddress.TryParse(RemoteAddress, out var address) &&
         System.Net.IPAddress.IsLoopback(address);
     internal bool UsesGateway => RemoteAddress == "127.0.0.1" && RemotePort == ClaudeDamnConfig.IndependentPort;

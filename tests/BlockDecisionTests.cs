@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using ClaudeDamn.Core;
 using ClaudeDamn.Helper;
 
-/// <summary>When an unexpected connection or a paused gateway may stop Claude. Synthetic tables only, no sockets.</summary>
+/// <summary>Blocking decisions using synthetic tables and a local TCP pair owned by the test process.</summary>
 internal static class BlockDecisionTests
 {
     private const string Sid = "S-1-5-21-test";
@@ -25,6 +25,9 @@ internal static class BlockDecisionTests
         void Check(bool ok, string message) { if (!ok) failures.Add("阻断判定：" + message); }
         VerifyPairs(Check);
         VerifyPeers(Check);
+        VerifyOpenedPrograms(Check);
+        VerifyListeners(Check);
+        await VerifyLoopbackAsync(Check);
         await VerifyRecheckAsync(Check);
         await VerifyLogAsync(Check);
         VerifyGatewayWait(Check);
@@ -74,6 +77,73 @@ internal static class BlockDecisionTests
         var outbound = proxied with { RemoteAddress = "203.0.113.7" };
         check(WindowsEnvironmentProbe.WithPeerNames([gateway, outbound], Tree, _ => throw new InvalidOperationException(),
             () => throw new InvalidOperationException()).SequenceEqual([gateway, outbound]), "网关入口和外网连接不需要查询对端");
+    }
+
+    // Browsers and other window programs are outside the tree, whoever opened them.
+    private static void VerifyOpenedPrograms(Action<bool, string> check)
+    {
+        ProcessInfo[] tree = [Claude, Node];
+        RawProcessEntry[] running = [new(5, 4, "explorer.exe"), new(10, 1, "Claude.exe"), new(20, 10, "node.exe"), new(21, 20, "python.exe"),
+            new(30, 20, "chrome.exe"), new(31, 30, "chrome.exe"), new(40, 20, "clash-verge.exe"), new(41, 40, "verge-mihomo.exe"),
+            new(51, 5, "chrome.exe"), new(90, 4, "verge-mihomo.exe")];
+        var debugging = Local(20, 50001, 9222);
+        string[] Peers(int peer) => WindowsEnvironmentProbe.WithPeerNames([debugging], tree,
+            _ => new Dictionary<TransportEndpoint, int> { [debugging] = peer }, () => running,
+            entry => entry.Name is "chrome.exe" or "clash-verge.exe").Select(t => t.PeerName).ToArray();
+        check(Peers(30) is [] && Peers(31) is [], "Claude 连接它打开的浏览器（例如调试端口）不算异常");
+        check(Peers(41) is ["verge-mihomo.exe"] && Peers(90) is ["verge-mihomo.exe"] && Peers(51) is ["chrome.exe"],
+            "代理核心即使由 Claude 打开的客户端启动，也仍是外部程序");
+        check(Peers(21) is [""], "Claude 新启动的命令行程序仍按对端不明复查");
+
+        // A browser the user already had open visits a page Claude serves, while a tool goes to a proxy.
+        var probe = new WindowsEnvironmentProbe(nativeNetwork: new Table
+        {
+            Rows = [(20, TcpState.Listen, 8787, 0), (20, TcpState.Established, 8787, 50001), (51, TcpState.Established, 50001, 8787),
+                (20, TcpState.Established, 50002, 7897), (90, TcpState.Established, 7897, 50002),
+                (10, TcpState.Listen, 50002, 0)]
+        });
+        check(probe.CaptureConnections(tree, DateTimeOffset.UtcNow) is { InternalPairs: 0, Table.Tcp: [{ RemotePort: 7897 }] },
+            "浏览器访问本机服务不算出站，树内其他进程监听同一端口时仍须列出连向代理的连接");
+        var remote = new TransportEndpoint(20, "TCP", "192.168.1.5", 8787, "192.168.1.9", 50001) { Accepted = true };
+        check(WindowsEnvironmentProbe.WithPeerNames([remote], tree, _ => throw new InvalidOperationException(),
+            () => throw new InvalidOperationException()).SequenceEqual([remote]), "来自其他设备的连接照旧判定");
+    }
+
+    private static void VerifyListeners(Action<bool, string> check)
+    {
+        foreach (var (address, any, other) in new[] { ("127.0.0.1", "0.0.0.0", "::"), ("::1", "::", "0.0.0.0") })
+        {
+            var connection = Local(20, 8787, 50001, address);
+            bool Accepted(string bind, int pid = 20, int port = 8787) =>
+                NativeNetworkEvidence.EstablishedConnections([connection, new(pid, "TCP", bind, port)]).Single().Accepted;
+            check(Accepted(address) && Accepted(any), $"本机监听可匹配同一地址或同协议族的通配地址 {address}");
+            check(!Accepted(other) && !Accepted(address, pid: 10) && !Accepted(address, port: 8788) &&
+                !Accepted(address == "::1" ? "2001:db8::1" : "127.0.0.2"),
+                $"不可借用其他协议族、进程、端口或地址的监听记录 {address}");
+        }
+    }
+
+    private static async Task VerifyLoopbackAsync(Action<bool, string> check)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var client = new TcpClient(AddressFamily.InterNetwork);
+        await client.ConnectAsync(IPAddress.Loopback, port, timeout.Token);
+        using var server = await listener.AcceptTcpClientAsync(timeout.Token);
+        var clientPort = ((IPEndPoint)client.Client.LocalEndPoint!).Port;
+        var pid = Environment.ProcessId;
+        var (path, sid) = ProcessSnapshot.InspectProcess(pid);
+        ProcessInfo[] owners = [new(pid, 0, Path.GetFileName(path), path, sid)];
+        var table = new NativeNetworkEvidence().CaptureConnections(owners, DateTimeOffset.UtcNow);
+        var pair = table.Tcp.Where(t => t.LocalPort == port && t.RemotePort == clientPort ||
+            t.LocalPort == clientPort && t.RemotePort == port).ToArray();
+        check(table.Observation.Succeeded && pair.Length == 2 &&
+            pair.Any(t => t.LocalPort == port && t.Accepted) && pair.Any(t => t.LocalPort == clientPort && !t.Accepted),
+            "Windows 实际回环连接只标记服务端为入站");
+        check(WindowsEnvironmentProbe.WithoutInternalPairs(pair, owners, ProcessSnapshot.InspectProcess).Count == 0,
+            "真实回环连接的两端应先按进程身份配对");
     }
 
     private static readonly ClaudeDamnConfig Config = new(IndependentGatewayEnabled: true, WfpStrictEnabled: true);

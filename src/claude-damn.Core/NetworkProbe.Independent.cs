@@ -43,34 +43,57 @@ public sealed partial class WindowsEnvironmentProbe
         return pairs.Count == 0 ? tcp : tcp.Where(t => !pairs.Contains(t)).ToArray();
     }
 
+    // Leaves the connections that Claude itself makes, and names their peers. A program on this PC that connects
+    // to a service Claude runs, such as a browser on a test page, is not Claude going out.
     // Only a program proven to be outside the tree gets a name. A peer that has exited, or that Claude
     // started after the tree was read, stays unnamed so the engine can look again before blocking.
     internal static IReadOnlyList<TransportEndpoint> WithPeerNames(
         IReadOnlyList<TransportEndpoint> tcp, IReadOnlyList<ProcessInfo> processes,
         Func<IReadOnlyList<TransportEndpoint>, IReadOnlyDictionary<TransportEndpoint, int>> findPeers,
-        Func<IReadOnlyList<RawProcessEntry>> readProcesses)
+        Func<IReadOnlyList<RawProcessEntry>> readProcesses, Func<RawProcessEntry, bool>? isOpened = null)
     {
+        tcp = tcp.Where(t => !(t.Accepted && t.IsLoopback)).ToArray();
         var local = tcp.Where(t => t.IsLoopback && !t.UsesGateway).ToArray();
         if (local.Length == 0) return tcp;
         var peers = findPeers(local);
         var running = readProcesses().DistinctBy(p => p.ProcessId).ToDictionary(p => p.ProcessId);
         var tree = processes.Select(p => p.ProcessId).ToHashSet();
 
-        string OutsideName(TransportEndpoint endpoint)
+        // A window program opened from Claude may serve a debugging port. Its
+        // console children (for example a proxy core) are still external peers.
+        string? OutsideName(RawProcessEntry peer)
         {
-            if (!peers.TryGetValue(endpoint, out var id) || !running.TryGetValue(id, out var peer)) return "";
+            var chain = new List<RawProcessEntry>();
             var seen = new HashSet<int>();
             // A listed parent counts even after it exits: its child may be newer than the tree.
-            for (var at = id; seen.Add(at); )
+            for (var at = peer.ProcessId; seen.Add(at); )
             {
-                if (tree.Contains(at)) return "";
+                if (tree.Contains(at))
+                {
+                    if (chain.Count == 0 || isOpened == null) return "";
+                    if (isOpened(peer)) return null;
+                    return chain.Skip(1).Any(isOpened) ? peer.Name : "";
+                }
                 if (!running.TryGetValue(at, out var entry)) break;
+                chain.Add(entry);
                 at = entry.ParentProcessId;
             }
             return peer.Name;
         }
 
-        return tcp.Select(t => local.Contains(t) ? t with { PeerName = OutsideName(t) } : t).ToArray();
+        var names = new Dictionary<int, string?>();
+        var result = new List<TransportEndpoint>(tcp.Count);
+        foreach (var t in tcp)
+        {
+            if (!peers.TryGetValue(t, out var id) || !running.TryGetValue(id, out var peer))
+            {
+                result.Add(t);
+                continue;
+            }
+            if (!names.TryGetValue(id, out var name)) names[id] = name = OutsideName(peer);
+            if (name != null) result.Add(t with { PeerName = name });
+        }
+        return result;
     }
 
     public (ConnectionTableEvidence Table, int InternalPairs) CaptureConnections(
@@ -79,7 +102,10 @@ public sealed partial class WindowsEnvironmentProbe
         var table = _nativeEvidence.CaptureConnections(processes, now);
         if (!table.Observation.Succeeded) return (table, 0);
         var tcp = WithoutInternalPairs(table.Tcp, processes, ProcessSnapshot.InspectProcess);
-        var named = WithPeerNames(tcp, processes, _nativeEvidence.FindLoopbackPeers, ProcessSnapshot.ReadRawEntries);
+        var isWindowProgram = ProcessSnapshot.CreateWindowProgramLookup();
+        var named = WithPeerNames(tcp, processes, _nativeEvidence.FindLoopbackPeers, ProcessSnapshot.ReadRawEntries,
+            peer => WindowsProcessInspector.IsOpenedProgram(peer.Name, ProcessSnapshot.InspectProcess(peer.ProcessId).Path,
+                isWindowProgram));
         return (table with { Tcp = named }, (table.Tcp.Count - tcp.Count) / 2);
     }
 

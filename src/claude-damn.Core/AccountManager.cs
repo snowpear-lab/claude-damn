@@ -904,21 +904,10 @@ public sealed class AccountSlotManager
             return true;
         }
 
-        var currentSession = Process.GetCurrentProcess().SessionId;
+        using var current = Process.GetCurrentProcess();
+        var currentSession = current.SessionId;
         foreach (var info in targets)
-        {
-            try
-            {
-                using var proc = Process.GetProcessById(info.ProcessId);
-                if (proc.SessionId == currentSession)
-                {
-                    proc.CloseMainWindow();
-                }
-            }
-            catch
-            {
-            }
-        }
+            WindowsProcessInspector.TryStopOwned(info, currentSession, force: false);
 
         for (var i = 0; i < 10; i++)
         {
@@ -929,20 +918,9 @@ public sealed class AccountSlotManager
             Thread.Sleep(500);
         }
 
+        // Terminate only verified members. Their children can include the user's open documents.
         foreach (var info in inspector.FindClaudeProcessTree())
-        {
-            try
-            {
-                using var proc = Process.GetProcessById(info.ProcessId);
-                if (proc.SessionId == currentSession)
-                {
-                    proc.Kill(true);
-                }
-            }
-            catch
-            {
-            }
-        }
+            WindowsProcessInspector.TryStopOwned(info, currentSession, force: true);
 
         for (var i = 0; i < 10; i++)
         {

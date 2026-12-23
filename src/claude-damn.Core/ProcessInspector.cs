@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Management;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -12,8 +13,10 @@ public sealed class WindowsProcessInspector : IProcessInspector
 {
     public IReadOnlyList<ProcessInfo> FindClaudeProcessTree() => FindTree([]);
 
-    // Gateway authorization joins both groups, but only accepts explicitly covered paths.
-    public IReadOnlyList<ProcessInfo> FindGatewayProcessTree(IReadOnlyList<string> cliPaths) => FindTree(cliPaths);
+    // Gateway authorization joins both groups, but only accepts explicitly covered paths. Programs opened
+    // from Claude inherit the gateway address for Git, so they stay listed here.
+    public IReadOnlyList<ProcessInfo> FindGatewayProcessTree(IReadOnlyList<string> cliPaths) =>
+        FindTree(cliPaths, includeOpened: true);
 
     public IReadOnlyList<ProcessInfo> FindCliProcessTree() => ClaudeInstallDiscovery.SelectedCliScope() switch
     {
@@ -26,7 +29,7 @@ public sealed class WindowsProcessInspector : IProcessInspector
         FindTree([T3CodeLauncher.DedicatedExecutable], cliOnly: true, includeT3Code: false);
 
     private static IReadOnlyList<ProcessInfo> FindTree(IReadOnlyList<string> cliPaths, bool cliOnly = false,
-        bool includeT3Code = true)
+        bool includeT3Code = true, bool includeOpened = false)
     {
         var rawEntries = ProcessSnapshot.ReadRawEntries();
         if (rawEntries.Count == 0)
@@ -37,10 +40,24 @@ public sealed class WindowsProcessInspector : IProcessInspector
         var currentSid = OperatingSystem.IsWindows()
             ? WindowsIdentity.GetCurrent().User?.Value ?? string.Empty
             : string.Empty;
+        var isWindowProgram = includeOpened ? null : ProcessSnapshot.CreateWindowProgramLookup();
         return cliOnly
-            ? FilterCliTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths, includeT3Code)
-            : FilterClaudeTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths);
+            ? FilterCliTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths, includeT3Code, isWindowProgram)
+            : FilterClaudeTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths, isWindowProgram: isWindowProgram);
     }
+
+    // These have no window of their own. They run scripts and MCP servers for Claude without showing a console.
+    private static readonly string[] BackgroundHosts = ["conhost.exe", "javaw.exe", "pyw.exe", "uvw.exe", "wscript.exe"];
+
+    /// <summary>
+    /// WPS, a browser or an editor that Claude opened is the user's program, as if Explorer had opened it. Its connections
+    /// are not Claude's, and stopping Claude must not close it. Command line programs, Claude's own files and anything
+    /// that cannot be read stay with Claude.
+    /// </summary>
+    internal static bool IsOpenedProgram(string name, string path, Func<string, bool> isWindowProgram) =>
+        !IsClaudeName(name) && !IsClaudePath(path) &&
+        !name.StartsWith("pythonw", StringComparison.OrdinalIgnoreCase) &&
+        !BackgroundHosts.Contains(name, StringComparer.OrdinalIgnoreCase) && isWindowProgram(path);
 
     // In dedicated mode the host can also contain an ordinary terminal running an unrelated CLI.
     // Only the fixed image path is then a root, even for emergency termination.
@@ -49,13 +66,14 @@ public sealed class WindowsProcessInspector : IProcessInspector
         IReadOnlyList<RawProcessEntry> entries,
         Func<int, (string Path, string Sid)> inspector,
         string currentSid,
-        IReadOnlyList<string> cliPaths, bool includeT3Code = true)
+        IReadOnlyList<string> cliPaths, bool includeT3Code = true, Func<string, bool>? isWindowProgram = null)
     {
         var inspected = new Dictionary<int, (string Path, string Sid)>();
         (string Path, string Sid) Inspect(int pid) =>
             inspected.TryGetValue(pid, out var known) ? known : inspected[pid] = inspector(pid);
-        var desktop = FilterClaudeTree(entries, Inspect, currentSid).Select(process => process.ProcessId).ToHashSet();
-        return FilterClaudeTree(entries, Inspect, currentSid, cliPaths, includeT3Code, dedicated: !includeT3Code)
+        var desktop = FilterClaudeTree(entries, Inspect, currentSid, isWindowProgram: isWindowProgram)
+            .Select(process => process.ProcessId).ToHashSet();
+        return FilterClaudeTree(entries, Inspect, currentSid, cliPaths, includeT3Code, dedicated: !includeT3Code, isWindowProgram)
             .Where(process => !desktop.Contains(process.ProcessId))
             .Select(process => IsClaudeName(process.Name) && !string.IsNullOrEmpty(process.Path) &&
                 !cliPaths.Contains(process.Path, StringComparer.OrdinalIgnoreCase)
@@ -63,13 +81,24 @@ public sealed class WindowsProcessInspector : IProcessInspector
     }
 
     /// <summary>True when <paramref name="process"/> is a Desktop executable or runs below one.</summary>
-    public static bool BelongsToDesktop(ProcessInfo process, IReadOnlyList<ProcessInfo> tree)
+    public static bool BelongsToDesktop(ProcessInfo process, IReadOnlyList<ProcessInfo> tree) =>
+        BelongsToDesktop(process, tree, ProcessSnapshot.IsWindowProgram);
+
+    internal static bool BelongsToDesktop(ProcessInfo process, IReadOnlyList<ProcessInfo> tree,
+        Func<string, bool> isWindowProgram)
     {
+        var cli = false;
         // Parent IDs can be reused and form a loop, so the walk is bounded by the tree size.
         for (var depth = 0; depth < tree.Count; depth++)
         {
-            if (IsClaudeName(process.Name) && IsClaudePath(process.Path)) return true;
+            if (IsClaudeName(process.Name))
+            {
+                if (IsClaudePath(process.Path)) return true;
+                cli = true;
+            }
             if (tree.FirstOrDefault(p => p.ProcessId == process.ParentProcessId) is not { } parent) return false;
+            // A CLI in the terminal of an editor opened from Desktop is a session of its own, as in FilterCliTree.
+            if (cli && IsOpenedProgram(parent.Name, parent.Path, isWindowProgram)) return false;
             process = parent;
         }
         return false;
@@ -86,7 +115,10 @@ public sealed class WindowsProcessInspector : IProcessInspector
 
     // Pin the process before checking the live owner and image. Never recursively kill a host
     // (or the Desktop it opened) when the other group is blocked.
-    public static bool TryTerminateOwned(ProcessInfo expected)
+    public static bool TryTerminateOwned(ProcessInfo expected) =>
+        TryStopOwned(expected, sessionId: null, force: true);
+
+    internal static bool TryStopOwned(ProcessInfo expected, int? sessionId, bool force)
     {
         if (expected.ProcessId <= 4 || expected.ProcessId == Environment.ProcessId || IsGuard(expected.Name) ||
             string.IsNullOrWhiteSpace(expected.Path) || string.IsNullOrWhiteSpace(expected.UserSid)) return false;
@@ -96,7 +128,9 @@ public sealed class WindowsProcessInspector : IProcessInspector
             if (current.User?.Value != expected.UserSid) return false;
             using var process = Process.GetProcessById(expected.ProcessId);
             _ = process.SafeHandle;
+            if (sessionId.HasValue && process.SessionId != sessionId.Value) return false;
             if (ProcessSnapshot.InspectProcess(expected.ProcessId) != (expected.Path, expected.UserSid)) return false;
+            if (!force) return process.CloseMainWindow();
             process.Kill();
             return true;
         }
@@ -122,7 +156,7 @@ public sealed class WindowsProcessInspector : IProcessInspector
         Func<int, (string Path, string Sid)> inspector,
         string currentSid,
         IReadOnlyList<string>? cliPaths = null,
-        bool includeT3Code = false, bool dedicated = false)
+        bool includeT3Code = false, bool dedicated = false, Func<string, bool>? isWindowProgram = null)
     {
         // An exiting process has no readable path. T3 Code starts many short CLI probes, and one
         // that is just exiting must not be reported as a running Desktop.
@@ -148,10 +182,11 @@ public sealed class WindowsProcessInspector : IProcessInspector
 
         var verifiedRootIds = new HashSet<int>();
         var inspectedCache = new Dictionary<int, (string Path, string Sid)>();
+        (string Path, string Sid) Inspect(int pid) =>
+            inspectedCache.TryGetValue(pid, out var known) ? known : inspectedCache[pid] = inspector(pid);
         foreach (var root in candidateRoots)
         {
-            var inspected = inspector(root.ProcessId);
-            inspectedCache[root.ProcessId] = inspected;
+            var inspected = Inspect(root.ProcessId);
             if (IsRoot(root, inspected.Path) &&
                 (string.IsNullOrEmpty(inspected.Sid) ||
                  string.IsNullOrEmpty(currentSid) ||
@@ -175,10 +210,11 @@ public sealed class WindowsProcessInspector : IProcessInspector
             {
                 // A shell tool can start a second Claude installation. Do not adopt
                 // that installation or its descendants into the dedicated account.
-                if (treeIds.Contains(entry.ParentProcessId) && !IsGuard(entry.Name) &&
+                if (treeIds.Contains(entry.ParentProcessId) && !treeIds.Contains(entry.ProcessId) && !IsGuard(entry.Name) &&
                     !(dedicated && IsClaudeName(entry.Name) && !verifiedRootIds.Contains(entry.ProcessId)) &&
-                    treeIds.Add(entry.ProcessId))
+                    !(isWindowProgram != null && IsOpenedProgram(entry.Name, Inspect(entry.ProcessId).Path, isWindowProgram)))
                 {
+                    treeIds.Add(entry.ProcessId);
                     changed = true;
                 }
             }
@@ -193,12 +229,7 @@ public sealed class WindowsProcessInspector : IProcessInspector
                 continue;
             }
 
-            if (!inspectedCache.TryGetValue(entry.ProcessId, out var inspected))
-            {
-                inspected = inspector(entry.ProcessId);
-                inspectedCache[entry.ProcessId] = inspected;
-            }
-
+            var inspected = Inspect(entry.ProcessId);
             if (string.IsNullOrEmpty(inspected.Sid) ||
                 string.IsNullOrEmpty(currentSid) ||
                 string.Equals(inspected.Sid, currentSid, StringComparison.OrdinalIgnoreCase))
@@ -429,6 +460,29 @@ internal static class ProcessSnapshot
         catch
         {
             return (string.Empty, string.Empty);
+        }
+    }
+
+    // Many processes can share an image. Reuse the answer only within one snapshot,
+    // since a later process may use a different executable at the same path.
+    internal static Func<string, bool> CreateWindowProgramLookup()
+    {
+        var images = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        return path => images.TryGetValue(path, out var known) ? known : images[path] = IsWindowProgram(path);
+    }
+
+    // The PE subsystem describes the image even when it has no visible window yet.
+    public static bool IsWindowProgram(string path)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var program = new PEReader(file);
+            return program.PEHeaders.PEHeader?.Subsystem == Subsystem.WindowsGui;
+        }
+        catch
+        {
+            return false;
         }
     }
 

@@ -96,6 +96,7 @@ var only = args is ["--only", var list] ? list.Split(',').ToHashSet() : null;
     (nameof(UiResponsivenessTests), UiResponsivenessTests.RunAsync),
     (nameof(DetectionEvidenceTests), DetectionEvidenceTests.RunAsync),
     (nameof(BlockDecisionTests), BlockDecisionTests.RunAsync),
+    (nameof(OpenedProgramTests), OpenedProgramTests.RunAsync),
     (nameof(DualProtectionTests), DualProtectionTests.RunAsync),
     (nameof(T3CodeSetupTests), T3CodeSetupTests.RunAsync),
     (nameof(ProtectionCoordinatorTests), ProtectionCoordinatorTests.RunAsync),

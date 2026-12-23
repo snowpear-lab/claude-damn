@@ -97,7 +97,9 @@ internal static class GatewayTests
             var commands = new List<string>();
             var context = new ClaudeDamnCliContext
             {
-                ConfigStore = store, Logger = new ClaudeDamnLogger(Path.Combine(folder.FullName, "cli.log")),
+                ConfigStore = store,
+                StateStore = new ClaudeDamnStateStore(Path.Combine(folder.FullName, "state.json")),
+                Logger = new ClaudeDamnLogger(Path.Combine(folder.FullName, "cli.log")),
                 Out = TextWriter.Null, Error = TextWriter.Null, ProcessInspector = new NoClaude(),
                 SendHelper = (cmd, _) =>
                 {
