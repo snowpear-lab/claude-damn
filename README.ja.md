@@ -4,7 +4,9 @@
 
 <h1>claude-damn</h1>
 
-<p><strong>Windows 向け Claude Desktop カーネル級ネットワークガード &amp; マルチアカウント隔離ワークベンチ</strong></p>
+<p><strong>Windows 向け Claude ネットワークガード &amp; マルチアカウント隔離ワークベンチ</strong></p>
+
+<p>Claude Desktop、Claude CLI、T3 Code の Claude を保護</p>
 
 <p>
   ネイティブ <code>.NET 8 / WPF</code> &middot; WFP <code>ALE_AUTH_CONNECT</code> ロック &middot; 24 項目リアルタイム診断 &middot; <code>A–D</code> アトミックアカウント隔離 &middot; GitHub Release OTA
@@ -26,27 +28,52 @@
 </p>
 
 <p>
+  <a href="#動作モード">動作モード</a> &middot;
   <a href="#主な機能">主な機能</a> &middot;
   <a href="#アーキテクチャ">アーキテクチャ</a> &middot;
   <a href="#24-項目チェックマトリクス">24 項目マトリクス</a> &middot;
   <a href="#クイックスタート">クイックスタート</a> &middot;
   <a href="#システムプロキシ併用-tun-専用モード">TUN 専用モード</a> &middot;
   <a href="#cli-リファレンス">CLI</a> &middot;
-  <a href="#ビルドテストと-ota-アップデート">ビルド・OTA</a>
+  <a href="#ビルドと-ota-アップデート">ビルド・OTA</a>
 </p>
+
+<a href="./assets/claude-damn-promo-web.mp4?raw=true"><img src="./assets/claude-damn-promo.webp" alt="claude-damn 紹介動画の抜粋：独立ゲートウェイ、異常時の遮断、テレメトリ遮断、IP スコア、T3 Code の設定" width="100%" /></a>
+
+<p><sub>音声なしの抜粋です。<a href="./assets/claude-damn-promo-web.mp4?raw=true">70 秒の完全版をダウンロード</a>（中国語字幕、音楽付き、1080p、9.9 MB）。画面のデータはサンプルです。</sub></p>
 
 </div>
 
 ---
 
 > [!NOTE]
-> **claude-damn** は `.NET 8 / WPF` で実装された Windows 向け Claude Desktop ネットワーク保護およびマルチアカウント隔離ワークベンチです。ネイティブ **Windows Filtering Platform (WFP)** アウトバウンド制御、Fail-Closed 緊急遮断、24 項目の環境診断マトリクス、`A–D` アトミックアカウント切替、SHA-256 検証付き GitHub Release OTA により、Claude Desktop（通常 EXE / MSIX 両対応）の実 IP・IPv6・DNS・ルート・WebRTC リークを徹底防御します。
+> **claude-damn** は `.NET 8 / WPF` で作られた Windows 用ツールです。Claude がプロキシを通らずに実 IP を公開してしまう事態を防ぎます。ネイティブ **Windows Filtering Platform (WFP)** で Claude の通信先を制限し、異常を検知するとすぐに遮断します。IPv6・DNS・ルート・WebRTC のリークも検査します。Claude Desktop（通常 EXE / MSIX）に対応し、独立ゲートウェイを有効にすると、別途インストールした Claude CLI と T3 Code も保護できます。Anthropic の公式製品ではありません。
+
+## 動作モード
+
+同時に使えるモードは 1 つです。初期状態は通常モードです。
+
+| モード | 向いている用途 | 他のアプリへの影響 | 有効にする方法 |
+| :--- | :--- | :--- | :--- |
+| [**独立ゲートウェイ**](#初回の使い方) | Claude だけを指定のプロキシに通す。Claude CLI や T3 Code も保護する | TUN を作成せず、システムのルート・プロキシ・DNS を変更しない | 「网络概览 → 流量路径」で「启用独立网关」をクリック |
+| [**通常モード**](#システムプロキシ併用-tun-専用モード) | Clash などの TUN をすでに使っている | システムプロキシは変更しない。タイムゾーン同期と Clash ルールの修復は他のアプリにも影響する | 初期モード。設定で WFP 厳格モードを有効にすることを推奨 |
+| **マネージドゲートウェイ** | Claude の TCP・UDP・DNS をまとめて SOCKS5 上流に送る | **システムの既定ルートと DNS を変更する** | `install-gateway.ps1` で上流を設定し、`gateway-start --system-tun` を実行 |
+
+アプリの画面とリンク先のガイドは中国語です。
 
 ## 主な機能
 
-[独立ゲートウェイ](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code)では、別途インストールした Claude CLI も保護できます。ヘルパーを更新して再起動し、ホームの T3 Code カードから T3 Code を起動してください。確認後、元の設定をバックアップして [Claude プロバイダーを自動設定](docs/Claude独立网关.md#自动配置-t3-code)します。あとは T3 Code で Claude にログインし、新しいセッションを開始します。Desktop と CLI は接続の検査、遮断、復旧を個別に行います。端末と T3 Code の Claude セッションは同じ CLI グループに属します。共通の出口ポリシーに違反した場合は両方が影響を受けます。
+**独立ゲートウェイ**　WFP は Claude からゲートウェイ専用ポートへの TCP 接続だけを許可します。UDP、QUIC、プロキシを使わない接続は遮断します。通信カードには、上り・下りの速度、接続、遅延、失敗がリアルタイムで表示されます。
 
-ホームでサービス別のテレメトリ接続数と端末別の遮断回数を確認できます。Desktop の Sentry 遮断、ゲートウェイでの Datadog・Segment・Statsig の遮断、CLI の利用統計とエラー報告の停止は個別に設定でき、初期状態ではすべてオフです。CLI の設定はリモートコントロールに影響する場合があります。T3 Code では、次に claude-damn から起動したときに `DISABLE_TELEMETRY=1` と `DISABLE_ERROR_REPORTING=1` が Claude プロバイダーに追加されます。その後、新しいセッションを開始してください。元に戻すには追加された 2 項目を手動で削除します。
+**直接接続の防止**　ローカルの上流を使う場合は、Clash のコントローラーが必要です。直接接続への切り替え、DIRECT を指すプロキシグループ、確認できない状態を検出すると、転送を止めて既存の接続を閉じます。ルールモードでは、判定できないルールがある場合も転送を止めます。
+
+**Claude CLI と T3 Code**　別途インストールした Claude CLI は、初期状態では保護されません。「网络概览」で T3 Code カードの歯車をクリックし、「Claude CLI 防护」をオンにすると接続できます。その後、端末では `claude-damn.Cli.exe claude` で起動してください。`claude` を直接実行すると通信できません。端末の `claude` でローカル API 中継を使い続ける場合は、先に「仅保护 T3 Code 专用程序」（T3 Code だけを保護）にチェックを入れてからオンにしてください。Desktop と CLI は、検査・遮断・復旧を個別に行います。共通の出口に異常があると両方に影響する場合があります。更新時はヘルパーも更新して再起動してください。
+
+**T3 Code の自動設定**　ホームから初めて T3 Code を起動すると、確認後に元の設定をバックアップし、Claude プロバイダーを自動設定します。専用の Claude プログラムが未ログインの場合は Claude の公式ログインを開き、ブラウザーでの認可後に T3 Code を開きます。
+
+**テレメトリの遮断**　設定の 1 つのスイッチで、Desktop のクラッシュ報告、分析サービス、Claude CLI の利用統計とエラー報告をまとめて管理します。初期状態はオフです。リモートコントロール、機能フラグ、診断に影響する場合があります。分析サービスの遮断は独立ゲートウェイモードだけが対象です。このモードでは、遮断したサービス、ドメイン、時刻、回数をホームで確認できます。
+
+**指定出口の検証**　任意の厳格な出口検証を有効にすると、25 項目めの必須チェック `claude-routing` が加わります。自分で用意したゲートウェイ証明サービスが必要です。通常のプロキシルールや IP プローブだけでは、実際の出口を証明できません。
 
 ### 1. カーネル級 2 層防御と Fail-Closed ゲート
 
@@ -61,7 +88,7 @@
 
 ### 2. 24 項目環境診断マトリクスと地域自動適応
 
-- **必須ハードチェック *(スキップ・格下げ不可)***：プロキシクライアント、VPN/TUN アダプタ、宛先別最適ルート (`default-route`)、出口 IP、IPv6 ルーティングテーブル (`::/0`・`2000::/3`・`64:ff9b::/96`) + 強制 IPv6 出口プローブ、管理者ヘルパー、ファイアウォール有効性、WFP 厳格モード、有効時の TCP-only ポリシー。
+- **必須ハードチェック *(通常モードではスキップ・格下げ不可)***：プロキシクライアント、VPN/TUN アダプタ、宛先別最適ルート (`default-route`)、出口 IP、IPv6 ルーティングテーブル (`::/0`・`2000::/3`・`64:ff9b::/96`) + 強制 IPv6 出口プローブ、管理者ヘルパー、ファイアウォール有効性、WFP 厳格モード、有効時の TCP-only ポリシー。独立ゲートウェイモードでは VPN/TUN アダプタを検査せず、ゲートウェイと出口を確認します。IPv6 の結果は参考表示です。
 - **最適ルート検証と証跡鮮度**：具体的な宛先ごとに Windows 最適ルートを取得し、分割デフォルトルートやより具体的な物理バイパスを検出（ループバック・プライベート・リンクローカル接続を除外しつつ `198.18.*` とパブリック宛先を検査し、ULA IPv6 のみの TUN による誤遮断を防止）。直結 TUN プローブは接続前にインターフェースを検証します。ネットワーク変化時はフル再検証し、同一アダプタの出口基準は最大 **60 秒** で更新。全 `Evidence` に `observed_at`・`cached`・`collection_state`・`collection_error` を記録し、取得失敗を正常扱いしません。
 - **ポリシー・任意チェック *(単項目再検証・項目別 `Skip`・`Warn` 格下げ対応)***：
   - Claude プロセスツリーとアクティブ接続監査（TCP `443` とループバックのみ許可）
@@ -70,9 +97,10 @@
   - ネイティブ UDP STUN + 内蔵 WebView2 ICE による 2 層 WebRTC リーク検査（`proxy` / `reject` ポリシー対応、確定した非 VPN グローバル IP リークは**格下げ不可**）
   - 出口タイムゾーン自動同期・終了時復元 + システム Locale + Claude `config.json` 言語検証
   - **ワンクリック地域再適応 (`set-region`)**：ノード切替後に出口国・タイムゾーン・Locale を再取得（`CN` 出口は拒否）しシステム時刻を同期
-  - Clash Verge / FlClash 動作モードおよびカーネル先頭 16 件の固定ルール監査（13 Claude ドメイン + 3 UDP 専用 STUN ポート、FlClash ローカルポート自動検出）
+  - Clash Verge / FlClash 動作モードおよびカーネル先頭の固定ルール監査。標準モードは 16 件（13 ドメイン + 3 UDP 専用 STUN ポート）、指定出口モードは 27 件（16 ドメイン + 8 ホスト + 3 STUN ポート）。カスタムドメインの分だけ増加。FlClash のローカルポートは自動検出
   - ASN ネットワーク種別監査 (`ipinfo.io` + `PeeringDB`) と Claude HTTPS 到達性検査
-  - プラグイン式 4 項目 IP レピュテーション検査（スコア・プロキシ判定・データセンター判定・ブラックリスト、HTTPS 専用 + `X-API-Key` + ローカル TTL キャッシュ）
+  - IP 品質スコア。リスクスコア、プロキシ判定、データセンター判定、ブラックリスト、不正利用・侵害、出口の安定性の 6 項目で採点し、最も深刻な問題で上限を決定。プロキシ・VPN・Tor・不正利用・ブラックリストに該当すると最高 20 点、データセンターは最高 50 点、住宅回線と確認できない場合は最高 80 点。スコアは参考値
+  - 初期設定では出口 IP を IPQuery、ProxyCheck、IPLocate に送信し、Spamhaus DROP リストはダウンロードしてローカルで照合。独自の HTTPS エンドポイントへの変更や無効化も可能
 
 ### 3. マルチアカウントのトランザクション隔離と暗号化スナップショット
 
@@ -109,11 +137,17 @@ flowchart TB
         WFP["WFP アウトバウンドロック (fwpuclnt.dll / ALE_AUTH_CONNECT)"]
         FW["Windows Firewall COM (緊急遮断 & TCP-only)"]
         Repair["プロセスツリー終了 / 時刻復元 / IPv6 / Clash 修復"]
+        Gateway["独立ゲートウェイ (127.0.0.1:37429)"]
     end
 
     subgraph Target["保護対象"]
-        Claude["Claude Desktop (EXE / MSIX, --no-proxy-server 起動)"]
+        Claude["Claude Desktop (EXE / MSIX)"]
+        ClaudeCli["Claude CLI / T3 Code (任意)"]
+    end
+
+    subgraph Exit["出口（モードによる）"]
         TUN["VPN / TUN 仮想インターフェース"]
+        Upstream["SOCKS5 上流（ローカルの Clash など）"]
     end
 
     App --> Engine
@@ -127,15 +161,24 @@ flowchart TB
     Pipe --> WFP
     Pipe --> FW
     Pipe --> Repair
+    Pipe --> Gateway
 
-    WFP -.->|"指定 TUN LUID のみ許可"| Claude
+    WFP -.->|"TUN またはゲートウェイのみ許可"| Claude
+    WFP -.-> ClaudeCli
     FW -.->|"緊急遮断 / UDP 遮断"| Claude
-    Claude -->|"TUN 専用通信"| TUN
+    Claude -->|"通常モード"| TUN
+    Claude -->|"独立ゲートウェイモード"| Gateway
+    ClaudeCli -->|"独立ゲートウェイモード"| Gateway
+    Gateway --> Upstream
 ```
+
+任意のマネージドゲートウェイは図に含めていません。
 
 ---
 
 ## 24 項目チェックマトリクス
+
+表は通常モードの内容です。独立ゲートウェイモードでは 3 番を検査せず、4 番でゲートウェイと出口を確認します。タイムゾーン、IPv6、IP 安定性、IP レピュテーションは参考表示となり、起動条件には影響しません。
 
 <details>
 <summary><strong>クリックして全 24 項目マトリクスを展開</strong></summary>
@@ -157,14 +200,14 @@ flowchart TB
 | 13 | `helper-service` | 管理者ヘルパー | 5 秒 | **必須** | ACL 制限付き名前付きパイプが正常応答 |
 | 14 | `wfp-policy` | WFP カーネルロック | 5 秒 | **必須** *(厳格時)* | 厳格モード有効時に `active`（`off`/`stale`/`unavailable` は遮断） |
 | 15 | `firewall-readiness` | ファイアウォール状態 | 5 秒 | **必須** | `BFE`/`MpsSvc` 正常、アクティブプロファイル有効、ローカルポリシー有効・読取可能 |
-| 16 | `clash-rules` | Clash 固定ルール | 30 分 / 手動 | 任意 | Rule モード時に先頭 16 ルール（13 ドメイン + 3 UDP STUN）とポリシーが整合 |
+| 16 | `clash-rules` | Clash 固定ルール | 30 分 / 手動 | 任意 | 統合後のドメイン一覧と 3 つの UDP STUN ポートが固定ルールと一致 |
 | 17 | `client-language` | クライアント言語 | 30 分 / 手動 | 任意 | Claude `config.json` の `locale` プレフィックスが目標と一致 (`Warn`) |
 | 18 | `asn` | ASN 種別 | 30 分 / 手動 | 任意 | `ipinfo.io` + `PeeringDB` が `Cable/DSL/ISP` と判定（その他は `Warn`） |
 | 19 | `claude-domains` | Claude HTTPS | 30 分 / 変化 | 任意 | 有効な数値応答（`2xx`/`3xx` 正常、API `401` 認証要、`403`/`429` は `Warn`） |
-| 20 | `ip-rep-score` | IP リスクスコア | 30 分 / 手動 | 任意 *(外部)* | HTTPS レピュテーション API のスコアが閾値未満 |
+| 20 | `ip-rep-score` | IP リスクスコア | 30 分 / 手動 | 任意 *(外部)* | リスクスコアが閾値（初期値 25）未満。IPQuery を ProxyCheck と IPLocate で相互確認。独自の HTTPS エンドポイントも指定可能 |
 | 21 | `ip-rep-proxy` | IP プロキシ判定 | 30 分 / 手動 | 任意 *(外部)* | 公開プロキシ / VPN / Tor のすべてが偽 |
-| 22 | `ip-rep-hosting` | IP データセンター判定 | 30 分 / 手動 | 任意 *(外部)* | ホスティング／データセンター IP でないこと |
-| 23 | `ip-rep-blacklist` | IP ブラックリスト | 30 分 / 手動 | 任意 *(外部)* | ブラックリスト一致件数が `0` |
+| 22 | `ip-rep-hosting` | IP データセンター判定 | 30 分 / 手動 | 任意 *(外部)* | ホスティング／データセンター IP でないこと（該当時は `Warn`、遮断なし） |
+| 23 | `ip-rep-blacklist` | IP ブラックリスト | 30 分 / 手動 | 任意 *(外部)* | Spamhaus DROP IPv4 リストとローカルで照合（該当時は `Warn`、遮断なし）。独自エンドポイントでは一致件数が `0` |
 | 24 | `tcp-only-policy` | Claude TCP-only | 5 秒 | **必須** *(有効時)* | 専用グループの全アウトバウンド UDP 遮断を検証（無効時は `Skip`） |
 
 </details>
@@ -197,6 +240,7 @@ flowchart TB
    Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
 3. 展開して `claude-damn.App.exe` を起動します（ログオン時自動起動タスクを登録する場合は `install.ps1` をご利用ください）。
+4. [初回の使い方](#初回の使い方)に従ってモードを選び、チェックを完了します。
 
 ### 方法 2：ソースからビルド・インストール
 
@@ -219,9 +263,22 @@ flowchart TB
 > [!TIP]
 > ウィンドウ右上の閉じるボタンはシステムトレイへの格納となります。元の Windows タイムゾーン復元、ファイアウォールルール清掃、WFP ロック解除を確実に行うには、トレイメニューの **「終了してタイムゾーンとネットワークポリシーを復元」** を選択してください。
 
+### 初回の使い方
+
+Claude だけを保護する場合は、独立ゲートウェイを推奨します。
+
+1. Claude を完全に終了し、Clash Verge または FlClash を起動しておきます。
+2. 「网络概览 → 流量路径」で「启用独立网关」をクリックし、上流アドレスを確認して管理者権限を許可します。自動検出に失敗した場合は「配置上游」からローカルの SOCKS5 ポートを入力します。
+3. 完全チェックに合格したら、「安全启动」で Claude Desktop を起動します。
+4. T3 Code も保護する場合は、ホームの「接入 T3 Code」または「启动 T3 Code」をクリックし、内容を確認します。
+
+TUN を使い続ける場合は [TUN 専用モード](#システムプロキシ併用-tun-専用モード)を参照してください。
+
 ---
 
 ## システムプロキシ併用 TUN 専用モード
+
+この節は通常モードの説明です。独立ゲートウェイモードでは代わりに `--proxy-server=http://127.0.0.1:37429` を渡します。
 
 claude-damn の「安全起動」およびアカウント切替後の自動起動では Electron の `--no-proxy-server` を付与し、Codex など他アプリにシステムプロキシを残したまま Claude Desktop のみ TUN 経由に限定できます。
 
@@ -239,7 +296,7 @@ claude-damn の「安全起動」およびアカウント切替後の自動起�
 
 | コマンド | 説明 |
 | :--- | :--- |
-| `check` / `checkdetail` | 全 24 項目チェックを実行（要約または詳細出力） |
+| `check` / `checkdetail` | 全 24 項目チェックを実行（要約または詳細出力）。指定出口モードでは `claude-routing` を追加 |
 | `check-item <check-id>` | 最小依存のみ更新する単項目再検証 |
 | `status` / `switch <A\|B\|C\|D> [--no-launch]` | 現在スロット表示・Fail-Closed アトミック切替 |
 | `set-region` | ノード切替後に出口国・タイムゾーン・Locale を再適応 |
@@ -249,6 +306,17 @@ claude-damn の「安全起動」およびアカウント切替後の自動起�
 | `rules-status` / `fingerprint` / `cli-info` | Clash 固定ルール・端末指紋・Claude Code CLI の読み取り専用診断 |
 | `open-safe <http(s)://url>` | 拡張機能・非プロキシ UDP を無効化した一時隔離ブラウザを起動 |
 | `diagnose-proxy [--proxy <url> \| --config <file.json>]` | 副作用なしの独立プロキシ通信診断（終了コード `0`/`1`/`2`） |
+| `gateway-start --claude-only` / `gateway-start --system-tun` | 独立ゲートウェイ、またはマネージドゲートウェイ（システムのルートと DNS を変更）を起動 |
+| `gateway-status` / `gateway-flow` | ゲートウェイの状態または通信データを表示 |
+| `gateway-stop` / `gateway-disable` | 遮断を維持したまま転送を停止、またはゲートウェイを無効にして通常モードに戻す |
+| `gateway-cli [on\|t3\|off\|status]` | すべての独立 CLI を保護、T3 Code 専用プログラムのみ保護、オフ、状態表示 |
+| `claude [引数...]` | 独立ゲートウェイの準備完了時に Claude CLI を起動し、その終了コードを返す |
+| `live-audit [--t3]` | 実際の経路とテレメトリを監査。`--t3` は T3 Code 専用プログラムの TCP 接続のみ確認 |
+| `privacy-audit` / `domain-audit` | ローカルのテレメトリ・プライバシー設定を確認、または Claude の各ドメインの到達性と出口を検査 |
+| `disconnect-test` / `wfp-loopback-test` | 切断時の判定をオフラインで模擬、または一時ルールで WFP の遮断を自己診断 |
+| `routing-preview [json]` / `routing-scope` | 指定出口の設定を事前確認、または保護範囲と出口証明の状態を表示 |
+| `routing-simulate <current.json> [proposed.json]` / `routing-acceptance <records.json>` | ルーティングルールをオフラインで比較、またはマスク済みの受入記録を検査 |
+| `network-history [1\|7\|30]` | 構造化されたネットワークイベント履歴を表示 |
 | `snapshot-export <A\|B\|C\|D> <file.csnap>` | `CSNAP001` 暗号化スナップショット出力 *（パスワードは stdin）* |
 | `snapshot-import <file.csnap> <A\|B\|C\|D>` | `CSNAP001` 暗号化スナップショット取込 *（パスワードは stdin）* |
 | `get-check-config` / `set-check-config '<json>'` | 検査設定の取得・更新（`tcpOnlyEnabled`・`disabled`・`webrtcPolicy`・`ipReputation` 等） |
@@ -256,14 +324,11 @@ claude-damn の「安全起動」およびアカウント切替後の自動起�
 
 ---
 
-## ビルド・テストと OTA アップデート
+## ビルドと OTA アップデート
 
-### ローカルビルドと回帰テスト
+### ローカルビルド
 
 ```powershell
-# コアおよび WPF/Dispatcher/パイプ回帰テスト実行
-dotnet run --project tests\claude-damn.Tests.csproj -c Release
-
 # 各プロジェクトのビルド
 dotnet build src\claude-damn.Core\claude-damn.Core.csproj -c Release
 dotnet build src\claude-damn.Helper\claude-damn.Helper.csproj -c Release
@@ -274,7 +339,7 @@ dotnet build src\claude-damn.Cli\claude-damn.Cli.csproj -c Release
 node --check src\claude-damn.App\web\webrtc\leak-check.js
 ```
 
-テスト・JS 構文検証・PowerShell UTF-8 BOM/AST 検証・共有ランタイム発行（`publish\win-x64`、約 **164 MB**）を一括実行：
+JS 構文検証・PowerShell UTF-8 BOM/AST 検証・共有ランタイム発行（`publish\win-x64`、約 **180 MB**）を一括実行：
 
 ```powershell
 .\build.ps1
@@ -308,11 +373,13 @@ claude-damn/
 │   ├── claude-damn.Core/     # 24 項目エンジン・WFP/ルート検証・A–D アカウント・CSNAP001・OTA
 │   ├── claude-damn.Helper/   # 管理者名前付きパイプサービス (WFP / Firewall COM / 修復)
 │   └── claude-damn.Cli/      # コア共有 CLI ツール
-├── tests/                              # 回帰テストスイート (STA/Dispatcher・仮想ネットワーク/FW/パイプ)
-├── docs/                               # 技術評価・受入仕様ドキュメント
+├── assets/                             # README 用の紹介動画とプレビュー
 ├── .github/workflows/                  # CI (claude-damn-ci.yml) および Release (claude-damn-release.yml)
 ├── build.ps1                           # 統合検証・共有ランタイムビルドスクリプト
+├── build-ota.ps1                       # 標準版・旧版互換パッケージの作成スクリプト
 ├── install.ps1                         # 管理者インストーラ / クリーンアンインストーラ
+├── install-gateway.ps1                 # ゲートウェイ上流の設定・マネージド版の導入スクリプト
+├── prepare-t3-code.ps1                 # T3 Code 専用 Claude プログラムの準備スクリプト
 ├── apply-update.ps1                    # SHA-256 検証付き OTA 更新スクリプト (UTF-8 BOM)
 └── THIRD_PARTY_NOTICES.md              # サードパーティライセンス表記
 ```
@@ -322,8 +389,7 @@ claude-damn/
 ## ドキュメント・参考プロジェクト・謝辞
 
 ### ドキュメント
-- **全機能一覧・クイックスタートガイド（中国語）**：[`docs/使用指南.md`](./docs/使用指南.md)
-- **技術評価ドキュメント（中国語）**：[`docs/评测文档.md`](./docs/评测文档.md)
+- **リリースノート（中国語）**：[GitHub Releases](https://github.com/snowpear-lab/claude-damn/releases)
 - **サードパーティライセンス表記**：[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)
 
 ### 参考プロジェクト・謝辞

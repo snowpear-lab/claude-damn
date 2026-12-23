@@ -4,7 +4,9 @@
 
 <h1>claude-damn</h1>
 
-<p><strong>Kernel-Level Network Protection &amp; Multi-Account Isolation Workbench for Claude Desktop on Windows</strong></p>
+<p><strong>Network Protection &amp; Multi-Account Isolation for Claude on Windows</strong></p>
+
+<p>Protects Claude Desktop, Claude CLI, and Claude in T3 Code</p>
 
 <p>
   Native <code>.NET 8 / WPF</code> &middot; WFP <code>ALE_AUTH_CONNECT</code> Lock &middot; 24-Point Verification Matrix &middot; Atomic <code>A–D</code> Account Slots &middot; GitHub Release OTA
@@ -26,27 +28,52 @@
 </p>
 
 <p>
+  <a href="#operating-modes">Modes</a> &middot;
   <a href="#key-capabilities">Capabilities</a> &middot;
   <a href="#architecture">Architecture</a> &middot;
   <a href="#24-point-check-matrix">24-Point Matrix</a> &middot;
   <a href="#quick-start">Quick Start</a> &middot;
   <a href="#tun-only-mode-alongside-system-proxy">TUN-Only Mode</a> &middot;
   <a href="#cli-reference">CLI</a> &middot;
-  <a href="#build-test--ota-updates">Build &amp; OTA</a>
+  <a href="#build--ota-updates">Build &amp; OTA</a>
 </p>
+
+<a href="./assets/claude-damn-promo-web.mp4?raw=true"><img src="./assets/claude-damn-promo.webp" alt="claude-damn promo clip: independent gateway, blocking on faults, telemetry blocking, IP scoring, and T3 Code setup" width="100%" /></a>
+
+<p><sub>Silent preview. <a href="./assets/claude-damn-promo-web.mp4?raw=true">Download the full 70-second video</a> (Chinese captions, music, 1080p, 9.9 MB). The interface shows simulated data.</sub></p>
 
 </div>
 
 ---
 
 > [!NOTE]
-> **claude-damn** provides network protection and multi-account management for Claude Desktop on Windows. It uses `.NET 8` and `WPF`. It protects **Claude Desktop** (both classic EXE and MSIX builds) against real-IP, IPv6, DNS, route, and WebRTC leaks through kernel-level **Windows Filtering Platform (WFP)** rules, Fail-Closed firewall emergency kill-switches, a 24-point live inspection matrix, atomic `A–D` account isolation, and SHA-256 verified GitHub Release OTA updates.
+> **claude-damn** is a Windows tool built with `.NET 8` and `WPF` that keeps Claude from bypassing your proxy and exposing your real IP. It restricts Claude's connections with native **Windows Filtering Platform (WFP)** outbound rules, blocks Claude as soon as it detects a fault, and checks for IPv6, DNS, route, and WebRTC leaks. It supports Claude Desktop (classic EXE and MSIX). With the independent gateway on, it can also protect a standalone Claude CLI and T3 Code. This is not an official Anthropic product.
+
+## Operating Modes
+
+Only one mode runs at a time. Normal mode is the default.
+
+| Mode | Best for | Effect on other apps | How to turn it on |
+| :--- | :--- | :--- | :--- |
+| [**Independent gateway**](#first-use) | Sending only Claude through a chosen proxy, or protecting Claude CLI and T3 Code | No TUN. System routes, proxy, and DNS stay unchanged | Network overview (网络概览) → Traffic path (流量路径) → 启用独立网关 |
+| [**Normal mode**](#tun-only-mode-alongside-system-proxy) | Setups that already use a TUN from Clash or a similar client | System proxy stays unchanged. Timezone sync and Clash rule repair affect other apps | On by default. Turn on WFP strict mode in Settings |
+| **Managed gateway** | Sending Claude's TCP, UDP, and DNS to one SOCKS5 upstream | **Changes the system default route and DNS** | Set the upstream with `install-gateway.ps1`, then run `gateway-start --system-tun` |
+
+The app interface and the linked guides are in Chinese.
 
 ## Key Capabilities
 
-The [independent gateway](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code) can also protect standalone Claude CLI sessions. Update and restart the Helper, then start T3 Code from its card. After you confirm, claude-damn backs up the T3 Code settings and [configures the Claude providers](docs/Claude独立网关.md#自动配置-t3-code). Sign in to Claude in T3 Code and start a new session. Desktop and the CLI have separate connection checks, blocks and recovery controls. Terminal and T3 Code Claude sessions form one CLI group. A shared exit policy failure can affect both groups.
+**Independent gateway** — WFP allows Claude to reach only the gateway port over TCP. UDP, QUIC, and connections that skip the proxy are blocked. The traffic card shows live upload and download rates, connections, latency, and failures.
 
-The traffic panel shows telemetry connections by service and gateway blocks by client. Desktop Sentry blocking, gateway blocking for Datadog, Segment and Statsig, and the CLI opt-out for usage and error reporting are separate and off by default. The CLI option can affect Remote Control. T3 Code gets `DISABLE_TELEMETRY=1` and `DISABLE_ERROR_REPORTING=1` in its Claude providers the next time you start it from claude-damn. Start a new session afterwards. Remove those entries by hand to undo the change.
+**Direct-connection guard** — For a local upstream, the gateway needs a working Clash controller. It pauses forwarding and closes existing connections if Clash switches to direct mode, a proxy group points to DIRECT, or the state cannot be verified. In rule mode, it also pauses at any rule it cannot evaluate.
+
+**Claude CLI and T3 Code** — A standalone Claude CLI is not protected by default. To add it, click the gear on the T3 Code card in Network overview (网络概览) and turn on 「Claude CLI 防护」. After that, start the CLI in a terminal with `claude-damn.Cli.exe claude`, because plain `claude` loses its connection. If your terminal `claude` must keep using a local API relay, tick 「仅保护 T3 Code 专用程序」 (protect T3 Code only) before you turn protection on. Desktop and the CLI are checked, blocked, and recovered separately. A shared exit fault can affect both. Update and restart the Helper when you upgrade.
+
+**T3 Code setup** — When you first start T3 Code from the home page, claude-damn asks for confirmation, backs up the settings, and configures the Claude providers. If the dedicated Claude program is not signed in, it opens the official Claude sign-in. T3 Code opens after you authorize in the browser.
+
+**Telemetry blocking** — One switch in Settings covers Desktop crash reports, analytics services, and Claude CLI usage and error reporting. It is off by default and can affect Remote Control, feature flags, and diagnostics. Analytics services are blocked only in independent gateway mode, where the home page also lists each blocked service, domain, time, and count.
+
+**Verified exit** — Optional strict exit verification adds a 25th hard check, `claude-routing`. It needs a controlled gateway attestation service that you deploy yourself. Ordinary proxy rules and IP probes cannot prove the actual public exit on their own.
 
 ### 1. Kernel-Level Dual-Layer Defense & Fail-Closed Gate
 
@@ -61,7 +88,7 @@ The traffic panel shows telemetry connections by service and gateway blocks by c
 
 ### 2. 24-Point Inspection Matrix & Region Auto-Adaptation
 
-- **Hard Checks *(Never Skippable or Downgradable)***: Proxy client, VPN/TUN adapter, per-target Windows best route (`default-route`), egress IP, IPv6 active routing table (`::/0`, `2000::/3`, `64:ff9b::/96`) + forced IPv6 egress probe, elevated Helper service, firewall policy readiness, WFP strict mode, and TCP-only policy (when enabled).
+- **Hard Checks *(Never Skippable or Downgradable in Normal Mode)***: Proxy client, VPN/TUN adapter, per-target Windows best route (`default-route`), egress IP, IPv6 active routing table (`::/0`, `2000::/3`, `64:ff9b::/96`) + forced IPv6 egress probe, elevated Helper service, firewall policy readiness, WFP strict mode, and TCP-only policy (when enabled). Independent gateway mode skips the VPN/TUN adapter check, verifies the gateway and its exit instead, and treats IPv6 results as advisory.
 - **Route Verification & Evidence Freshness**: Resolves exact Windows best routes for specific probe targets and active Claude connections to catch split default routes and more-specific physical bypasses (excluding loopback/private/link-local connections while enforcing `198.18.*` and public destinations, and avoiding false positives on ULA-only IPv6 TUNs); direct TUN HTTP probes verify the egress interface prior to connecting. Network context changes trigger full re-checks; same-adapter egress baselines refresh at most every **60 s**. Every `Evidence` payload records `observed_at`, `cached`, `collection_state`, and `collection_error`—collection failures or empty readouts never fake green.
 - **Policy & Optional Checks *(True Single-Item Recheck, Per-Item `Skip`, Optional `Warn` Downgrade)***:
   - Claude process tree & active dual-stack connections (allows TCP `443` and loopback; flags non-443 remote ports)
@@ -70,9 +97,10 @@ The traffic panel shows telemetry connections by service and gateway blocks by c
   - Dual-layer WebRTC leak detection: native UDP STUN (`stun.cloudflare.com`, `stun.l.google.com`, `stun.miwifi.com`, `stun.chat.bilibili.com`) + embedded WebView2 browser ICE (`proxy` / `reject` policies; confirmed non-VPN public IP leaks are **never** downgraded)
   - Automatic exit timezone sync & restore on exit + system locale + Claude `config.json` language audit
   - **One-Click Region Re-Adaptation (`set-region`)**: Re-detects egress country, timezone, and expected locale after switching proxy nodes (rejects `CN` exits) and syncs the Windows timezone
-  - Clash Verge / FlClash runtime mode & top-16 pinned kernel rules audit (13 Claude domains + 3 UDP-only STUN ports; FlClash auto-discovers local controller ports)
+  - Clash Verge / FlClash runtime mode & pinned kernel rules audit. Standard mode uses 16 rules (13 domain suffixes + 3 UDP-only STUN ports). Strict exit mode uses 27 (16 suffixes + 8 hosts + 3 STUN ports). Custom domains add to the count. FlClash controller ports are discovered automatically
   - Egress ASN network classification (`ipinfo.io` + `PeeringDB`) & Claude HTTPS ecosystem reachability
-  - 4 pluggable IP reputation checks (`ip-rep-score`, `ip-rep-proxy`, `ip-rep-hosting`, `ip-rep-blacklist`) via HTTPS-only custom endpoints (`{ip}` template or `?ip=`, `X-API-Key` header, local TTL cache)
+  - IP quality score from six items: risk score, proxy flags, hosting, blacklist, abuse or compromise, and exit stability. The worst finding caps the total: 20 for a proxy, VPN, Tor, abuse, or blacklist hit, 50 for a hosting address, and 80 when residential status is unconfirmed. The score is only a reference
+  - By default, the exit IP is sent to IPQuery, ProxyCheck, and IPLocate, and the Spamhaus DROP list is downloaded and matched locally. You can use a custom HTTPS endpoint or turn the lookup off.
 
 ### 3. Multi-Account Atomic Isolation & Encrypted Snapshots
 
@@ -109,11 +137,17 @@ flowchart TB
         WFP["WFP Outbound Lock (fwpuclnt.dll / ALE_AUTH_CONNECT)"]
         FW["Windows Firewall COM (Emergency Block & TCP-Only)"]
         Repair["Process Tree Kill / Timezone / IPv6 / Clash Repair"]
+        Gateway["Independent Gateway (127.0.0.1:37429)"]
     end
 
-    subgraph Target["Protected Target"]
-        Claude["Claude Desktop (EXE / MSIX) launched with --no-proxy-server"]
+    subgraph Target["Protected Targets"]
+        Claude["Claude Desktop (EXE / MSIX)"]
+        ClaudeCli["Claude CLI / T3 Code (Optional)"]
+    end
+
+    subgraph Exit["Egress (Depends on Mode)"]
         TUN["VPN / TUN Interface (Fake-IP / Split Route)"]
+        Upstream["SOCKS5 Upstream (e.g. Local Clash)"]
     end
 
     App --> Engine
@@ -127,15 +161,24 @@ flowchart TB
     Pipe --> WFP
     Pipe --> FW
     Pipe --> Repair
+    Pipe --> Gateway
 
-    WFP -.->|"Allow TUN LUID only"| Claude
+    WFP -.->|"Allow TUN or gateway port only"| Claude
+    WFP -.-> ClaudeCli
     FW -.->|"Emergency / UDP Block"| Claude
-    Claude -->|"TUN-only Egress"| TUN
+    Claude -->|"Normal mode"| TUN
+    Claude -->|"Independent gateway mode"| Gateway
+    ClaudeCli -->|"Independent gateway mode"| Gateway
+    Gateway --> Upstream
 ```
+
+The optional managed gateway is not shown.
 
 ---
 
 ## 24-Point Check Matrix
+
+The table describes normal mode. Independent gateway mode skips check 3 and uses check 4 to verify the gateway and its exit. Timezone, IPv6, exit stability, and IP reputation become advisory and do not affect launch.
 
 <details>
 <summary><strong>Click to expand the complete 24-point check matrix</strong></summary>
@@ -157,14 +200,14 @@ flowchart TB
 | 13 | `helper-service` | Elevated Helper | 5 s | **Hard** | ACL-restricted named pipe responds with valid status |
 | 14 | `wfp-policy` | WFP Outbound Lock | 5 s | **Hard** *(Strict)* | `active` when WFP strict mode is enabled (`off`/`stale`/`unavailable` blocks) |
 | 15 | `firewall-readiness` | Firewall Readiness | 5 s | **Hard** | `BFE`/`MpsSvc` healthy, active profile enabled, local policy effective, rules readable |
-| 16 | `clash-rules` | Clash Pinned Rules | 30 min / Manual | Optional | Top-16 kernel rules match 13 Claude domains + 3 UDP STUN rules in Rule mode |
+| 16 | `clash-rules` | Clash Pinned Rules | 30 min / Manual | Optional | Pinned kernel rules match the merged domain list + 3 UDP STUN ports |
 | 17 | `client-language` | Client Language | 30 min / Manual | Optional | Claude `config.json` `locale` prefix matches target (`Warn`) |
 | 18 | `asn` | ASN Network Type | 30 min / Manual | Optional | `ipinfo.io` + `PeeringDB` classify exit as `Cable/DSL/ISP` (`Warn` otherwise) |
 | 19 | `claude-domains` | Claude HTTPS | 30 min / Context | Optional | Valid HTTP numeric response (`2xx`/`3xx` normal; expected API `401` auth-required; `403`/`429` `Warn`) |
-| 20 | `ip-rep-score` | IP Risk Score | 30 min / Manual | Optional *(Pluggable)* | Custom HTTPS reputation score below threshold |
+| 20 | `ip-rep-score` | IP Risk Score | 30 min / Manual | Optional *(Pluggable)* | Risk score below the threshold (25 by default). Uses IPQuery, cross-checked with ProxyCheck and IPLocate, or a custom HTTPS endpoint |
 | 21 | `ip-rep-proxy` | IP Proxy Flags | 30 min / Manual | Optional *(Pluggable)* | Public proxy, VPN, and Tor flags all false |
-| 22 | `ip-rep-hosting` | IP Hosting Flag | 30 min / Manual | Optional *(Pluggable)* | Non-datacenter/hosting IP |
-| 23 | `ip-rep-blacklist` | IP Blacklist | 30 min / Manual | Optional *(Pluggable)* | Blacklist hit count is `0` |
+| 22 | `ip-rep-hosting` | IP Hosting Flag | 30 min / Manual | Optional *(Pluggable)* | Non-datacenter/hosting IP (a hit is `Warn`, non-blocking) |
+| 23 | `ip-rep-blacklist` | IP Blacklist | 30 min / Manual | Optional *(Pluggable)* | No match in the Spamhaus DROP IPv4 list, checked locally (a hit is `Warn`, non-blocking). Custom endpoints must report `0` hits |
 | 24 | `tcp-only-policy` | Claude TCP-Only | 5 s | **Hard** *(When On)* | Dedicated UDP-block rule group verified for current-user Claude EXE/MSIX (`Skip` when off) |
 
 </details>
@@ -197,6 +240,7 @@ flowchart TB
    Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
 3. Extract to your preferred directory and launch `claude-damn.App.exe` (or run `install.ps1` from source to register auto-start scheduled tasks).
+4. Pick a mode and finish the checks as described in [First Use](#first-use).
 
 ### Option 2: Build & Install from Source
 
@@ -219,9 +263,22 @@ Run in an **Administrator PowerShell**:
 > [!TIP]
 > Clicking the window close button (`×`) minimizes **claude-damn** to the system tray. To cleanly restore your original Windows timezone, remove managed firewall rules, and tear down the WFP outbound lock, select **"Exit & Restore Timezone and Network Policy"** from the tray menu.
 
+### First Use
+
+To protect only Claude, use the independent gateway:
+
+1. Quit Claude completely and keep Clash Verge or FlClash running.
+2. On the Network overview page (网络概览), find Traffic path (流量路径) and click 启用独立网关. Confirm the upstream address and approve the administrator prompt. If detection fails, click 配置上游 and enter your local SOCKS5 port.
+3. Wait for the full check to pass, then click 安全启动 (Safe Launch) to open Claude Desktop.
+4. To protect T3 Code, click 接入 T3 Code or 启动 T3 Code on the home page and confirm.
+
+To stay on TUN, see [TUN-Only Mode](#tun-only-mode-alongside-system-proxy).
+
 ---
 
 ## TUN-Only Mode Alongside System Proxy
+
+This section applies to normal mode. Independent gateway mode passes `--proxy-server=http://127.0.0.1:37429` instead.
 
 **claude-damn** lets Claude Desktop route exclusively through your VPN/TUN interface while other tools (such as Codex or browsers) continue using the Windows system proxy untouched:
 
@@ -239,7 +296,7 @@ Run in an **Administrator PowerShell**:
 
 | Command | Description |
 | :--- | :--- |
-| `check` / `checkdetail` | Run the full 24-point check (`OK`/`FAIL` summary or line-by-line detail) |
+| `check` / `checkdetail` | Run the full 24-point check (`OK`/`FAIL` summary or line-by-line detail). Strict exit mode adds `claude-routing` |
 | `check-item <check-id>` | True single-item recheck with minimal dependency refresh |
 | `status` / `switch <A\|B\|C\|D> [--no-launch]` | Show active slot or perform Fail-Closed atomic account switch |
 | `set-region` | Re-detect exit country/timezone/locale after switching proxy nodes |
@@ -249,6 +306,17 @@ Run in an **Administrator PowerShell**:
 | `rules-status` / `fingerprint` / `cli-info` | Inspect Clash pinned rules, device fingerprint, and Claude Code CLI environment |
 | `open-safe <http(s)://url>` | Open a URL in an ephemeral WebRTC-hardened browser profile |
 | `diagnose-proxy [--proxy <url> \| --config <file.json>]` | Zero-side-effect standalone proxy transport test (exit codes `0`/`1`/`2`) |
+| `gateway-start --claude-only` / `gateway-start --system-tun` | Start the independent gateway, or the managed gateway (changes system routes and DNS) |
+| `gateway-status` / `gateway-flow` | Show gateway status or traffic data |
+| `gateway-stop` / `gateway-disable` | Stop forwarding but keep blocking, or turn the gateway off and return to normal mode |
+| `gateway-cli [on\|t3\|off\|status]` | Protect every standalone Claude CLI, protect only the T3 Code copy, turn protection off, or show status |
+| `claude [args...]` | Start the standalone Claude CLI once the independent gateway is ready, and return its exit code |
+| `live-audit [--t3]` | Audit live routes and telemetry. `--t3` checks only the TCP connections of the T3 Code copy |
+| `privacy-audit` / `domain-audit` | Check local telemetry and privacy settings, or test each Claude domain for reachability and exit |
+| `disconnect-test` / `wfp-loopback-test` | Simulate disconnect decisions offline, or self-test WFP blocking with temporary rules |
+| `routing-preview [json]` / `routing-scope` | Preview strict exit settings, or show the protected scope and exit proof status |
+| `routing-simulate <current.json> [proposed.json]` / `routing-acceptance <records.json>` | Compare routing rules offline, or check redacted acceptance records |
+| `network-history [1\|7\|30]` | Read structured network event history |
 | `snapshot-export <A\|B\|C\|D> <file.csnap>` | Export encrypted `CSNAP001` snapshot *(password via stdin)* |
 | `snapshot-import <file.csnap> <A\|B\|C\|D>` | Import encrypted `CSNAP001` snapshot *(password via stdin)* |
 | `get-check-config` / `set-check-config '<json>'` | Read or patch check configuration (`tcpOnlyEnabled`, `disabled`, `webrtcPolicy`, `ipReputation`, etc.) |
@@ -256,14 +324,11 @@ Run in an **Administrator PowerShell**:
 
 ---
 
-## Build, Test & OTA Updates
+## Build & OTA Updates
 
-### Local Build & Regression Suite
+### Local Build
 
 ```powershell
-# Run core & WPF/Dispatcher/named-pipe regression tests
-dotnet run --project tests\claude-damn.Tests.csproj -c Release
-
 # Build individual projects
 dotnet build src\claude-damn.Core\claude-damn.Core.csproj -c Release
 dotnet build src\claude-damn.Helper\claude-damn.Helper.csproj -c Release
@@ -274,7 +339,7 @@ dotnet build src\claude-damn.Cli\claude-damn.Cli.csproj -c Release
 node --check src\claude-damn.App\web\webrtc\leak-check.js
 ```
 
-Run the full release pipeline (builds, regression tests, JS syntax check, PowerShell UTF-8 BOM/AST validation, and shared-runtime publish to `publish\win-x64` at ~164 MB):
+Run the full release pipeline (builds, JS syntax check, PowerShell UTF-8 BOM/AST validation, and shared-runtime publish to `publish\win-x64` at ~180 MB):
 
 ```powershell
 .\build.ps1
@@ -286,8 +351,6 @@ For local development, launch the elevated Helper before starting the WPF app:
 dotnet run --project src\claude-damn.Helper\claude-damn.Helper.csproj
 dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 ```
-
-*Regression tests include STA / WPF Dispatcher responsiveness checks (ensuring full, light, and single-item checks never freeze UI input and WebView2 stays on the UI thread) as well as isolated random-pipe Clash TUN diagnostic tests that touch no real proxy or system settings.*
 
 ### GitHub Release OTA Updates
 
@@ -310,11 +373,13 @@ claude-damn/
 │   ├── claude-damn.Core/     # 24-point check engine, WFP/route/probe logic, A–D slots, CSNAP001, OTA
 │   ├── claude-damn.Helper/   # Elevated named-pipe service (WFP, Firewall COM, TCP-only, repairs)
 │   └── claude-damn.Cli/      # Headless CLI reusing Core
-├── tests/                              # Regression suite (STA/Dispatcher, synthetic network/firewall/pipe tests)
-├── docs/                               # Technical evaluation & acceptance documentation
+├── assets/                             # Promo video & preview used by the README
 ├── .github/workflows/                  # CI (claude-damn-ci.yml) & tag-driven Release (claude-damn-release.yml)
 ├── build.ps1                           # Full validation & shared-runtime publish script
+├── build-ota.ps1                       # Packages standard & legacy-compatible releases
 ├── install.ps1                         # Elevated installer / clean uninstaller
+├── install-gateway.ps1                 # Gateway upstream setup & managed gateway installer
+├── prepare-t3-code.ps1                 # Prepares the dedicated Claude copy for T3 Code
 ├── apply-update.ps1                    # Verified OTA swap & rollback script (UTF-8 BOM)
 └── THIRD_PARTY_NOTICES.md              # Third-party component attributions
 ```
@@ -324,8 +389,7 @@ claude-damn/
 ## Documentation, References & Acknowledgments
 
 ### Project Documentation
-- **Full Feature Inventory & Quick-Start Guide (Chinese)**: [`docs/使用指南.md`](./docs/使用指南.md)
-- **Evaluation & Architecture Specification**: [`docs/评测文档.md`](./docs/评测文档.md)
+- **Release Notes (Chinese)**: [GitHub Releases](https://github.com/snowpear-lab/claude-damn/releases)
 - **Third-Party Notices**: [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)
 
 ### Reference Projects & Acknowledgments

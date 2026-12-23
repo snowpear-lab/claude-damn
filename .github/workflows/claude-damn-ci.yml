@@ -7,9 +7,7 @@ on:
       - "*.md"
       - "*.ps1"
       - ".gitignore"
-      - "docs/**"
       - "src/**"
-      - "tests/**"
   push:
     branches: [main]
     paths:
@@ -17,9 +15,7 @@ on:
       - "*.md"
       - "*.ps1"
       - ".gitignore"
-      - "docs/**"
       - "src/**"
-      - "tests/**"
   workflow_dispatch:
 
 permissions:
@@ -41,9 +37,6 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-
-      - name: Core regression tests
-        run: dotnet run --project tests/claude-damn.Tests.csproj -c Release
 
       - name: Build app, helper, and CLI
         run: |

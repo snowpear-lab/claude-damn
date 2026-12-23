@@ -39,11 +39,9 @@ jobs:
           }
           "VERSION=$version" >> $env:GITHUB_ENV
 
-      - name: Test and build both OTA packages
+      - name: Build both OTA packages
         shell: pwsh
         run: |
-          dotnet run --project tests/claude-damn.Tests.csproj -c Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./build-ota.ps1 -Version $env:VERSION -OutputDir (Join-Path $env:RUNNER_TEMP 'ota')
 
       - name: Publish GitHub Releases

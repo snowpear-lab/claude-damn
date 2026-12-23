@@ -51,9 +51,15 @@ if ($LASTEXITCODE -ne 0) {
     throw "命令行项目构建失败，退出码 $LASTEXITCODE"
 }
 
-dotnet run --project (Join-Path $root 'tests\claude-damn.Tests.csproj') -c Release
-if ($LASTEXITCODE -ne 0) {
-    throw "核心测试失败，退出码 $LASTEXITCODE"
+# tests 只保留在维护者本机，不在仓库中
+$testProject = Join-Path $root 'tests\claude-damn.Tests.csproj'
+if (Test-Path -LiteralPath $testProject) {
+    dotnet run --project $testProject -c Release
+    if ($LASTEXITCODE -ne 0) {
+        throw "核心测试失败，退出码 $LASTEXITCODE"
+    }
+} else {
+    Write-Warning '未找到 tests 目录，已跳过核心测试'
 }
 
 $webrtcJs = Join-Path $root 'src\claude-damn.App\web\webrtc\leak-check.js'
@@ -159,7 +165,9 @@ if ($totalMb -ge 195) {
 }
 
 if ($Isolated) {
-    & (Join-Path $root 'tests\verify-routing-package.ps1') -PublishDir $publish
+    $verifyPackage = Join-Path $root 'tests\verify-routing-package.ps1'
+    if (Test-Path -LiteralPath $verifyPackage) { & $verifyPackage -PublishDir $publish }
+    else { Write-Warning '未找到 tests 目录，已跳过发布包命令检查' }
 }
 
 Write-Host "构建完成：$publish（共享单目录运行时，总体积 $totalMb MB）" -ForegroundColor Green

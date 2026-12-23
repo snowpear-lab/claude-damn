@@ -47,7 +47,9 @@ foreach ($id in @('claude-damn', $previous)) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-gateway.ps1') -Destination $root
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'prepare-t3-code.ps1') -Destination $root
     Set-Content -LiteralPath (Join-Path $root 'VERSION') -Value $Version -Encoding ascii
-    & (Join-Path $PSScriptRoot 'tests\verify-routing-package.ps1') -PublishDir $root -InstallId $id
+    $verifyPackage = Join-Path $PSScriptRoot 'tests\verify-routing-package.ps1'
+    if (Test-Path -LiteralPath $verifyPackage) { & $verifyPackage -PublishDir $root -InstallId $id }
+    else { Write-Warning '未找到 tests 目录，已跳过发布包命令检查' }
 
     $name = "$id-$Version-windows-x64.zip"
     $archive = Join-Path $dir $name

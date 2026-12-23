@@ -4,7 +4,9 @@
 
 <h1>claude-damn</h1>
 
-<p><strong>Windows 平台 Claude Desktop 内核级网络守护与多账号安全隔离工作台</strong></p>
+<p><strong>Windows 上的 Claude 网络守护与多账号隔离工作台</strong></p>
+
+<p>保护 Claude Desktop、Claude CLI 和 T3 Code 中的 Claude</p>
 
 <p>
   原生 <code>.NET 8 / WPF</code> &middot; WFP <code>ALE_AUTH_CONNECT</code> 内核锁 &middot; 24 项实时环境体检矩阵（严格出口模式 25 项） &middot; <code>A–D</code> 原子账号隔离 &middot; GitHub Release OTA
@@ -26,35 +28,50 @@
 </p>
 
 <p>
+  <a href="#工作模式">工作模式</a> &middot;
   <a href="#核心能力">核心能力</a> &middot;
   <a href="#系统架构">系统架构</a> &middot;
   <a href="#24-项环境体检矩阵">24 项体检矩阵</a> &middot;
   <a href="#快速开始">快速开始</a> &middot;
   <a href="#claude-仅走-tun同时保留系统代理">仅走 TUN</a> &middot;
   <a href="#cli-命令行参考">CLI 参考</a> &middot;
-  <a href="#构建测试与-ota-更新">构建与更新</a>
+  <a href="#构建与-ota-更新">构建与更新</a>
 </p>
+
+<a href="./assets/claude-damn-promo-web.mp4?raw=true"><img src="./assets/claude-damn-promo.webp" alt="claude-damn 宣传片片段：独立网关、异常阻断、遥测拦截、IP 评分和 T3 Code 配置" width="100%" /></a>
+
+<p><sub>上面是静音片段。<a href="./assets/claude-damn-promo-web.mp4?raw=true">下载 70 秒完整版</a>（1080p，有配乐，9.9 MB）。片中界面使用模拟数据。</sub></p>
 
 </div>
 
 ---
 
 > [!NOTE]
-> **claude-damn** 是基于 `.NET 8 / WPF` 原生开发的 Windows Claude Desktop 网络守护与多账号安全工作台（项目名与 GitHub 仓库统一为 `claude-damn`）。通过原生 **Windows Filtering Platform (WFP)** 内核出站锁、Fail-Closed 防火墙急停、24 项环境体检矩阵、`A–D` 多账号事务隔离与 SHA-256 校验 OTA 更新，全面防范 Claude Desktop（兼容传统 EXE 与 MSIX）的真实 IP、IPv6、DNS、路由与 WebRTC 泄露风险。
+> **claude-damn** 是用 `.NET 8 / WPF` 开发的 Windows 工具，用来防止 Claude 绕过代理、暴露真实 IP。它用原生 **Windows Filtering Platform (WFP)** 出站锁限制 Claude 的连接，发现异常时立即阻断，覆盖 IPv6、DNS、路由和 WebRTC 泄露检查。支持 Claude Desktop（传统 EXE 与 MSIX）。启用独立网关后，还可接入单独安装的 Claude CLI 和 T3 Code。本项目不是 Anthropic 官方产品。
+
+## 工作模式
+
+三种模式同一时间只用一种，默认是普通模式。
+
+| 模式 | 适合 | 对其他应用的影响 | 开启方式 |
+| :--- | :--- | :--- | :--- |
+| [**独立网关**](#首次使用) | 只让 Claude 走指定代理，或需要保护 Claude CLI、T3 Code | 不建 TUN，不改系统路由、代理和 DNS | 「网络概览 → 流量路径」点击「启用独立网关」 |
+| [**普通模式**](#claude-仅走-tun同时保留系统代理) | 已在使用 Clash 等客户端的 TUN | 不改系统代理。时区同步和 Clash 规则修复会影响其他应用 | 默认模式，建议在「设置」开启 WFP 严格模式 |
+| **托管网关** | 需要把 Claude 的 TCP、UDP 和 DNS 都交给 SOCKS5 上游 | **更改系统默认路由和 DNS** | 用 `install-gateway.ps1` 设置上游，再执行 `gateway-start --system-tun` |
 
 ## 核心能力
 
-只想接管 Claude Desktop 时，使用[独立网关与流量路径](docs/Claude独立网关.md)。在状态页启用后，WFP 仅放行 Claude 到专用代理端口的 TCP 连接，其他应用保持原有路由和 DNS。UDP、QUIC 及不使用代理的连接会被阻断。流量卡实时显示双向速率、连接、耗时和失败事件。终端或 T3 Code 里另装的 Claude CLI 可[单独接入](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code)，默认关闭。
+**独立网关**　启用后，WFP 仅放行 Claude 到专用代理端口的 TCP 连接，其他应用保持原有路由和 DNS。UDP、QUIC 及不使用代理的连接会被阻断。流量卡实时显示双向速率、连接、耗时和失败事件。
 
-如果在 T3 Code 用 Claude 账号登录，同时需要保留终端的本机 API 中转，请选[仅保护 T3 Code](docs/Claude独立网关.md#只保护-t3-code-中的-claude-账号)。Desktop 和接入的 CLI 分别检查连接、阻断和恢复。共用的出口异常可能影响两端。升级时请同步更新并重启管理员助手。
+**直连防护**　独立网关对本机上游要求 Clash 实时控制器可用。切到直连、代理组指向 DIRECT 或无法核验时，网关暂停转发并关闭旧连接。建议使用 Clash 全局模式并选择代理节点。规则模式下遇到无法判定的规则也会暂停。
 
-首次从首页启动 T3 Code 时，确认后会[自动配置](docs/Claude独立网关.md#自动配置-t3-code) Claude 提供方的代理和相关设置。使用专用程序且账号未登录时，还会打开 Claude 官方登录，在浏览器中授权后自动打开 T3 Code。
+**Claude CLI 与 T3 Code**　终端或 T3 Code 里另装的 Claude CLI 默认不受保护。在「网络概览」点击 T3 Code 卡片的齿轮，打开「Claude CLI 防护」即可接入。接入后，终端要用 `claude-damn.Cli.exe claude` 启动，直接运行 `claude` 会断网。如果在 T3 Code 用 Claude 账号登录，同时需要保留终端的本机 API 中转，请先勾选「仅保护 T3 Code 专用程序」再打开防护。Desktop 和接入的 CLI 分别检查连接、阻断和恢复。共用的出口异常可能影响两端。升级时请同步更新并重启管理员助手。
 
-独立网关对本机上游要求 Clash 实时控制器可用。切到直连、代理组指向 DIRECT 或无法核验时，网关暂停转发并关闭旧连接。建议使用 Clash 全局模式并选择代理节点。配置和切换时的限制见[直连防护](docs/Claude独立网关.md#clash-直连防护)。
+**T3 Code 自动配置**　首次从首页启动 T3 Code 时，确认后会自动配置 Claude 提供方的代理和相关设置。使用专用程序且账号未登录时，还会打开 Claude 官方登录，在浏览器中授权后自动打开 T3 Code。
 
-可选的 [Claude Desktop 托管网关](docs/托管网关.md) 由 Helper 启动专用 sing-box TUN，将受保护应用的 TCP、UDP 和 DNS 统一交给可信 SOCKS5 上游。默认关闭。**启用会更改系统默认路由和 DNS，影响其他应用。** 安装、启停、双栈设置与故障恢复见网关说明。
+**遥测拦截**　「设置」中的一个开关管理桌面崩溃上报、分析服务和 Claude CLI 上报，默认关闭。独立网关模式下，可在首页查看被拦截的服务、域名、时间和次数。各模式的范围见[线路、遥测与断线验证](#线路遥测与断线验证)。
 
-新增可选的 [Claude 分流与指定出口验证](docs/Claude分流与网络守护实施计划.md)。可先在「设置」点击「预检当前设置」只读预检，不需要保存。启用严格出口验证后，在原有 24 项检查上增加 `claude-routing` 硬检查。通过严格检查需要[受控网关证明服务](docs/指定出口网关接口.md)，普通代理规则和通用 IP 探针无法单独证明实际公网出口。详见 [第一轮评测](docs/Claude分流与网络守护评测.md) 与 [第二轮评测及双出口验收](docs/网络守护第二轮评测.md)。
+**指定出口验证**　可选的 Claude 分流与指定出口验证会在原有 24 项检查上增加 `claude-routing` 硬检查。可先在「设置」点击「预检当前设置」只读预检，不需要保存。通过严格检查需要自行部署受控网关证明服务，普通代理规则和通用 IP 探针无法单独证明实际公网出口。
 
 ### 1. 内核级双层网络防护与 Fail-Closed 门禁
 
@@ -69,7 +86,7 @@
 
 ### 2. 24 项环境体检矩阵与地区自适应
 
-- **核心硬检查 *(永不可跳过/降级)***：代理客户端、VPN/TUN 网卡、目标最佳路由（`default-route`）、出口 IP、IPv6 活动路由表（`::/0`、`2000::/3`、`64:ff9b::/96`）+ 强制 IPv6 出口探针、管理员助手、防火墙保护、WFP 严格模式策略，以及开启后的 TCP-only 策略。
+- **核心硬检查 *(普通模式下不可跳过或降级)***：代理客户端、VPN/TUN 网卡、目标最佳路由（`default-route`）、出口 IP、IPv6 活动路由表（`::/0`、`2000::/3`、`64:ff9b::/96`）+ 强制 IPv6 出口探针、管理员助手、防火墙保护、WFP 严格模式策略，以及开启后的 TCP-only 策略。独立网关模式不检查 VPN/TUN 网卡，改为核验网关和出口证据，IPv6 结果只作提示。
 - **目标最佳路由与证据时效**：用具体探测目标及活动连接的 Windows 最佳路由识别拆分默认路由与更具体的物理旁路（自动排除回环/私网/链路本地连接并保留 `198.18.*` 与公网目标，TUN 仅配 ULA IPv6 时不误判阻断），HTTP 直连探针在建连前验证路径。网络上下文变化触发完整检查；相同网卡的出口基线最多 **60 秒** 刷新。每项 `Evidence` 标明实际观测时间 `observed_at`、缓存状态 `cached` 与采集错误 `collection_error`，采集失败或空表不再冒充通过。
 - **策略与可选检查 *(支持真单项复检、按项关闭为 `Skip`、可选失败降级为 `Warn`)***：
   - Claude 进程树与活动双栈连接端口策略（放行 TCP `443` 与本机回环，非 443 远端端口告警）
@@ -80,7 +97,7 @@
   - **一键重新适配出口地区（`set-region`）**：切换国家节点后一键重新探测出口国家、时区与期望 Locale（拒绝 `CN` 出口）并同步系统时区
   - Clash Verge / FlClash 运行模式与置顶规则审计。标准模式保留默认 16 条。指定出口模式默认 16 个后缀、8 个共享资源精确主机、3 个 UDP STUN 端口。补充域名后动态计数。手动修复共享配置会影响其他应用访问同一域名时的分流
   - 出口 ASN 网络类型审计（`ipinfo.io` + `PeeringDB`）与 Claude HTTPS 生态可达性
-  - IP 质量按风险分、代理、机房、黑名单、滥用与失陷、出口稳定性六项计分，再按最严重的问题封顶，单列待核实分值和数据可信度。默认将出口 IP 发送至 IPQuery、ProxyCheck 和 IPLocate，下载 DROP 名单在本机匹配。可选启用 SANS ISC 历史报告。详见[查询范围和评分规则](docs/使用指南.md#3-ip-信誉数据源)。
+  - IP 质量按风险分、代理、机房、黑名单、滥用与失陷、出口稳定性六项计分，再按最严重的问题封顶。例如命中代理、VPN 或黑名单最高 20 分，机房地址最高 50 分。页面单列待核实分值和数据可信度。评分仅供参考。默认将出口 IP 发送至 IPQuery、ProxyCheck 和 IPLocate，下载 DROP 名单在本机匹配。可选启用 SANS ISC 历史报告。
 
 ### 3. 多账号事务隔离与加密快照迁移
 
@@ -117,11 +134,17 @@ flowchart TB
         WFP["WFP 内核出站锁（fwpuclnt.dll / ALE_AUTH_CONNECT）"]
         FW["Windows 防火墙 COM（急停阻断 & TCP-only UDP 阻断）"]
         Repair["进程树急停 / 时区恢复 / IPv6 治理 / Clash 规则修复"]
+        Gateway["独立网关（127.0.0.1:37429）"]
     end
 
     subgraph Target["受保护目标"]
-        Claude["Claude Desktop（EXE / MSIX，--no-proxy-server 启动）"]
+        Claude["Claude Desktop（EXE / MSIX）"]
+        ClaudeCli["Claude CLI / T3 Code（可选接入）"]
+    end
+
+    subgraph Exit["出口（按工作模式选择）"]
         TUN["VPN / TUN 虚拟网卡（Fake-IP / 拆分路由）"]
+        Upstream["SOCKS5 上游（如本机 Clash）"]
     end
 
     App --> Engine
@@ -135,15 +158,24 @@ flowchart TB
     Pipe --> WFP
     Pipe --> FW
     Pipe --> Repair
+    Pipe --> Gateway
 
-    WFP -.->|"仅放行指定 TUN LUID"| Claude
+    WFP -.->|"仅放行 TUN 网卡或网关端口"| Claude
+    WFP -.-> ClaudeCli
     FW -.->|"急停 / UDP 阻断"| Claude
-    Claude -->|"TUN-only 出站"| TUN
+    Claude -->|"普通模式"| TUN
+    Claude -->|"独立网关模式"| Gateway
+    ClaudeCli -->|"独立网关模式"| Gateway
+    Gateway --> Upstream
 ```
+
+图中未画出可选的托管网关。
 
 ---
 
 ## 24 项环境体检矩阵
+
+下表以普通模式为准。独立网关模式不检查第 3 项，第 4 项改为核验网关和出口证据，时区、IPv6、出口稳定性和 IP 信誉只作提示，不影响启动。
 
 <details>
 <summary><strong>点击展开完整 24 项环境体检矩阵</strong></summary>
@@ -169,10 +201,10 @@ flowchart TB
 | 17 | `client-language` | 客户端语言 | 30 分钟 / 手动 | 可选 | Claude `config.json` 的 `locale` 前缀匹配目标（不匹配记 `Warn`） |
 | 18 | `asn` | ASN 网络类型 | 30 分钟 / 手动 | 可选 | `ipinfo.io` + `PeeringDB` 确认为 `Cable/DSL/ISP`（其他记 `Warn`） |
 | 19 | `claude-domains` | Claude HTTPS | 30 分钟 / 变化 | 可选 | 完整数字响应（`2xx`/`3xx` 正常，预期 API `401` 需认证，`403`/`429` 记 `Warn`） |
-| 20 | `ip-rep-score` | IP 纯净度 | 30 分钟 / 手动 | 可选 *(可插拔)* | 自定义 HTTPS 信誉源风险分 &lt; 阈值 |
+| 20 | `ip-rep-score` | IP 纯净度 | 30 分钟 / 手动 | 可选 *(可插拔)* | 风险分低于阈值（默认 25）。默认查询 IPQuery，由 ProxyCheck 和 IPLocate 交叉验证，可改用自定义 HTTPS 接口 |
 | 21 | `ip-rep-proxy` | IP 代理标记 | 30 分钟 / 手动 | 可选 *(可插拔)* | 公开代理 / VPN / Tor 三项均为否 |
-| 22 | `ip-rep-hosting` | IP 机房属性 | 30 分钟 / 手动 | 可选 *(可插拔)* | 非机房/数据中心地址 |
-| 23 | `ip-rep-blacklist` | IP 黑名单 | 30 分钟 / 手动 | 可选 *(可插拔)* | 黑名单命中数为 `0` |
+| 22 | `ip-rep-hosting` | IP 机房属性 | 30 分钟 / 手动 | 可选 *(可插拔)* | 非机房/数据中心地址（命中记 `Warn`，不阻断） |
+| 23 | `ip-rep-blacklist` | IP 黑名单 | 30 分钟 / 手动 | 可选 *(可插拔)* | 默认在本机匹配 Spamhaus DROP IPv4 名单（命中记 `Warn`，不阻断）。自定义接口要求命中数为 `0` |
 | 24 | `tcp-only-policy` | Claude TCP-only | 5 秒 | **硬检查** *(开启)* | 专用组覆盖当前用户 Claude EXE/MSIX 的全出站 UDP 阻断（关闭时 `Skip`） |
 
 </details>
@@ -205,6 +237,7 @@ flowchart TB
    Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
 3. 解压后运行 `claude-damn.App.exe`（如需注册开机计划任务与桌面快捷方式，推荐使用源码中的 `install.ps1`）。
+4. 按[首次使用](#首次使用)选择模式并完成检查。
 
 ### 方式二：从源码构建并安装
 
@@ -225,9 +258,22 @@ flowchart TB
 > [!TIP]
 > 点击窗口右上角关闭会隐藏到系统托盘；请从托盘菜单选择 **“退出并恢复时区与网络策略”**，以干净恢复原 Windows 时区、清理 `claude-damn` 防火墙规则并移除 WFP 出站锁。
 
+### 首次使用
+
+只想接管 Claude 时，推荐独立网关：
+
+1. 完全退出 Claude，保持 Clash Verge 或 FlClash 运行。
+2. 在「网络概览 → 流量路径」点击「启用独立网关」，核对上游地址，批准管理员授权。识别失败时点击「配置上游」填写本机 SOCKS5 端口。
+3. 等待完整检查通过，点击「安全启动」打开 Claude Desktop。
+4. 需要保护 T3 Code 时，在首页点击「接入 T3 Code」或「启动 T3 Code」，按提示确认。
+
+继续使用 TUN 时，见[Claude 仅走 TUN](#claude-仅走-tun同时保留系统代理)。
+
 ---
 
 ## Claude 仅走 TUN，同时保留系统代理
+
+本节适用于普通模式。独立网关模式改传 `--proxy-server=http://127.0.0.1:37429`。
 
 claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传入 Electron 支持的 `--no-proxy-server`，使 Claude 绕过 Windows 系统代理并由 TUN 接管连接，Codex 等其他应用仍可继续正常使用系统代理：
 
@@ -250,7 +296,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 - 「设置」中的「拦截遥测和错误上报」默认关闭，一个开关同时管理桌面崩溃上报、分析服务和 Claude CLI 上报。**普通模式**下先退出 Claude，切换开关，点击「保存并重新检查」。确认后程序会更新扩展脚本，可能重启 Clash Verge，保留当前代理模式。在首页点击「复检遥测」可再次核验。
 - **独立网关**使用同一开关。更新并重启管理员助手后，保存设置即可。助手直接拒绝发往 `o1158394.ingest.us.sentry.io` 的 HTTP CONNECT 和 SOCKS5 域名请求，断开该域名的旧连接，不改动 Clash。检查页显示当前连接分类和本次网关会话的拦截次数。开启后若助手无法核验阻断，禁止启动。直接使用 IP 的请求无法按域名识别。
 - **分析服务**只在独立网关模式拦截。网关同时对 Desktop 和 CLI 拒绝已知的 Datadog、Segment、Statsig 域名，可能影响功能开关和诊断。首页按服务显示连接数，并分别列出两端的活跃连接与会话拦截次数。点「遥测拦截次数」下的「查看详情」，可看到被拦截的服务、域名、时间和次数。横线表示未取得数据。
-- **Claude CLI 用量统计和错误上报**通过环境变量关闭。`claude-damn.Cli.exe claude` 会为新进程设置 `DISABLE_TELEMETRY=1` 和 `DISABLE_ERROR_REPORTING=1`，可能影响远程控制。T3 Code 会在下次从首页启动时[更新 Claude 提供方](docs/Claude独立网关.md#自动配置-t3-code)。
+- **Claude CLI 用量统计和错误上报**通过环境变量关闭。`claude-damn.Cli.exe claude` 会为新进程设置 `DISABLE_TELEMETRY=1` 和 `DISABLE_ERROR_REPORTING=1`，可能影响远程控制。T3 Code 会在下次从首页启动时更新 Claude 提供方。
 - **Clash Verge 全局模式**使用内核 hosts 将 `o1158394.ingest.us.sentry.io` 定向到 IPv6 丢弃地址 `100::c1a:de`，同时让内核解析器拒绝该域名的查询。程序分别检查控制器 A/AAAA 响应和 Windows 实际解析结果，并检查代理中是否仍有该域名未重定向的连接。需要启用全局扩展脚本、Mihomo DNS 和 `use-hosts`，系统 DNS 查询需由该内核接管。不会修改 Windows hosts 文件。
 - **规则模式**要求首条有效规则为 `DOMAIN,o1158394.ingest.us.sentry.io,REJECT`。FlClash 需手动添加或移除该规则。开启后若未通过核验或仍有上报连接，会阻止 Claude 启动或终止已有会话。切换模式后若未核验，请使用「诊断工具 → 修复 Clash 置顶规则」后复检。命令行修改开关只保存配置。
 - 普通模式的规则对同一 Mihomo 实例的所有应用生效，只覆盖该接收域名。服务端可能更换域名，业务域名内的事件也无法按 HTTPS 路径区分。Sentry、Datadog、Segment 和 Statsig 的连接计数不能证明上传了什么。启用日志后，线路审计仅在统计变化时记录分类计数和状态。
@@ -287,8 +333,13 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `routing-scope` | 输出 Claude 保护范围、进程、规则和出口证明状态 |
 | `routing-simulate <current.json> [proposed.json]` | 离线比较分流规则，不修改配置或阻断状态 |
 | `routing-acceptance <records.json>` | 检查脱敏双出口验收记录，退出码 `0`/`1`/`2` |
+| `gateway-start --claude-only` / `gateway-start --system-tun` | 启用独立网关，或启用托管网关（影响系统路由和 DNS） |
+| `gateway-status` / `gateway-flow` | 查看网关状态或流量数据 |
+| `gateway-stop` / `gateway-disable` | 停止转发并保留阻断，或停用网关并恢复普通模式 |
 | `gateway-cli [on\|t3\|off\|status]` | 接入全部独立 CLI、只接入 T3 Code 专用程序、关闭或查看状态 |
-| `live-audit --t3` | 核对 T3 Code 专用程序的实时 TCP 连接。仅 Desktop 在线时不通过 |
+| `live-audit [--t3]` | 核对实时线路与遥测。`--t3` 只核对 T3 Code 专用程序的 TCP 连接，仅 Desktop 在线时不通过 |
+| `privacy-audit` / `domain-audit` | 检查本机遥测与隐私设置，或逐个检查 Claude 域名的可达性和出口 |
+| `disconnect-test` / `wfp-loopback-test` | 离线模拟断线决策，或用临时规则自测 WFP 阻断 |
 | `claude [参数...]` | 在独立网关就绪时启动独立安装的 Claude CLI，返回它的退出码 |
 | `network-history [1\|7\|30]` | 读取结构化网络事件历史 |
 | `snapshot-export <A\|B\|C\|D> <file.csnap>` | 导出 `CSNAP001` 加密快照 *（密码经 stdin 传入）* |
@@ -298,14 +349,11 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 
 ---
 
-## 构建、测试与 OTA 更新
+## 构建与 OTA 更新
 
-### 本地构建与回归测试
+### 本地构建
 
 ```powershell
-# 运行核心与 WPF/Dispatcher/命名管道回归测试
-dotnet run --project tests\claude-damn.Tests.csproj -c Release
-
 # 分模块构建
 dotnet build src\claude-damn.Core\claude-damn.Core.csproj -c Release
 dotnet build src\claude-damn.Helper\claude-damn.Helper.csproj -c Release
@@ -316,7 +364,7 @@ dotnet build src\claude-damn.Cli\claude-damn.Cli.csproj -c Release
 node --check src\claude-damn.App\web\webrtc\leak-check.js
 ```
 
-执行完整发布构建（含全量测试、JS 语法检查、PowerShell UTF-8 BOM/AST 校验及共享单目录自包含发布，产物位于 `publish\win-x64`，总体积约 **164 MB**）：
+执行完整发布构建（含 JS 语法检查、PowerShell UTF-8 BOM/AST 校验及共享单目录自包含发布，产物位于 `publish\win-x64`，总体积约 **180 MB**）：
 
 ```powershell
 .\build.ps1
@@ -329,11 +377,9 @@ dotnet run --project src\claude-damn.Helper\claude-damn.Helper.csproj
 dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 ```
 
-*回归测试包含独立 STA / WPF Dispatcher 验证（确保完整、轻量与单项检查执行期间仍能响应界面操作且 WebView2 留在界面线程），以及基于随机本机测试管道的 Clash TUN 诊断回归（不触碰真实代理或系统设置）。*
-
 ### GitHub Release 自动更新（OTA）
 
-> **从 1.0.5 升级**：仓库迁移后，旧版更新器无法跟随原地址的重定向。请按 [1.0.6 升级说明](./docs/releases/claude-damn-v1.0.6.md) 手动更新一次。新版使用 `snowpear-lab/claude-damn` 检查更新。
+> **从 1.0.5 升级**：仓库迁移后，旧版更新器无法跟随原地址的重定向。请按 [1.0.6 发布页](https://github.com/snowpear-lab/claude-damn/releases/tag/guardian-v1.0.6)的说明手动更新一次。新版使用 `snowpear-lab/claude-damn` 检查更新。
 
 - claude-damn 启动后会只读检查 GitHub 正式 Release，也可以在主窗口点击「检查更新」。
 - 安装更新前会下载共享运行目录压缩包、核对 `SHA256SUMS-release.txt` 中的 **SHA-256**，并请求管理员确认；确认后先恢复时区与网络策略，再原子替换程序文件。
@@ -354,11 +400,13 @@ claude-damn/
 │   ├── claude-damn.Core/     # 24 项检测引擎、WFP/路由/网络探测、A–D 账号、CSNAP001、OTA
 │   ├── claude-damn.Helper/   # 提权命名管道助手（WFP、防火墙 COM、TCP-only、一键修复）
 │   └── claude-damn.Cli/      # 复用核心库的命令行工具
-├── tests/                              # 自动化回归测试（STA/Dispatcher、合成网络/防火墙/管道）
-├── docs/                               # 详细评测文档与验收基线
+├── assets/                             # README 使用的宣传片和动图
 ├── .github/workflows/                  # CI（claude-damn-ci.yml）与标签发布（claude-damn-release.yml）
 ├── build.ps1                           # 完整验证与共享运行时发布脚本
+├── build-ota.ps1                       # 标准包与旧版兼容包的发布打包脚本
 ├── install.ps1                         # 管理员安装与清理卸载脚本
+├── install-gateway.ps1                 # 网关上游配置与托管网关安装脚本
+├── prepare-t3-code.ps1                 # T3 Code 专用 Claude 程序准备脚本
 ├── apply-update.ps1                    # SHA-256 校验 OTA 替换与回滚脚本（UTF-8 BOM）
 └── THIRD_PARTY_NOTICES.md              # 第三方开源组件说明
 ```
@@ -368,8 +416,7 @@ claude-damn/
 ## 文档、参考项目与致谢
 
 ### 项目文档
-- **全功能清单与快速上手指南**：[`docs/使用指南.md`](./docs/使用指南.md)
-- **详细评测与规格说明**：[`docs/评测文档.md`](./docs/评测文档.md)
+- **版本发布说明**：[GitHub Releases](https://github.com/snowpear-lab/claude-damn/releases)
 - **第三方开源组件声明**：[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)
 
 ### 参考项目与致谢
