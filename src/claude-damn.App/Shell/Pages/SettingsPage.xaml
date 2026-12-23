@@ -1,6 +1,7 @@
 <UserControl x:Class="ClaudeDamn.App.Shell.Pages.SettingsPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:shell="clr-namespace:ClaudeDamn.App.Shell"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
     <UserControl.Resources>
         <!-- A titled settings card -->
@@ -98,10 +99,18 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" Focusable="False">
-            <StackPanel Margin="32,10,32,28" MaxWidth="880" HorizontalAlignment="Left">
-                <TextBlock Text="设置" Style="{StaticResource ShellPageTitle}"/>
-                <TextBlock Text="保存后立即重新检查。核心硬检查不受这些设置影响，始终会阻断。" Style="{StaticResource ShellCaption}" Margin="0,4,0,22"/>
+        <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" Focusable="False" shell:SmoothScroll.IsEnabled="True">
+            <StackPanel Margin="32,10,32,28" MaxWidth="1120">
+                <DockPanel Margin="0,0,0,22">
+                    <shell:HudCard Style="{StaticResource ShellPageIcon}">
+                        <ui:SymbolIcon Symbol="Settings24" FontSize="24" Foreground="{StaticResource ShellPrimaryBrush}"/>
+                    </shell:HudCard>
+                    <StackPanel>
+                        <TextBlock Text="设置" Style="{StaticResource ShellPageTitle}"/>
+                        <TextBlock Text="保存后立即复检。核心检查未通过时，仍会阻止启动和联网。" Style="{StaticResource ShellCaption}"
+                                   Margin="0,4,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </DockPanel>
 
                 <!-- Presets -->
                 <TextBlock Text="防护强度" Style="{StaticResource ShellSectionHeader}" Margin="2,0,0,10"/>
@@ -119,7 +128,7 @@
                                          HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
                                 <RadioButton.Template>
                                     <ControlTemplate TargetType="RadioButton">
-                                        <Border x:Name="Chrome" Background="{StaticResource ShellCardBrush}" BorderBrush="{StaticResource ShellCardBorderBrush}"
+                                        <Border x:Name="Chrome" Background="{StaticResource ShellCardFillBrush}" BorderBrush="{StaticResource ShellCardEdgeBrush}"
                                                 BorderThickness="1" CornerRadius="12" Padding="18,14">
                                             <DockPanel>
                                                 <Border x:Name="Ring" DockPanel.Dock="Left" Width="16" Height="16" CornerRadius="8" BorderThickness="1.5"
@@ -142,6 +151,9 @@
                                                 <Setter TargetName="Chrome" Property="BorderThickness" Value="1.5"/>
                                                 <Setter TargetName="Ring" Property="BorderBrush" Value="{StaticResource ShellPrimaryBrush}"/>
                                                 <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource ShellDownloadBrush}"/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -418,8 +430,12 @@
                             <ui:TextBox Width="76" Text="{Binding Form.IpRepCacheHours, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="缓存小时数"/>
                             <TextBlock Text="小时（1–2160）" Style="{StaticResource FieldLabel}" Margin="8,0,0,0"/>
                         </StackPanel>
-                        <CheckBox Grid.Row="3" Grid.ColumnSpan="2" Margin="0,12,0,0" IsChecked="{Binding Form.IpRepCrossValidate}"
-                                  Content="使用默认 IPQuery 时，同时向 ProxyCheck 和 IPLocate 查询出口 IP"/>
+                        <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Margin="0,12,0,0">
+                            <CheckBox IsChecked="{Binding Form.IpRepCrossValidate}" Content="默认 IPQuery 同时向 ProxyCheck、IPLocate 查询出口 IP"/>
+                            <TextBlock Style="{StaticResource RowHint}" Text="交叉验证开启时，下载 Spamhaus DROP 在本机核对 IPv4 网段。关闭黑名单检查可停用下载。"/>
+                            <CheckBox IsChecked="{Binding Form.IpRepQueryIsc}" IsEnabled="{Binding Form.IpRepCrossValidate}" Margin="0,8,0,0"
+                                      Content="交叉验证时向 SANS ISC 发送出口 IP，查询历史报告"/>
+                        </StackPanel>
                     </Grid>
                 </Expander>
 
@@ -474,7 +490,8 @@
                             Visibility="{Binding IsDirty, Converter={StaticResource BoolToVisibility}}"/>
                     <Button Style="{StaticResource ShellPrimaryButton}" Command="{Binding SaveCommand}">
                         <StackPanel Orientation="Horizontal">
-                            <ui:SymbolIcon Symbol="Save20" FontSize="15" Margin="0,0,6,0" Foreground="{StaticResource ShellOnPrimaryBrush}"/>
+                            <ui:SymbolIcon Symbol="Save20" FontSize="15" Margin="0,0,6,0"
+                                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
                             <TextBlock Text="保存并重新检查"/>
                         </StackPanel>
                     </Button>

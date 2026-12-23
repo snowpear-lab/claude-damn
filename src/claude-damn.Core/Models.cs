@@ -238,8 +238,10 @@ public sealed record IpReputationConfig(
     double Threshold = 25,
     int CacheDays = 7,
     int? CacheHours = null,
-    bool CrossValidate = true)
+    bool CrossValidate = true,
+    bool QueryIsc = false)
 {
+    [JsonIgnore] public bool QueryDrop { get; init; } = true;
     public const string DefaultFreeUrl = "https://api.ipquery.io/{ip}";
 
     [JsonIgnore]
@@ -265,7 +267,12 @@ public sealed record IpReputationRecord(
     bool? IsTor = null,
     bool? IsHosting = null,
     double? BlacklistCount = null,
-    IReadOnlyList<IpSourceReading>? Sources = null);
+    IReadOnlyList<IpSourceReading>? Sources = null)
+{
+    public DropReading? Drop { get; init; }
+    public IscReading? Isc { get; init; }
+    public IReadOnlyDictionary<string, string>? SourceErrors { get; init; }
+}
 
 public sealed record CollectionObservation(
     bool Succeeded,
@@ -367,7 +374,8 @@ public sealed record NetworkSnapshot(
     int InternalSocketPairs = 0,
     bool ClaudeUsageActive = false,
     string? CliProtectionIssue = null,
-    bool CliRelayBlocked = false);
+    bool CliRelayBlocked = false,
+    bool? T3SettingsVerified = null);
 
 public sealed record LaunchGateDecision(
     bool Allowed,
@@ -387,7 +395,8 @@ public sealed record HelperStatusSnapshot(
     string TcpOnlyDetail = "",
     bool GatewayReady = false,
     string? CliProtectionIssue = null,
-    bool CliRelayBlocked = false);
+    bool CliRelayBlocked = false,
+    bool T3OnlyBound = false);
 
 public sealed record ClaudeDamnReport(
     DateTimeOffset ObservedAt,
@@ -456,6 +465,8 @@ public sealed record ClaudeDamnState(
     };
 }
 
+public enum GatewayCliScope { Off, All, T3Only }
+
 public sealed record ClaudeDamnConfig(
     string? VpnAdapterPattern = null,
     string? ExpectedExitCountry = null,
@@ -486,11 +497,21 @@ public sealed record ClaudeDamnConfig(
     bool ExitIpAllowlistEnabled = false,
     IReadOnlyList<string>? ExitIpAllowlist = null,
     bool BlockGatewayAnalytics = false,
-    bool DisableCliTelemetry = false)
+    bool DisableCliTelemetry = false,
+    bool GatewayT3Only = false)
 {
+    // Keep the legacy all-installations switch off in T3-only mode. An old helper
+    // must never mistake that selection for permission to take over the terminal.
+    [JsonIgnore] public GatewayCliScope CliScope => GatewayT3Only ? GatewayCliScope.T3Only
+        : GatewayCliEnabled ? GatewayCliScope.All : GatewayCliScope.Off;
+    public ClaudeDamnConfig WithCliScope(GatewayCliScope scope) => this with
+    {
+        GatewayCliEnabled = scope == GatewayCliScope.All, GatewayT3Only = scope == GatewayCliScope.T3Only
+    };
     [JsonIgnore] public bool RequiresGatewayTelemetry => BlockDesktopTelemetry || BlockGatewayAnalytics;
     public const int IndependentPort = 37429;
-    [JsonIgnore] public bool ProtectCli => IndependentGatewayEnabled && GatewayCliEnabled;
+    [JsonIgnore] public bool RefreshReputation { get; init; }
+    [JsonIgnore] public bool ProtectCli => IndependentGatewayEnabled && CliScope != GatewayCliScope.Off;
     public const string GatewayAdapter = "claude-damn-tun";
 
     [JsonIgnore]

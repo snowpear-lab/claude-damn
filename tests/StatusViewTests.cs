@@ -70,17 +70,29 @@ internal static class StatusViewTests
             new(report with { Network = report.Network with { IpReputation = record } }, config);
         var state = new AppState();
         var first = Sample(reputation);
+        var verified = reputation with { Score = 0,
+            Sources = [new("ProxyCheck", 0, false, false, false, false, Abuse: false),
+                new("IPLocate", null, false, false, false, false, Abuse: false)] };
+        var stable = report with
+        {
+            Network = report.Network with { IpReputation = verified, IpDriftCount48h = 1, PreviousExitIp = report.Network.ExitIp },
+            Checks = report.Checks.Select(c => c.Id == ClaudeDamnCheckIds.IpConsistency
+                ? c with { Status = CheckStatus.Ok, Evidence = new Dictionary<string, string>() } : c).ToArray()
+        };
+        if (new MonitorSnapshot(stable, config).IpQuality.QualityScore != 100 ||
+            new MonitorSnapshot(stable with { Network = stable.Network with { PreviousExitIp = "" } }, config).IpQuality.QualityScore != 90)
+            failures.Add("六项均通过才可满分，只有一次出口采样时稳定性保留待核实");
         state.RecordIpQualityScore(first);
         var view = StatusView.Compose(report, first, null, false, "", state.IpQualityHistory).IpQuality;
-        if (view.Score != 97 || view.Risk != "12/100" || view.HasTrend ||
-            !view.Rows.Select(row => row.Score).SequenceEqual(new double?[] { 88, 100, 100, 100 }))
-            failures.Add("IP 质量应反向换算风险分，与三项标记等权平均，首次采集不绘制趋势线");
-        if (Sample(reputation with { Score = 0 }).IpQuality.QualityScore != 100 ||
+        if (view.Score != 71.4 || view.Risk != "12/100" || view.HasTrend ||
+            !view.Rows.Select(row => row.Score).SequenceEqual(new double?[] { 88, 100, 100, 100, null, null }))
+            failures.Add("IP 质量应反向换算风险分，按各项权重累计已核实得分，首次采集不绘制趋势线");
+        if (Sample(reputation with { Score = 0 }).IpQuality.QualityScore != 75 ||
             Sample(reputation with { Score = 100, IsProxy = true, IsHosting = true, BlacklistCount = 1 }).IpQuality.QualityScore != 0)
-            failures.Add("IP 质量图应区分满分、零分和未知");
+            failures.Add("IP 质量图应区分已核实得分、零分和未知");
         var partial = Sample(reputation with { IsTor = null, BlacklistCount = null });
-        if (partial.IpQuality.QualityScore != 94 || partial.IpQuality.ProxyQuality is not null ||
-            !new StatusIpQuality(partial, null).Caption.Contains("2/4"))
+        if (partial.IpQuality.QualityScore != 36.4 || partial.IpQuality.ProxyQuality is not null ||
+            !new StatusIpQuality(partial, null).Caption.Contains("2/6"))
             failures.Add("缺失的代理标记和黑名单不得视为通过，参考分应显示覆盖项数");
         if (Sample(reputation with { Score = double.NaN, BlacklistCount = -1, IsVpn = true, IsTor = null })
             .IpQuality is not { ReputationQuality: null, BlacklistQuality: null, ProxyQuality: 0 })
@@ -98,10 +110,10 @@ internal static class StatusViewTests
             failures.Add("旧信誉数据不能生成重复采样点，超时后应隐藏趋势");
         for (var index = 1; index <= 13; index++)
             state.RecordIpQualityScore(Sample(reputation with { CheckedAt = reputation.CheckedAt.AddMinutes(index), Score = index * 4 }));
-        if (state.IpQualityHistory.Count != 12 || state.IpQualityHistory[0].Score != 98 || state.IpQualityHistory[^1].Score != 87)
+        if (state.IpQualityHistory.Count != 12 || state.IpQualityHistory[0].Score != 72.6 || state.IpQualityHistory[^1].Score != 59.4)
             failures.Add("趋势应仅保留最近 12 次独立采样");
         var latest = Sample(reputation with { CheckedAt = reputation.CheckedAt.AddMinutes(13), Score = 52 });
-        if (new StatusIpQuality(latest, state.IpQualityHistory) is not { HasTrend: true, Delta: "-1 分" })
+        if (new StatusIpQuality(latest, state.IpQualityHistory) is not { HasTrend: true, Delta: "-1.2 分" })
             failures.Add("趋势变化量应与最近两次采样一致");
         state.RecordIpQualityScore(Sample(reputation with { CheckedAt = reputation.CheckedAt.AddMinutes(14), IsTor = null }));
         if (state.IpQualityHistory.Count != 1)

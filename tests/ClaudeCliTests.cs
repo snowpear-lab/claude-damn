@@ -19,8 +19,9 @@ internal static class ClaudeCliTests
     private sealed class LiveInspector : IProcessInspector
     {
         public bool CliOnly { get; set; }
+        public string Image { get; set; } = Cli;
         public IReadOnlyList<ProcessInfo> FindClaudeProcessTree() => CliOnly ? [] : new FakeInspector().FindClaudeProcessTree();
-        public IReadOnlyList<ProcessInfo> FindCliProcessTree() => CliOnly ? [new(10, 1, "claude", Cli, "sid")] : [];
+        public IReadOnlyList<ProcessInfo> FindCliProcessTree() => CliOnly ? [new(10, 1, "claude", Image, "sid")] : [];
     }
 
     private sealed class LiveProbe : IEnvironmentProbe
@@ -95,6 +96,18 @@ internal static class ClaudeCliTests
         File.WriteAllText(store.ConfigPath, "{");
         check(ClaudeInstallDiscovery.SelectedCliPaths(store).SequenceEqual(installed),
             "an unreadable config must not lift the CLI restriction");
+        store.Save(new ClaudeDamnConfig(IndependentGatewayEnabled: true, WfpStrictEnabled: true)
+            .WithCliScope(GatewayCliScope.T3Only));
+        var dedicated = ClaudeInstallDiscovery.CliPaths(GatewayCliScope.T3Only, T3CodeLauncher.HasDedicatedCopy());
+        check(store.Load() is { ProtectCli: true, GatewayCliEnabled: false, GatewayT3Only: true } &&
+            ClaudeInstallDiscovery.SelectedCliPaths(store).SequenceEqual(dedicated) &&
+            ClaudeInstallDiscovery.CliPaths(GatewayCliScope.T3Only, true).SequenceEqual([T3CodeLauncher.DedicatedExecutable]),
+            "T3 专用防护只把固定路径交给 WFP");
+        check(ClaudeInstallDiscovery.CliPaths(GatewayCliScope.T3Only, false).Count == 0,
+            "专用程序被删除后不再交给 WFP，避免绑定失败连带断开 Desktop");
+        File.WriteAllText(store.ConfigPath, "{");
+        check(ClaudeInstallDiscovery.SelectedCliPaths(store).SequenceEqual(dedicated),
+            "配置暂时无法读取时保留专用路径，不得扩大到 npm");
         store.Save(new());
         check(ClaudeInstallDiscovery.SelectedCliPaths(store).Count == 0, "the CLI is off by default");
     }
@@ -141,6 +154,18 @@ internal static class ClaudeCliTests
             standalone.Single(p => p.UncoveredCli).ProcessId == 20, "CLI cannot capture the T3 host, guard, Desktop, or another user");
         check(WindowsProcessInspector.BelongsToDesktop(desktop.Last(), desktop) &&
             !WindowsProcessInspector.BelongsToDesktop(push, tree), "the gateway tracks ownership of child processes");
+        var isolated = WindowsProcessInspector.FilterCliTree(
+            [.. mixed, new(70, 10, "claude.exe"), new(71, 70, "git.exe"), new(72, 4, "claude.exe"),
+             new(73, 71, "claude.exe"), new(74, 73, "git.exe")],
+            id => id switch
+            {
+                70 => (T3CodeLauncher.DedicatedExecutable, "me"),
+                71 => Inspect(12),
+                72 or 73 => (Cli, "me"),
+                _ => InspectMixed(id)
+            }, "me", [T3CodeLauncher.DedicatedExecutable], includeT3Code: false);
+        check(isolated.Select(p => p.ProcessId).Order().SequenceEqual([70, 71]) && isolated.All(p => !p.UncoveredCli),
+            "仅 T3 模式不能误关同宿主终端、原有中转 CLI、Desktop 或其他提供方");
     }
 
     private static void VerifyT3Code(Action<bool, string> check)
@@ -169,6 +194,27 @@ internal static class ClaudeCliTests
             T3CodeLauncher.ProvidersWithoutGateway(settings.Replace("37429", "7897")).Count == 2 &&
             T3CodeLauncher.ProvidersWithoutGateway(settings.Replace(".local", "*")).Count == 2,
             "read enabled Claude providers only and detect missing, indirect, or bypassed proxies");
+        string Profile(string id, string? otherHome = null, string? extra = null, string? binary = null) =>
+            JsonSerializer.Serialize(new
+            {
+                driver = "claudeAgent", usageAccess = "denied",
+                config = new { binaryPath = binary ?? T3CodeLauncher.DedicatedExecutable,
+                    homePath = Path.Combine(T3CodeLauncher.ProfileRoot, otherHome ?? id) },
+                environment = ClaudeCliLauncher.Variables(true).Select(x => new { name = x.Key, value = x.Value })
+                    .Concat(extra == null ? [] : [new { name = extra, value = "test" }])
+            });
+        string Accounts(string second) => $$$$"""{"providerInstances":{"claudeAgent":{{{{Profile("claudeAgent")}}}},"work":{{{{second}}}},"codex":{"driver":"codex"}}}""";
+        bool Protected(string json) => T3CodeLauncher.ProvidersWithoutGateway(json, true, true).Count == 0;
+        var clean = Accounts(Profile("work"));
+        var duplicated = $$$$"""{"providerInstances":{"claudeAgent":{{{{Profile("claudeAgent")}}}},"CLAUDEAGENT":{{{{Profile("CLAUDEAGENT")}}}}}}""";
+        check(Protected(clean) && !Protected(Accounts(Profile("work", "claudeAgent"))) &&
+            !Protected(duplicated) && !Protected("""{"providerInstances":{"claudeAgent":{"enabled":false}}}""") &&
+            !Protected(Accounts(Profile("work", binary: Cli))) && !Protected(clean.Replace("denied", "allowed")) &&
+            !Protected(clean.Replace("37429", "7897")) && !Protected(clean.Replace("DISABLE_ERROR_REPORTING", "OTHER")),
+            "核验每个 Claude 提供方的独立目录、受保护程序、宿主用量权限和遥测变量");
+        foreach (var conflict in new[] { "anthropic_base_url", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+                     "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ALL_PROXY", "Http_Proxy" })
+            check(!Protected(Accounts(Profile("work", extra: conflict))), $"拒绝账号和代理覆盖项 {conflict}");
     }
 
     private static async Task VerifyLaunchAsync(Action<bool, string> check)
@@ -196,6 +242,8 @@ internal static class ClaudeCliTests
         var store = new ClaudeDamnConfigStore(Path.Combine(root.FullName, "config.json"));
         IReadOnlyList<string> installed = [];
         bool supported = false, supportsBlock = false, ready = false, relayBlocked = false;
+        bool supportsT3 = false, t3Bound = false, providersReady = false;
+        var age = TimeSpan.Zero;
         var stateStore = new ClaudeDamnStateStore(Path.Combine(root.FullName, "state.json"));
         var session = Guid.NewGuid();
         var output = new StringWriter();
@@ -207,12 +255,14 @@ internal static class ClaudeCliTests
             ConfigStore = store, StateStore = stateStore, Logger = new ClaudeDamnLogger(Path.Combine(root.FullName, "cli.log")),
             Out = output, Error = error, ProcessInspector = new NoClaude(),
             FindClaudeCli = () => installed, UsesLocalApi = () => true,
+            CheckT3Providers = (_, dedicated) => providersReady && dedicated ? [] : ["Claude"],
             RunClaude = (start, _) => { launched = start; return Task.FromResult(5); },
             SendHelper = (command, _) => Task.FromResult(JsonSerializer.SerializeToElement(new
             {
                 ok = command == "status" || ready, supportsGatewayRouteGuard = true, supportsGatewayCli = supported,
-                supportsCliBlock = supportsBlock, flow = new GatewayFlow(session, DateTimeOffset.UtcNow, 0, 0, 0, 0, 0, 0, null, [],
-                    Health: new GatewayHealth(true, "ok", "1.1.1.1", "US", session, CheckedAt: DateTimeOffset.UtcNow)
+                supportsCliBlock = supportsBlock, supportsT3Only = supportsT3, t3OnlyBound = t3Bound,
+                flow = new GatewayFlow(session, DateTimeOffset.UtcNow, 0, 0, 0, 0, 0, 0, null, [],
+                    Health: new GatewayHealth(true, "ok", "1.1.1.1", "US", session, CheckedAt: DateTimeOffset.UtcNow - age)
                         { Telemetry = telemetry }, CliBlocked: relayBlocked)
             }))
         };
@@ -256,9 +306,11 @@ internal static class ClaudeCliTests
         {
             ConfigStore = store, StateStore = stateStore, Logger = context.Logger, Out = output, Error = error,
             ProcessInspector = inspector, Probe = new LiveProbe(),
+            CheckT3Providers = (_, dedicated) => providersReady && dedicated ? [] : ["Claude"],
             SendHelper = (command, _) => Task.FromResult(JsonSerializer.SerializeToElement(new
             {
                 ok = command == "gateway-status", supportsGatewayRouteGuard = true,
+                supportsT3Only = supportsT3, t3OnlyBound = t3Bound,
                 supportsGatewayCli = supportsGroups, supportsCliBlock = supportsGroups,
                 flow = new GatewayFlow(session, DateTimeOffset.UtcNow, 1, 1, 1, 0, 0, 0, null, [],
                     Health: new GatewayHealth(true, "ok", "1.1.1.1", "US", session, CheckedAt: DateTimeOffset.UtcNow)
@@ -300,6 +352,47 @@ internal static class ClaudeCliTests
             "turning the CLI off keeps the gateway and needs no helper support");
         check(await Run("gateway-cli", "maybe") == 1 && await Run("gateway-cli") == 0 && output.ToString().Contains("未启用"),
             "reject unknown actions and default to status");
+        supported = true;
+        check(await Run("gateway-cli", "t3") == 1 && error.ToString().Contains(T3CodeLauncher.MissingCopy),
+            "专用副本缺失时禁止退回普通 CLI");
+        installed = [Cli, T3CodeLauncher.DedicatedExecutable];
+        check(await Run("gateway-cli", "t3") == 1 && error.ToString().Contains(GatewayHealth.UpdateHelperForT3Only) &&
+            store.Load().CliScope == GatewayCliScope.Off, "旧助手不会误接管终端");
+        supportsT3 = true;
+        store.Save(store.Load().WithCliScope(GatewayCliScope.All));
+        stateStore.Save(stateStore.Load() with { CliBlocked = true });
+        check(await Run("gateway-cli", "t3") == 1 && store.Load().CliScope == GatewayCliScope.All,
+            "仍在阻断时不得切换范围并遗留普通终端规则");
+        stateStore.Save(stateStore.Load().WithoutCliBlock());
+        check(await Run("gateway-cli", "t3") == 0 && store.Load().CliScope == GatewayCliScope.T3Only &&
+            !output.ToString().Contains(Cli), "专用模式只展示专用程序");
+        launched = null;
+        check(await Run("claude", "auth", "login") == 1 && launched == null, "专用模式不借用终端的默认凭据");
+        check(await Run("gateway-cli") == 1, "未验证绑定不能声称就绪");
+        t3Bound = true;
+        check(await Run("gateway-cli") == 1, "提供方未配置不能声称就绪");
+        providersReady = true;
+        check(await Run("gateway-cli") == 1, "回读的遥测策略和本地设置不符时拒绝就绪");
+        telemetry = telemetry with { Enabled = false };
+        age = TimeSpan.FromMinutes(2);
+        check(await Run("gateway-cli") == 1, "过期的出口证据不得被用作就绪证明");
+        age = TimeSpan.Zero;
+        check(await Run("gateway-cli", "status") == 0 && output.ToString().Contains("WFP 已核验"),
+            "已验证绑定和提供方设置时报告就绪");
+        port = 53721;
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit", "--t3"], live) == 1,
+            "仅有 Desktop 连接不能作为 T3 实机验收");
+        inspector.CliOnly = true;
+        cliPorts = [port];
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit", "--t3"], live) == 1,
+            "另一套 CLI 的连接不能作为 T3 专用程序的证据");
+        inspector.Image = T3CodeLauncher.DedicatedExecutable;
+        check(await ClaudeDamnCliRunner.RunAsync(["live-audit", "--t3"], live) == 0,
+            "专用程序路径和 CLI 端口同时匹配才通过 T3 验收");
+        relayBlocked = true;
+        check(await Run("gateway-cli") == 1, "网关拒绝 CLI 时不能显示就绪");
+        check(await Run("gateway-cli", "off") == 0 && store.Load().CliScope == GatewayCliScope.Off,
+            "关闭专用模式不启用全部 CLI");
     }
 
     private static async Task VerifySwitchAsync(Action<bool, string> check, DirectoryInfo root)
@@ -347,6 +440,17 @@ internal static class ClaudeCliTests
         helper.Status = helper.Status with { SupportsGatewayCli = false };
         await coordinator.ChangeGatewayCliAsync(false);
         check(!store.Load().GatewayCliEnabled, "turning it off needs no helper support");
+        installed = [Cli, T3CodeLauncher.DedicatedExecutable];
+        helper.Status = helper.Status with { SupportsGatewayCli = true };
+        await coordinator.ChangeGatewayCliAsync(true, t3Only: true);
+        check(prompt.Message == GatewayHealth.UpdateHelperForT3Only && !store.Load().ProtectCli,
+            "界面拒绝不支持专用模式的助手");
+        helper.Status = helper.Status with { SupportsT3Only = true };
+        await coordinator.ChangeGatewayCliAsync(true, t3Only: true);
+        var t3 = store.Load();
+        await coordinator.SaveSettingsAsync(t3.WithCliScope(GatewayCliScope.All), t3, true, _ => { });
+        check(t3.CliScope == GatewayCliScope.T3Only && store.Load().CliScope == GatewayCliScope.T3Only,
+            "恢复旧设置不得扩大 T3 专用防护范围");
         await coordinator.ExitAsync();
     }
 }

@@ -130,9 +130,21 @@ internal sealed class IndependentGateway : IDisposable
         catch { relay.Dispose(); throw; }
     }
 
-    public bool Verified() => VerifyBinding(ClaudeInstallDiscovery.DiscoverForGateway,
-        install => _permit?.GatewayVerified(install) == true,
-        install => _managesPermit && TryRefreshPermit(install));
+    public bool Verified() => Verified(out _);
+
+    public bool Verified(out bool t3OnlyBound)
+    {
+        // Report the exact set used in the successful WFP readback, not a second read of config.json.
+        bool dedicated = false;
+        var verified = VerifyBinding(ClaudeInstallDiscovery.DiscoverForGateway, install =>
+        {
+            dedicated = install.GatewayCliPaths is [var path] &&
+                path.Equals(T3CodeLauncher.DedicatedExecutable, StringComparison.OrdinalIgnoreCase);
+            return _permit?.GatewayVerified(install) == true;
+        }, install => _managesPermit && TryRefreshPermit(install));
+        t3OnlyBound = verified && dedicated;
+        return verified;
+    }
 
     internal bool VerifyBinding(Func<bool, ClaudeInstallation> discover, Func<ClaudeInstallation, bool> matches,
         Func<ClaudeInstallation, bool> refresh)

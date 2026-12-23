@@ -46,7 +46,7 @@
 
 只想接管 Claude Desktop 时，使用[独立网关与流量路径](docs/Claude独立网关.md)。在状态页启用后，WFP 仅放行 Claude 到专用代理端口的 TCP 连接，其他应用保持原有路由和 DNS。UDP、QUIC 及不使用代理的连接会被阻断。流量卡实时显示双向速率、连接、耗时和失败事件。终端或 T3 Code 里另装的 Claude CLI 可[单独接入](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code)，默认关闭。
 
-首页点击「接入 T3 Code」可配置独立 CLI。Desktop 和 CLI 分别检查连接、阻断和恢复。终端与 T3 Code 的独立 Claude 会话算作一端，共用的出口异常可能影响两端。升级时请同步更新并重启管理员助手。
+如果在 T3 Code 用 Claude 账号登录，同时需要保留终端的本机 API 中转，请选[仅保护 T3 Code](docs/Claude独立网关.md#只保护-t3-code-中的-claude-账号)。Desktop 和接入的 CLI 分别检查连接、阻断和恢复。共用的出口异常可能影响两端。升级时请同步更新并重启管理员助手。
 
 独立网关对本机上游要求 Clash 实时控制器可用。切到直连、代理组指向 DIRECT 或无法核验时，网关暂停转发并关闭旧连接。建议使用 Clash 全局模式并选择代理节点。配置和切换时的限制见[直连防护](docs/Claude独立网关.md#clash-直连防护)。
 
@@ -78,7 +78,7 @@
   - **一键重新适配出口地区（`set-region`）**：切换国家节点后一键重新探测出口国家、时区与期望 Locale（拒绝 `CN` 出口）并同步系统时区
   - Clash Verge / FlClash 运行模式与置顶规则审计。标准模式保留默认 16 条。指定出口模式默认 16 个后缀、8 个共享资源精确主机、3 个 UDP STUN 端口。补充域名后动态计数。手动修复共享配置会影响其他应用访问同一域名时的分流
   - 出口 ASN 网络类型审计（`ipinfo.io` + `PeeringDB`）与 Claude HTTPS 生态可达性
-  - IP 信誉检测默认将出口 IP 发送至 IPQuery、ProxyCheck 和 IPLocate 交叉验证，缓存 1 小时。可关闭交叉验证，或单独使用自定义 HTTPS 信誉接口。详见[使用指南](docs/使用指南.md)。
+  - IP 质量按风险分、代理、机房、黑名单、滥用与失陷、出口稳定性六项计分，单列待核实分值和数据可信度。默认将出口 IP 发送至 IPQuery、ProxyCheck 和 IPLocate，下载 DROP 名单在本机匹配。可选启用 SANS ISC 历史报告。详见[查询范围和评分规则](docs/使用指南.md#3-ip-信誉数据源)。
 
 ### 3. 多账号事务隔离与加密快照迁移
 
@@ -158,7 +158,7 @@ flowchart TB
 | 8 | `locale` | 系统地区 Locale | 30 分钟 / 手动 | 可选 | `CurrentCulture.Name` 与目标 Locale 一致（不一致记 `Warn`） |
 | 9 | `dns` | DNS 解析 | 30 分钟 / 变化 | 可选 | 成功采集有效解析，Fake-IP TUN 匹配 `198.18.*`（空/失败记 `Unknown`） |
 | 10 | `ipv6` | IPv6 出口 | 30 分钟 / 手动 | **硬检查** | 非 VPN 网卡无 `::/0`、`2000::/3`、`64:ff9b::/96` 路由；公网 IPv6 与 IPv4 同国 |
-| 11 | `webrtc` | WebRTC 泄露 | 启动 / 30 分钟 | 可关闭 *(泄露永硬)* | 原生 STUN 与 WebView2 ICE 无非 VPN 公网候选；确认泄露**永不降级** |
+| 11 | `webrtc` | WebRTC 泄露 | 启动 / 30 分钟 | 可关闭 *(泄露永硬)* | 原生 STUN 与 WebView2 ICE 无非 VPN 公网候选；确认泄露**永不降级**。独立网关模式核验 WFP 的 UDP 阻断规则 |
 | 12 | `active-connections` | 活动连接 | 5 秒 | 策略项 | 成功读取双栈 TCP/UDP；已建立 TCP 仅访问 `443` 或本机回环 |
 | 13 | `helper-service` | 管理员助手 | 5 秒 | **硬检查** | 受限命名管道在线且返回有效状态 |
 | 14 | `wfp-policy` | WFP 内核出站锁 | 5 秒 | **硬检查** *(严格)* | 严格模式开启时状态为 `active`（`off`/`stale`/`unavailable` 阻断） |
@@ -253,7 +253,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 - **规则模式**要求首条有效规则为 `DOMAIN,o1158394.ingest.us.sentry.io,REJECT`。FlClash 需手动添加或移除该规则。开启后若未通过核验或仍有上报连接，会阻止 Claude 启动或终止已有会话。切换模式后若未核验，请使用「维护工具 → 修复 Clash 置顶规则」后复检。命令行修改开关只保存配置。
 - 普通模式的规则对同一 Mihomo 实例的所有应用生效，只覆盖该接收域名。服务端可能更换域名，业务域名内的事件也无法按 HTTPS 路径区分。Sentry、Datadog、Segment 和 Statsig 的连接计数不能证明上传了什么。启用日志后，线路审计仅在统计变化时记录分类计数和状态。
 - 「断线模拟与 WFP 自测」包含两项。命令 `disconnect-test` 离线验证六种故障下的启动、急停和保持阻断决策。命令 `wfp-loopback-test` 需要新版管理员助手，通过仅针对助手程序的临时 WFP 规则，验证 IPv4 和 IPv6 回环连接先成功、再被拒绝、最后恢复。两项均不关闭代理，也无法证明真实物理网卡断线时零泄露。
-- WebRTC 分别展示原生 STUN 和 WebView2 ICE。探针验证响应来源、事务 ID 和消息格式，核对同一服务器返回的多个映射地址及 ICE 关联地址。超时或结果不完整时保留未验证状态。Claude 的 UDP 防火墙规则单独核验。
+- WebRTC 分别展示原生 STUN 和 WebView2 ICE。探针验证响应来源、事务 ID 和消息格式，核对同一服务器返回的多个映射地址及 ICE 关联地址。超时或结果不完整时保留未验证状态。Claude 的 UDP 防火墙规则单独核验。独立网关模式不运行 STUN 和 ICE 探测，改为按 WFP 规则判断，规则有效时显示「已由网关阻断」。
 
 启用 TCP-only 后，桌面巡检遇到过期规则会请求管理员助手自动刷新。已有桌面会话时暂缓，失败后至少间隔 30 秒再试。刷新须通过回读，原有启动和急停保护仍然生效。
 
@@ -285,7 +285,8 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `routing-scope` | 输出 Claude 保护范围、进程、规则和出口证明状态 |
 | `routing-simulate <current.json> [proposed.json]` | 离线比较分流规则，不修改配置或阻断状态 |
 | `routing-acceptance <records.json>` | 检查脱敏双出口验收记录，退出码 `0`/`1`/`2` |
-| `gateway-cli [on\|off\|status]` | 设置独立安装的 Claude CLI 是否只走独立网关，并显示 T3 Code 所需的代理变量 |
+| `gateway-cli [on\|t3\|off\|status]` | 接入全部独立 CLI、只接入 T3 Code 专用程序、关闭或查看状态 |
+| `live-audit --t3` | 核对 T3 Code 专用程序的实时 TCP 连接。仅 Desktop 在线时不通过 |
 | `claude [参数...]` | 在独立网关就绪时启动独立安装的 Claude CLI，返回它的退出码 |
 | `network-history [1\|7\|30]` | 读取结构化网络事件历史 |
 | `snapshot-export <A\|B\|C\|D> <file.csnap>` | 导出 `CSNAP001` 加密快照 *（密码经 stdin 传入）* |

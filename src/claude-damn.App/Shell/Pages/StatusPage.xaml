@@ -4,7 +4,7 @@
              xmlns:local="clr-namespace:ClaudeDamn.App.Shell.Pages"
              xmlns:shell="clr-namespace:ClaudeDamn.App.Shell"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" shell:SmoothScroll.IsEnabled="True">
         <StackPanel Margin="32,10,32,36" MaxWidth="1160">
 
             <StackPanel x:Name="StatusHeader" Margin="0,0,0,12">
@@ -140,7 +140,7 @@
                 </StackPanel>
             </Border>
 
-            <Border x:Name="QualityCard" Style="{StaticResource ShellCard}" Margin="0,0,0,14" Padding="22,16">
+            <shell:HudCard x:Name="QualityCard" Style="{StaticResource ShellHudCard}" Margin="0,0,0,14" Padding="22,16">
                 <StackPanel>
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}" Command="{Binding OpenIpQualityCommand}"
@@ -150,6 +150,11 @@
                                 <ui:SymbolIcon Symbol="ChevronRight24" FontSize="15" Margin="6,0,0,0"/>
                             </StackPanel>
                         </Button>
+                        <Button x:Name="RefreshIp" DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}"
+                                Padding="11,5" Command="{Binding RefreshIpCommand}" Content="实时刷新"
+                                ToolTip="重新核验出口，跳过本地信誉缓存，向已启用的数据源查询"/>
+                        <Button x:Name="SourceButton" DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}"
+                                Padding="10,5" Margin="0,0,6,0" Click="ToggleSources" Content="来源明细"/>
                         <TextBlock Text="IP 质量" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         <Border Style="{StaticResource ShellChip}" Margin="10,0,18,0"
                                 Background="{Binding View.IpQuality.Tone, Converter={StaticResource ToneSoftBrush}}">
@@ -158,23 +163,35 @@
                         </Border>
                         <Border Width="1" Height="16" Background="{StaticResource ShellDividerBrush}"/>
                         <TextBlock Text="{Binding View.AddressLabel}" Style="{StaticResource ShellMonoText}" FontWeight="SemiBold"
-                                   FontSize="16" Margin="18,0,10,0" VerticalAlignment="Center" ToolTip="出口 IP"/>
+                                   FontSize="15" Margin="12,0,8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   ToolTip="{Binding View.AddressLabel}"/>
                         <TextBlock Text="{Binding View.NetworkLabel}" VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis" Style="{StaticResource ShellCaption}" ToolTip="{Binding View.NetworkLabel}"/>
                     </DockPanel>
-                    <Grid Margin="0,14,0,16">
+                    <Grid Margin="0,10,0,10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="1.7*" MinWidth="322"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
-                        <Grid Width="116" Height="116" Margin="0,0,24,0" VerticalAlignment="Center"
-                              ToolTip="质量分取有效分项的平均值。信誉得分为 100 减去风险分。代理、机房、黑名单命中得 0 分，未命中得 100 分。缺失和过期项不计分。">
+                        <Grid Width="128" Height="128" Margin="0,0,16,0" VerticalAlignment="Center"
+                              ToolTip="按六项权重累计已核实的分数。缺失项保留待核实分值，无法据此判定风险。">
+                            <Ellipse Margin="-20" Opacity="0.13" IsHitTestVisible="False"
+                                     Fill="{Binding View.IpQuality.Tone, Converter={StaticResource ToneBrush}}">
+                                <Ellipse.OpacityMask>
+                                    <RadialGradientBrush>
+                                        <GradientStop Offset="0.3" Color="#FFFFFFFF"/>
+                                        <GradientStop Offset="1" Color="#00FFFFFF"/>
+                                    </RadialGradientBrush>
+                                </Ellipse.OpacityMask>
+                            </Ellipse>
+                            <Ellipse Margin="10" StrokeThickness="3" StrokeDashArray="0.33 1.5026" Opacity="0.55" IsHitTestVisible="False"
+                                     Stroke="{StaticResource ShellTextTertiaryBrush}"/>
                             <local:QualityRing Score="{Binding View.IpQuality.Score}" BorderBrush="{StaticResource ShellTrackBrush}"
                                                Foreground="{Binding View.IpQuality.Tone, Converter={StaticResource ToneBrush}}"/>
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="{Binding View.IpQuality.Points}" FontSize="34" FontWeight="SemiBold"
-                                           TextAlignment="Center" Style="{StaticResource ShellMonoText}"/>
+                                <TextBlock Text="{Binding View.IpQuality.Points}" FontSize="36"
+                                           TextAlignment="Center" Style="{StaticResource ShellReading}"/>
                                 <TextBlock Text="{Binding View.IpQuality.Caption}" TextAlignment="Center"
                                            Foreground="{StaticResource ShellTextSecondaryBrush}" FontSize="12"/>
                             </StackPanel>
@@ -188,26 +205,21 @@
                             <ItemsControl ItemsSource="{Binding View.IpQuality.Rows}" Margin="0,23,0,0">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Grid Height="30">
+                                        <Grid Height="24">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="112"/>
                                                 <ColumnDefinition Width="82"/>
                                                 <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="44"/>
+                                                <ColumnDefinition Width="70"/>
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Text="{Binding Name}" FontSize="13" VerticalAlignment="Center"/>
                                             <TextBlock Grid.Column="1" Text="{Binding Reading}" FontSize="13"
                                                        VerticalAlignment="Center" TextWrapping="NoWrap" Style="{StaticResource ShellMutedText}"/>
-                                            <Grid Grid.Column="2" Height="6" VerticalAlignment="Center">
-                                                <Border Background="{StaticResource ShellTrackBrush}" CornerRadius="3"/>
-                                                <Border Background="{Binding Tone, Converter={StaticResource ToneBrush}}" CornerRadius="3">
-                                                    <Border.RenderTransform>
-                                                        <ScaleTransform ScaleX="{Binding Fraction}"/>
-                                                    </Border.RenderTransform>
-                                                </Border>
-                                            </Grid>
-                                            <TextBlock Grid.Column="3" Text="{Binding Points}" FontSize="14" TextAlignment="Right"
-                                                       VerticalAlignment="Center" FontWeight="SemiBold" Style="{StaticResource ShellMonoText}"
+                                            <shell:MeterBar Grid.Column="2" Height="8" VerticalAlignment="Center" Fraction="{Binding Fraction}"
+                                                            Track="{StaticResource ShellTrackBrush}"
+                                                            Ink="{Binding Tone, Converter={StaticResource ToneBrush}}"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding Points}" FontSize="13" TextAlignment="Right"
+                                                       VerticalAlignment="Center" Style="{StaticResource ShellReading}"
                                                        Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}"/>
                                         </Grid>
                                     </DataTemplate>
@@ -250,14 +262,19 @@
                     </Grid>
                     <Border BorderThickness="0,1,0,0" BorderBrush="{StaticResource ShellDividerBrush}" Padding="0,12,0,0">
                         <DockPanel>
-                            <TextBlock DockPanel.Dock="Right" Text="{Binding View.Freshness}" Margin="12,0,0,0"
-                                       Style="{StaticResource ShellCaption}" MaxWidth="216" TextWrapping="Wrap"/>
+                            <TextBlock DockPanel.Dock="Right" Margin="12,0,0,0" Style="{StaticResource ShellCaption}"
+                                       Text="{Binding View.IpQuality.Confidence, StringFormat='数据可信度 · {0}'}" ToolTip="{Binding View.Freshness}"/>
                             <TextBlock Text="{Binding View.IpQuality.Description}" TextWrapping="Wrap" Style="{StaticResource ShellCaption}"
-                                       ToolTip="质量分越高越好，风险分越低越好。有效项目等权平均，缺失数据不计分。"/>
+                                       ToolTip="缺失项不加分，也不视为命中。点击来源明细查看各平台返回值。"/>
                         </DockPanel>
                     </Border>
+                    <Border x:Name="SourcePanel" Visibility="Collapsed" Margin="0,12,0,0" Padding="14,10"
+                            Background="{StaticResource ShellInsetBrush}" CornerRadius="8">
+                        <TextBlock Text="{Binding View.IpQuality.SourceDetails}" TextWrapping="Wrap" LineHeight="23"
+                                   FontSize="13" Foreground="{StaticResource ShellTextSecondaryBrush}"/>
+                    </Border>
                 </StackPanel>
-            </Border>
+            </shell:HudCard>
 
             <local:GatewayPanel x:Name="Gateway"/>
 
@@ -268,6 +285,7 @@
                 <TextBlock FontSize="16" FontWeight="SemiBold">
                     <Run Text="需要处理"/><Run Text="{Binding IssueCountText, Mode=OneWay}" Foreground="{StaticResource ShellTextTertiaryBrush}"/>
                 </TextBlock>
+                <Rectangle Height="1" Margin="16,3,16,0" Fill="{StaticResource ShellRuleBrush}"/>
             </DockPanel>
             <Border Style="{StaticResource ShellCard}" Padding="0,4"
                     Visibility="{Binding HasIssues, Converter={StaticResource BoolToVisibility}}">
@@ -350,7 +368,10 @@
             </Border>
 
             <!-- Metrics -->
-            <TextBlock Text="实时指标" Style="{StaticResource ShellSectionHeader}"/>
+            <DockPanel Margin="2,24,2,10">
+                <TextBlock Text="实时指标" FontSize="16" FontWeight="SemiBold"/>
+                <Rectangle Height="1" Margin="16,3,0,0" Fill="{StaticResource ShellRuleBrush}"/>
+            </DockPanel>
             <ItemsControl ItemsSource="{Binding View.Metrics}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
@@ -361,9 +382,13 @@
                     <DataTemplate>
                         <Border Style="{StaticResource ShellCard}" Margin="0,0,12,0" Padding="18,16">
                             <StackPanel>
-                                <TextBlock Text="{Binding Title}" Style="{StaticResource ShellCaption}"/>
-                                <TextBlock Text="{Binding Value}" Margin="0,8,0,0" FontSize="20" FontWeight="SemiBold"
-                                           Style="{StaticResource ShellMonoText}" TextTrimming="CharacterEllipsis"
+                                <DockPanel>
+                                    <Rectangle Width="3" Height="12" RadiusX="1.5" RadiusY="1.5" Margin="0,1,8,0"
+                                               Fill="{Binding Tone, Converter={StaticResource ToneBrush}}"/>
+                                    <TextBlock Text="{Binding Title}" Style="{StaticResource ShellCaption}"/>
+                                </DockPanel>
+                                <TextBlock Text="{Binding Value}" Margin="0,8,0,0" FontSize="24"
+                                           Style="{StaticResource ShellReading}" TextTrimming="CharacterEllipsis"
                                            Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}"/>
                                 <TextBlock Text="{Binding Caption}" Margin="0,6,0,0" FontSize="12"
                                            Style="{StaticResource ShellMutedText}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>

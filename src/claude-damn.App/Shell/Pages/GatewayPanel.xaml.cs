@@ -371,17 +371,26 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         Switch.IsEnabled = idle && !Setup.IsVisible;
         Disable.IsEnabled = Configure.IsEnabled = CheckGateway.IsEnabled = CheckTelemetry.IsEnabled = idle;
         ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = CliSwitch.IsEnabled = idle;
-        CliSwitch.IsChecked = state.Config.GatewayCliEnabled;
+        var selected = state.Config.CliScope != GatewayCliScope.Off;
+        CliSwitch.IsChecked = selected;
+        CliScopeTitle.Text = state.Config.CliScope switch
+        {
+            GatewayCliScope.T3Only => "Claude CLI 防护 · 仅 T3 Code",
+            GatewayCliScope.All => "Claude CLI 防护 · 终端和 T3 Code",
+            _ => "Claude CLI 防护"
+        };
+        OnlyT3.IsEnabled = idle && !selected;
+        if (selected) OnlyT3.IsChecked = state.Config.GatewayT3Only;
         var variables = ClaudeCliLauncher.VariableText(state.Config.DisableCliTelemetry);
         if (CliVariables.Text != variables) CliVariables.Text = variables;
-        CliProxy.Visibility = state.Config.GatewayCliEnabled ? Visibility.Visible : Visibility.Collapsed;
+        CliProxy.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void ToggleCli(object sender, RoutedEventArgs args)
     {
         if (DataContext is not StatusViewModel vm) return;
         var coordinator = vm.Coordinator;
-        var change = coordinator.ChangeGatewayCliAsync(!coordinator.State.Config.GatewayCliEnabled);
+        var change = coordinator.ChangeGatewayCliAsync(coordinator.State.Config.CliScope == GatewayCliScope.Off, OnlyT3.IsChecked == true);
         UpdateActions(coordinator.State);
         await change;
         UpdateActions(coordinator.State);

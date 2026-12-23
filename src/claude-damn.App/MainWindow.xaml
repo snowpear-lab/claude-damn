@@ -879,8 +879,10 @@
                                                 <TextBox x:Name="IpRepThresholdBox" Grid.Column="0" Style="{StaticResource ClaudeDamnTextBoxStyle}" AutomationProperties.Name="风险分阈值" ToolTip="风险分阈值 0-100（默认 25）"/>
                                                 <TextBox x:Name="IpRepCacheHoursBox" Grid.Column="2" Style="{StaticResource ClaudeDamnTextBoxStyle}" AutomationProperties.Name="缓存小时数" ToolTip="缓存有效期 1–2160 小时（默认 1）"/>
                                             </Grid>
-                                            <CheckBox x:Name="IpRepCrossValidateBox" Grid.Row="3" Grid.ColumnSpan="2" Margin="0,8,0,0"
-                                                      Content="默认 IPQuery 同时向 ProxyCheck 和 IPLocate 查询出口 IP"/>
+                                            <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Margin="0,8,0,0">
+                                                <CheckBox x:Name="IpRepCrossValidateBox" Content="默认 IPQuery 联查 ProxyCheck、IPLocate，下载 Spamhaus DROP 核对黑名单"/>
+                                                <CheckBox x:Name="IpRepIscBox" Content="交叉验证时向 SANS ISC 发送出口 IP，查询历史报告"/>
+                                            </StackPanel>
                                         </Grid>
                                     </StackPanel>
                                 </Border>

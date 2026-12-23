@@ -58,11 +58,11 @@ internal interface IHelperSystemExecutor
     Task<(int Terminated, int Remaining)> TerminateProcessesAsync(IReadOnlyList<int> processIds);
     // The standalone CLI side (T3 Code), always separate from the Desktop processes above.
     IReadOnlyList<string> DiscoverCliExecutablePaths() => [];
-    Task<(int Terminated, int Remaining)> TerminateCliProcessesAsync() => Task.FromResult((0, 0));
+    Task<(int Terminated, int Remaining)> TerminateCliProcessesAsync(bool t3Only) => Task.FromResult((0, 0));
     HelperWfpStatus QueryWfpDetailedSafe(string? adapterGuid, bool allowLoopback);
     HelperWfpStatus QueryWfpDetailed(string? adapterGuid, bool allowLoopback);
     Task<HelperWfpEnableResult> EnableWfpAsync(string? adapterGuid, IReadOnlyList<string> extraPaths, bool allowLoopback);
-    Task<bool> TestWfpLoopbackAsync();
+    Task<string?> TestWfpLoopbackAsync();
     void DisableWfp();
     void BlockGatewayTraffic(bool desktopOnly);
     Task FlushDnsAsync();
@@ -190,6 +190,7 @@ internal sealed class HelperCommandDispatcher
                     "clear-block" or
                     "terminate-tree" or
                     "cli-block" or
+                    "cli-block-t3" or
                     "cli-clear-block" or
                     "get-timezone" or
                     "apply-timezone" or
@@ -238,10 +239,11 @@ internal sealed class HelperCommandDispatcher
             {
                 if (_gateway?.Independent is { } relay)
                 {
-                    var verified = relay.Verified();
+                    var verified = relay.Verified(out var t3OnlyBound);
                     var snapshot = relay.Snapshot();
                     return new { ok = verified && snapshot.Health?.Ready == true, mode = "claude-only", online = relay.Online,
                         supportsGatewayRouteGuard = true, supportsGatewayCli = true, supportsCliBlock = true,
+                        supportsT3Only = true, t3OnlyBound,
                         wfpState = verified ? "active" : "unavailable", flow = snapshot };
                 }
                 if (_gateway?.IndependentRequested == true)
@@ -262,8 +264,9 @@ internal sealed class HelperCommandDispatcher
                 var pending = retry ? relay!.PauseForStatus() : relay?.PendingStatus;
                 var scan = ReadFirewallAsync(groupName, pending);
                 if (pending.HasValue) await scan;
+                var t3OnlyBound = false;
                 var wfp = relay != null
-                    ? relay.Verified() ? new HelperWfpStatus("active", "独立网关 · 仅专用回环 TCP 端口", 0)
+                    ? relay.Verified(out t3OnlyBound) ? new HelperWfpStatus("active", "独立网关 · 仅专用回环 TCP 端口", 0)
                         : new HelperWfpStatus("unavailable", "独立网关的 WFP 绑定未通过复核，已暂停转发", 0)
                     : _executor.QueryWfpDetailedSafe(request.AdapterGuid, request.AllowLoopback);
                 var fw = await scan;
@@ -288,6 +291,8 @@ internal sealed class HelperCommandDispatcher
                     supportsGatewayRouteGuard = true,
                     supportsGatewayCli = true,
                     supportsCliBlock = true,
+                    supportsT3Only = true,
+                    t3OnlyBound,
                     cliBlocked = relay?.CliBlocked == true,
                     gatewayReady = _gateway?.Matches(request.AdapterGuid, request.AllowLoopback) == true,
                     firewallApiOk = fw.ApiOk,
@@ -335,8 +340,8 @@ internal sealed class HelperCommandDispatcher
                 if (!_testLock.Wait(0)) return new { ok = false, error = "WFP 自测正在运行" };
                 try
                 {
-                    var success = await _executor.TestWfpLoopbackAsync();
-                    return new { ok = success, detail = success ? "助手 IPv4 / IPv6 回环先连通、再拒绝、最后恢复" : "未验证 WFP 回环阻断与恢复" };
+                    var error = await _executor.TestWfpLoopbackAsync();
+                    return new { ok = error is null, error, detail = error ?? "助手 IPv4 / IPv6 回环先连通、再拒绝、最后恢复" };
                 }
                 finally { _testLock.Release(); }
             }
@@ -347,7 +352,8 @@ internal sealed class HelperCommandDispatcher
             {
                 if (request.Command is "gateway-start" or "gateway-start-claude" or "gateway-stop" or "gateway-disable")
                     return await ChangeGatewayAsync(request.Command);
-                if (request.Command == "cli-block") return await BlockCliAsync(groupName + ".Cli");
+                if (request.Command is "cli-block" or "cli-block-t3")
+                    return await BlockCliAsync(groupName + ".Cli", request.Command == "cli-block-t3");
                 if (request.Command == "cli-clear-block")
                 {
                     // Keep refusing the CLI if its rules could not be removed.
@@ -570,17 +576,18 @@ internal sealed class HelperCommandDispatcher
     }
 
     // Cuts the standalone CLI only. Desktop's rules, processes and gateway streams are not touched.
-    private async Task<object> BlockCliAsync(string group)
+    private async Task<object> BlockCliAsync(string group, bool t3Only)
     {
         // The gateway first: it ends open streams at once and refuses a session T3 Code restarts.
         _gateway?.Independent?.BlockCli(true);
         // Read before ending them, because a copy only T3 Code knows is found by its running process.
-        var paths = _executor.DiscoverCliExecutablePaths().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var (terminated, _) = await _executor.TerminateCliProcessesAsync();
+        string[] paths = t3Only ? [T3CodeLauncher.DedicatedExecutable]
+            : _executor.DiscoverCliExecutablePaths().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var (terminated, _) = await _executor.TerminateCliProcessesAsync(t3Only);
         await _executor.ClearFirewallGroupAsync(group);
         foreach (var path in paths)
             await _executor.AddFirewallBlockRuleAsync(group + "." + HashPath(path), group, path);
-        var (late, remaining) = await _executor.TerminateCliProcessesAsync();
+        var (late, remaining) = await _executor.TerminateCliProcessesAsync(t3Only);
         return new
         {
             ok = remaining == 0, terminated = terminated + late, remaining, paths = paths.Length,
@@ -762,19 +769,19 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
     }
 
     public IReadOnlyList<string> DiscoverCliExecutablePaths() =>
-        ClaudeCliLauncher.InstalledPaths().Concat(new WindowsProcessInspector().FindCliProcessTree()
+        ClaudeInstallDiscovery.SelectedCliPaths().Concat(new WindowsProcessInspector().FindCliProcessTree()
             .Where(p => p.UserSid == CurrentUserSid && Path.IsPathFullyQualified(p.Path) &&
                 Path.GetFileName(p.Path).Equals("claude.exe", StringComparison.OrdinalIgnoreCase))
             .Select(p => p.Path)).ToArray();
 
     // One by one instead of whole trees: a Desktop opened from a CLI session belongs to the other side.
-    public async Task<(int Terminated, int Remaining)> TerminateCliProcessesAsync()
+    public async Task<(int Terminated, int Remaining)> TerminateCliProcessesAsync(bool t3Only)
     {
         var inspector = new WindowsProcessInspector();
         var terminated = 0;
         for (var pass = 0; ; pass++)
         {
-            var running = inspector.FindCliProcessTree();
+            var running = t3Only ? inspector.FindT3ProcessTree() : inspector.FindCliProcessTree();
             if (running.Count == 0 || pass == 3) return (terminated, running.Count);
             foreach (var item in running)
                 if (WindowsProcessInspector.TryTerminateOwned(item)) terminated++;

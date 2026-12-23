@@ -22,6 +22,8 @@ internal sealed record ClientStatus(string Label, string Detail, string Action, 
             return new(waiting ? "已暂停" : "有风险", waiting ? "等待上游恢复" :
                 (gate.BlockingFailures.FirstOrDefault()?.Title ?? "网关检查") + "未通过", "重新检查", waiting ? Tone.Warn : Tone.Error);
         }
+        if (cli && state.Config.GatewayT3Only && report.Network.T3SettingsVerified != true)
+            return new("待配置", "请核对 Claude 提供方设置", "重新检查", Tone.Warn);
         var count = report.ProtectedProcesses.Count;
         var connections = report.Network.TcpEndpoints?.Count ?? report.Network.ActiveConnections.Count;
         var detail = count > 0 ? $"{count} 进程 · TCP {connections} 条" : "未运行 · 启动前复检";

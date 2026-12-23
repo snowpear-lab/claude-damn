@@ -53,7 +53,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
 
     private NetworkSnapshot WithUsageHistory(ClaudeDamnConfig config, bool running, NetworkSnapshot snapshot)
     {
-        if (!running && config.IndependentGatewayEnabled && config.GatewayCliEnabled &&
+        if (!running && config.ProtectCli &&
             !config.IsCheckDisabled(ClaudeDamnCheckIds.IpConsistency))
         {
             // Keep standalone CLI processes out of Desktop termination and account switching.
@@ -178,6 +178,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         CancellationToken cancellationToken)
     {
         if (checkId.Equals(ClaudeDamnCheckIds.ClaudeDomains, StringComparison.OrdinalIgnoreCase)) _httpsCooldown.Reset();
+        if (ClaudeDamnCheckIds.IpReputationIds.Contains(checkId)) config = config with { RefreshReputation = true };
         if (config.IndependentGatewayEnabled)
             return await CaptureNetworkCoreAsync(config, protectedProcesses, true, cancellationToken);
         if (config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || previous.ProxyPathSkipped || previous.LocalPolicyPending)

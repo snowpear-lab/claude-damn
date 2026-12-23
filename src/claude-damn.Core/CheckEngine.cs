@@ -411,10 +411,13 @@ public sealed class ClaudeDamnCheckEngine
         var issue = network.CliProtectionIssue ?? (listed is null ? "无法读取 Claude CLI 进程列表"
             : processes.Any(p => p.UncoveredCli) ? "T3 Code 正在使用未纳入网关的 Claude CLI，请改用官方脚本或 npm 默认目录中的安装。"
             : null);
+        var needsSetup = config.GatewayT3Only && network.T3SettingsVerified != true;
         var own = AttachEvidence(
         [
-            Result(ClaudeDamnCheckIds.ClaudeProcess, "Claude CLI 进程", issue is null ? CheckStatus.Ok : CheckStatus.Fail,
-                issue is not null, issue ?? (processes.Count > 0 ? $"已识别 {processes.Count} 个进程" : "当前没有运行中的 Claude CLI 会话")),
+            Result(ClaudeDamnCheckIds.ClaudeProcess, "Claude CLI 进程",
+                issue != null ? CheckStatus.Fail : needsSetup ? CheckStatus.Warn : CheckStatus.Ok,
+                issue is not null, issue ?? (needsSetup ? "请核对 T3 Code 专用程序、账号目录、用量访问和代理变量"
+                    : processes.Count > 0 ? $"已识别 {processes.Count} 个进程" : "当前没有运行中的 Claude CLI 会话")),
             EvaluateGatewayConnections(network, processes, "Claude CLI 连接")
         ], config, network, processes);
         return (own, network, processes);
@@ -592,7 +595,7 @@ public sealed class ClaudeDamnCheckEngine
             checks.Add(EvaluateIpConsistency(config, network, processes.Count > 0 || network.ClaudeUsageActive) with { Blocking = false });
             checks.Add(EvaluateTimezone(config, network) with { Blocking = false });
             checks.Add(EvaluateIpv6(config, network) with { Blocking = false });
-            checks.Add(EvaluateWebRtc(config, network) with { Blocking = false });
+            checks.Add(EvaluateGatewayWebRtc(config, network, ready));
             checks.Add(EvaluateGatewayConnections(network, processes));
             checks.Add(EvaluateGatewayDomain(config, network, ready));
             if (network.LiveRoutes is { } telemetry)
@@ -1010,6 +1013,23 @@ public sealed class ClaudeDamnCheckEngine
             return Result(id, title, CheckStatus.Unknown, false, "未取得有效的独立网关和 WFP 规则核验结果");
         return Result(id, title, CheckStatus.Ok, false,
             $"网关 WFP 规则已核验，仅放行 TCP 127.0.0.1:{ClaudeDamnConfig.IndependentPort}，限制 IPv4 和 IPv6 出站 UDP");
+    }
+
+    // STUN from this process would measure claude-damn's own network, so independent
+    // mode judges WebRTC by the rules that keep Claude's UDP from leaving directly.
+    private CheckResult EvaluateGatewayWebRtc(ClaudeDamnConfig config, NetworkSnapshot network, bool ready)
+    {
+        const string id = ClaudeDamnCheckIds.WebRtc;
+        const string title = "WebRTC 泄露";
+        if (config.IsCheckDisabled(id)) return Skipped(id, title);
+        if (EvaluateGatewayUdp(network, ready).Status == CheckStatus.Ok)
+            return Result(id, title, CheckStatus.Ok, false,
+                "已由网关阻断：WFP 规则禁止 Claude 直接发出 UDP，WebRTC 无法绕过网关。仅核验规则，不包括外部浏览器");
+        var reason = !network.HelperAlive ? "管理员助手离线"
+            : network.WfpPolicyState != "active" ? "WFP 出站锁未生效"
+            : !ready ? "独立网关未就绪或出口核验已失效"
+            : "防火墙规则核验结果缺失或已过期";
+        return Result(id, title, CheckStatus.Unknown, false, $"未验证 · {reason}，无法确认 Claude 的 UDP 是否已阻断");
     }
 
     private static CheckResult EvaluateTcpOnly(ClaudeDamnConfig config, NetworkSnapshot network)
@@ -1515,7 +1535,9 @@ public sealed class ClaudeDamnCheckEngine
                 string.IsNullOrWhiteSpace(network.AsnDetail) ? "未获取到出口 ASN 信息" : network.AsnDetail);
         }
 
-        var isIsp = string.Equals(network.AsnType, "Cable/DSL/ISP", StringComparison.OrdinalIgnoreCase);
+        var isIsp = string.Equals(network.AsnType, "Cable/DSL/ISP", StringComparison.OrdinalIgnoreCase) ||
+            network.AsnType.Equals("isp", StringComparison.OrdinalIgnoreCase) ||
+            network.AsnType.Equals("residential", StringComparison.OrdinalIgnoreCase);
         return Result(
             ClaudeDamnCheckIds.Asn,
             "ASN 网络类型",
@@ -1700,7 +1722,12 @@ public sealed class ClaudeDamnCheckEngine
         else if (rep!.BlacklistCount.HasValue)
         {
             var dirty = rep.BlacklistCount.Value >= 1;
-            results.Add(OptionalResult(
+            if (rep.Drop is { } drop)
+            {
+                results.Add(Result(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", dirty ? CheckStatus.Warn : CheckStatus.Ok,
+                    false, $"Spamhaus DROP IPv4 · {(dirty ? "命中" : "未命中")} · 名单 {drop.Published:yyyy-MM-dd} UTC"));
+            }
+            else results.Add(OptionalResult(
                 config,
                 ClaudeDamnCheckIds.IpRepBlacklist,
                 "IP 黑名单",
@@ -1710,10 +1737,9 @@ public sealed class ClaudeDamnCheckEngine
         }
         else if (config.IpReputation?.Url == IpReputationConfig.DefaultFreeUrl)
         {
-            // The built-in readings do not include a blacklist count. This is
-            // neither a clean bill of health nor a risk finding.
+            // Missing or incomplete list data must never count as a negative match.
             results.Add(new(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", CheckStatus.Skip, false,
-                "内置数据源未提供黑名单计数，本项不参与评分",
+                rep.Drop?.Error is { } error ? $"Spamhaus DROP 未核验 · {error}" : "当前数据源未提供黑名单计数",
                 new Dictionary<string, string> { ["collection_state"] = "not-provided" }));
         }
         else
@@ -1721,8 +1747,8 @@ public sealed class ClaudeDamnCheckEngine
             results.Add(Result(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", CheckStatus.Warn, false, "数据源未提供黑名单信息"));
         }
 
-        if (unavailable.Length == 0 && rep?.Sources is { Count: > 0 } sources)
-            IpReputationComparison.Annotate(results, sources, config);
+        if (unavailable.Length == 0 && rep?.Sources is { } sources)
+            IpReputationComparison.Annotate(results, sources, config, rep);
         return results;
     }
 
@@ -1983,6 +2009,13 @@ public sealed class ClaudeDamnCheckEngine
                         ev["exit_ipv6"] = network.ExitIpv6;
                         ev["exit_ipv6_country"] = network.ExitIpv6Country;
                         ev["non_vpn_routes"] = string.Join(",", network.PublicIpv6Routes ?? Array.Empty<string>());
+                        break;
+                    case ClaudeDamnCheckIds.WebRtc when config.IndependentGatewayEnabled:
+                        ev["udp_source"] = "gateway-wfp";
+                        ev["wfp_state"] = network.WfpPolicyState;
+                        ev["verification"] = "仅核验规则，未运行 STUN/ICE 探测或抓包";
+                        if (check.Status != CheckStatus.Ok)
+                            ev["next_step"] = "请确认独立网关和管理员助手在线，再复检 WFP 出站锁。";
                         break;
                     case ClaudeDamnCheckIds.WebRtc:
                         ev["udp_ice"] = WebRtcProbeSummary(network) +

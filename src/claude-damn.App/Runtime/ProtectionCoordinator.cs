@@ -258,9 +258,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     /// <summary>Full check started from a button.</summary>
     public Task<bool> FullCheckAsync() =>
-        RunExclusiveAsync("正在执行完整环境检查…", async () => await RunCheckAsync(true));
+        RunExclusiveAsync("正在执行完整环境检查…", async () => await RunCheckAsync(true, refreshReputation: true));
 
-    public async Task<ClaudeDamnReport?> RunCheckAsync(bool full)
+    public async Task<ClaudeDamnReport?> RunCheckAsync(bool full, bool refreshReputation = false)
     {
         if (!await EnterCheckAsync())
         {
@@ -269,7 +269,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
         try
         {
-            return await RunCheckCoreAsync(full);
+            return await RunCheckCoreAsync(full, refreshReputation);
         }
         finally
         {
@@ -302,7 +302,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         return true;
     }
 
-    private async Task<ClaudeDamnReport?> RunCheckCoreAsync(bool full)
+    private async Task<ClaudeDamnReport?> RunCheckCoreAsync(bool full, bool refreshReputation = false)
     {
         var version = _networkChanges.Version;
         if (!NetworkCurrent(version)) return null;
@@ -321,7 +321,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 : "正在执行轻量网络与进程检查…";
             using var cycleTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token, _networkCycle.Token);
             cycleTimeout.CancelAfter(TimeSpan.FromSeconds(full ? 45 : 20));
-            var report = await _checks.RunAsync(_config, full, cycleTimeout.Token);
+            var request = refreshReputation ? _config with { RefreshReputation = true } : _config;
+            var report = await _checks.RunAsync(request, full, cycleTimeout.Token);
             cycleTimeout.Token.ThrowIfCancellationRequested();
             if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
             if (full || report.Network.ContextChanged)
@@ -541,7 +542,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             // No usable baseline means this is a full cycle, with the same
             // deadline, stale evidence handling and protection decisions.
             if (_lastReport is null || _fullCheckPending)
-                return await RunCheckCoreAsync(full: true) is not null;
+                return await RunCheckCoreAsync(full: true, refreshReputation: ClaudeDamnCheckIds.IpReputationIds.Contains(checkId)) is not null;
             var title = State.Monitor?.Rows.FirstOrDefault(row => row.Check.Id == checkId)?.Check.Title ?? checkId;
             State.StatusLine = $"正在复检「{title}」…";
             using var retestTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token, _networkCycle.Token);
@@ -647,12 +648,15 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         catch (Exception ex) { return new(false, ex.Message, null); }
     }
 
+    // Older helpers must reject this narrower command instead of applying their all-CLI block.
+    private string CliBlockCommand => _config.GatewayT3Only ? "cli-block-t3" : "cli-block";
+
     private async Task BlockCliAsync(ClaudeDamnReport report, IReadOnlyList<CheckResult> failures, string? trigger)
     {
         var original = State.CliTrip;
         var at = DateTimeOffset.UtcNow;
         // The helper independently resolves identities and ends only CLI relay streams and processes.
-        var result = await SendProtectionAsync("cli-block", report);
+        var result = await SendProtectionAsync(CliBlockCommand, report);
         if (!result.Success) await TerminateLocallyAsync(report, cli: true);
         State.CliTrip = original is null
             ? BlockNotice.Create(failures, trigger, result.Success ? null : result.Detail, at)
@@ -898,10 +902,11 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 return;
             }
 
+            var restoreCommand = cli ? CliBlockCommand : "apply-block";
             var helperResult = await SendProtectionAsync(cli ? "cli-clear-block" : "clear-block", side);
             if (!Current())
             {
-                var restored = await SendProtectionAsync(cli ? "cli-block" : "apply-block", side);
+                var restored = await SendProtectionAsync(restoreCommand, side);
                 if (!restored.Success)
                     RecordNetworkEvent(cli ? NetworkEventKind.CliBlockUnconfirmed : NetworkEventKind.BlockUnconfirmed);
                 State.StatusLine = restored.Success ? "解除阻断时网络或配置变化，已重新阻断" : "恢复过程中状态变化，未能确认防火墙阻断";
@@ -935,6 +940,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     {
         State.CliTrip = null;
         SaveCliState();
+        // Present() restores a block it finds in the report, and a failed check presents this one again.
+        if (_lastReport is { Cli: { } cli })
+            _lastReport = _lastReport with { Cli = cli with { Network = cli.Network with { CliRelayBlocked = false } } };
     }
 
     /// <summary>Launches Claude only when the gate allows and nothing changed since the check.</summary>
@@ -1027,6 +1035,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             {
                 ClearTrip(_lastReport?.ObservedAt);
             }
+            if (State.CliBlocked && (await SendHelperAsync("cli-clear-block", _lastReport)).Success) ClearCliTrip();
 
             // The managed tunnel has an independent lifetime. Keep its persistent lock across UI exits.
             if (!_config.ManagedGatewayEnabled && !_config.IndependentGatewayEnabled) await SendHelperAsync("wfp-disable", null);
@@ -1150,7 +1159,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             TcpOnlyDetail: result.TcpOnlyDetail ?? string.Empty,
             GatewayReady: result.GatewayReady,
             CliProtectionIssue: result.CliIssue,
-            CliRelayBlocked: result.CliRelayBlocked);
+            CliRelayBlocked: result.CliRelayBlocked,
+            T3OnlyBound: result.T3OnlyBound);
     }
 
     private async Task<HelperCallResult> ApplySavedTcpOnlyAsync()

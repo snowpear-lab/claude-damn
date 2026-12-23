@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Threading;
 using ClaudeDamn.Core;
@@ -8,6 +10,7 @@ internal static class UiResponsivenessTests
 {
     internal static async Task RunAsync(ICollection<string> failures)
     {
+        CheckPriority(failures);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
@@ -36,6 +39,35 @@ internal static class UiResponsivenessTests
         thread.Start();
         await completion.Task.WaitAsync(TimeSpan.FromSeconds(15));
     }
+
+    private static void CheckPriority(ICollection<string> failures)
+    {
+        using var current = Process.GetCurrentProcess();
+        int Read(int kind) => NtQueryInformationProcess(current.Handle, kind, out var value, sizeof(int), 0) == 0 ? value : -1;
+        void Write(int kind, int value) => ProcessPriority.NtSetInformationProcess(current.Handle, kind, value, sizeof(int));
+        var before = (current.PriorityClass, Io: Read(ProcessPriority.Io), Memory: Read(ProcessPriority.Memory));
+        try
+        {
+            // What a scheduled task gets by default.
+            current.PriorityClass = ProcessPriorityClass.BelowNormal;
+            Write(ProcessPriority.Io, 1);
+            Write(ProcessPriority.Memory, 2);
+            ProcessPriority.UseNormal();
+            current.Refresh();
+            var after = (current.PriorityClass, Io: Read(ProcessPriority.Io), Memory: Read(ProcessPriority.Memory));
+            if (after != (ProcessPriorityClass.Normal, 2, 5))
+                failures.Add($"计划任务启动后应恢复正常的 CPU、磁盘和内存优先级，实际为 {after}");
+        }
+        finally
+        {
+            current.PriorityClass = before.PriorityClass;
+            Write(ProcessPriority.Io, before.Io);
+            Write(ProcessPriority.Memory, before.Memory);
+        }
+    }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(IntPtr process, int kind, out int value, int size, IntPtr read);
 
     private static async Task CheckEngineAsync(Dispatcher dispatcher, ICollection<string> failures)
     {

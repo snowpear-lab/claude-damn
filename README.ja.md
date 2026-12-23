@@ -152,7 +152,7 @@ flowchart TB
 | 8 | `locale` | システム Locale | 30 分 / 手動 | 任意 | `CurrentCulture.Name` が目標地域と一致 (`Warn`) |
 | 9 | `dns` | DNS 解決 | 30 分 / 変化 | 任意 | 有効な解決結果を取得し、Fake-IP TUN は `198.18.*` と一致 |
 | 10 | `ipv6` | IPv6 出口 | 30 分 / 手動 | **必須** | 非 VPN NIC に `::/0`・`2000::/3`・`64:ff9b::/96` が無く、公開 IPv6 は IPv4 と同国 |
-| 11 | `webrtc` | WebRTC リーク | 起動 / 30 分 | 切替可 *(リーク必須)* | ネイティブ STUN と WebView2 ICE に非 VPN グローバル候補無し；確定リークは**格下げ不可** |
+| 11 | `webrtc` | WebRTC リーク | 起動 / 30 分 | 切替可 *(リーク必須)* | ネイティブ STUN と WebView2 ICE に非 VPN グローバル候補無し；確定リークは**格下げ不可**。独立ゲートウェイモードでは UDP を遮断する WFP ルールを確認 |
 | 12 | `active-connections` | アクティブ接続 | 5 秒 | ポリシー | デュアルスタック TCP/UDP 取得成功、確立済み TCP は `443` またはループバックのみ |
 | 13 | `helper-service` | 管理者ヘルパー | 5 秒 | **必須** | ACL 制限付き名前付きパイプが正常応答 |
 | 14 | `wfp-policy` | WFP カーネルロック | 5 秒 | **必須** *(厳格時)* | 厳格モード有効時に `active`（`off`/`stale`/`unavailable` は遮断） |

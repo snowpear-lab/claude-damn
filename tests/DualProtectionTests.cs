@@ -102,6 +102,11 @@ internal static class DualProtectionTests
         probe.FailShared = true;
         var shared = await engine.RunAsync(Config, false, default);
         Check(shared.BlockingFailures.Count > 0 && shared.Cli?.BlockingFailures.Count > 0, "助手离线两端都不能启动");
+        probe.FailShared = false;
+        var setup = await engine.RunAsync(Config.WithCliScope(GatewayCliScope.T3Only), true, default);
+        Check(setup.Cli?.Checks.Any(c => c.Id == ClaudeDamnCheckIds.ClaudeProcess && c.Status == CheckStatus.Warn &&
+            !c.Blocking && c.Detail.Contains("专用程序")) == true &&
+            setup.Cli.BlockingFailures.Count == 0, "缺少提供方设置证明时提示配置，但不误关运行中的安全连接");
 
         await ProtectionCoordinatorTests.OnDispatcherAsync(async () =>
         {
@@ -148,6 +153,15 @@ internal static class DualProtectionTests
     {
         await using (var fx = new Fixture())
         {
+            fx.Services.ConfigStore.Save(Config.WithCliScope(GatewayCliScope.T3Only));
+            fx.Coordinator.SyncExternalConfigIfChanged();
+            fx.Next = () => Report(cliFails: true);
+            await fx.Coordinator.StartAsync();
+            check(fx.Helper.Commands.Contains("cli-block-t3") && !fx.Helper.Commands.Contains("cli-block") &&
+                fx.State.CliBlocked && !fx.State.Blocked, "T3 防护不向旧助手发送全局 CLI 阻断命令");
+        }
+        await using (var fx = new Fixture())
+        {
             fx.DesktopRunning = false;
             fx.Helper.FailCommand = "cli-block";
             fx.Next = () => throw new OperationCanceledException();
@@ -185,6 +199,31 @@ internal static class DualProtectionTests
             await fx.Coordinator.RecoverCliAsync();
             check(fx.State.CliBlocked && fx.Helper.Commands.Last() == "cli-block" && !fx.State.Blocked,
                 "恢复期间配置改变须重新阻断原来的一端");
+        }
+        await using (var fx = new Fixture())
+        {
+            fx.Next = () => Report(cliFails: true);
+            await fx.Coordinator.StartAsync();
+            fx.DesktopRunning = fx.CliRunning = false;
+            // The relay still refuses the CLI during the check before the recovery. The check after it fails.
+            fx.Next = () => Report() is var report && report.Cli is { } cli
+                ? report with { Cli = cli with { Network = cli.Network with { CliRelayBlocked = true } } } : report;
+            fx.Helper.OnCommand = command =>
+            {
+                if (command == "cli-clear-block") fx.Next = () => throw new IOException("模拟复检失败");
+            };
+            await fx.Coordinator.RecoverCliAsync();
+            check(!fx.State.CliBlocked && !fx.Services.StateStore.Load().CliBlocked,
+                "恢复后复检失败，不得按旧报告重新显示 CLI 阻断");
+        }
+        await using (var fx = new Fixture())
+        {
+            fx.Next = () => Report(true, true);
+            await fx.Coordinator.StartAsync();
+            fx.Helper.Clear();
+            await fx.Coordinator.ExitAsync();
+            check(fx.Helper.Commands.Contains("clear-block") && fx.Helper.Commands.Contains("cli-clear-block") &&
+                fx.Services.StateStore.Load() is { Blocked: false, CliBlocked: false }, "退出程序须解除两端的阻断");
         }
 
         static ClaudeDamnReport Pause(bool cliBad = false)

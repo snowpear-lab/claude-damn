@@ -210,12 +210,17 @@ public sealed partial class WindowsEnvironmentProbe
         // these diagnostic rows explicit instead of silently dropping them.
         observations[ClaudeDamnCheckIds.Ipv6] = new(true, policyAt,
             "独立网关仅转发已授权 TCP，Claude 的 IPv6 直连由 WFP 阻断");
-        observations[ClaudeDamnCheckIds.WebRtc] = new(true, policyAt,
-            "独立网关模式不采集浏览器 ICE/STUN，未将其当作通过");
+        // WebRTC is judged by the WFP readback, so it shares that observation.
+        observations[ClaudeDamnCheckIds.WebRtc] = observations[ClaudeDamnCheckIds.WfpPolicy];
         observations[ClaudeDamnCheckIds.ClientLanguage] = new(!string.IsNullOrWhiteSpace(clientLang), now,
             string.IsNullOrWhiteSpace(clientLang) ? "未读取 Claude config.json 的 locale" : clientLangSource);
-        observations[ClaudeDamnCheckIds.Asn] = new(false, now,
-            "独立网关健康探针未提供 ASN，未为此项发起系统直连查询");
+        var owners = reputation?.Record?.Sources?.Where(s => !string.IsNullOrEmpty(s.Asn)).ToArray() ?? [];
+        var networks = owners.Select(s => s.Asn!.StartsWith("AS", StringComparison.OrdinalIgnoreCase)
+            ? s.Asn : "AS" + s.Asn).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var types = owners.Select(s => s.NetworkType).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var asnDetail = owners.Length == 0 ? "当前网关信誉数据未提供 ASN，未发起系统直连查询"
+            : string.Join(" · ", owners.Select(s => $"{s.Name} {s.Asn} {s.NetworkType ?? "类型未知"}"));
+        observations[ClaudeDamnCheckIds.Asn] = owners.Length > 0 ? reputation!.Observation : new(false, now, asnDetail);
         RecordReputation(observations, reputation?.Observation);
         observations[ClaudeDamnCheckIds.TcpOnlyPolicy] = config.TcpOnlyEnabled
             ? new(helper is { HelperAlive: true, TcpOnlyState: "active" or "off" or "stale" or "invalid" }, policyAt)
@@ -231,7 +236,7 @@ public sealed partial class WindowsEnvironmentProbe
             CurrentWindowsTimezone: currentWindowsTimezone,
             Ipv6ProbeDetail: "独立网关仅转发已授权 TCP，Claude 的 IPv6 直连由 WFP 阻断",
             ClientLanguage: clientLang, ClientLanguageSource: clientLangSource,
-            AsnDetail: "独立网关健康探针未提供 ASN，未为此项发起系统直连查询",
+            AsnOrg: string.Join(" / ", networks), AsnType: string.Join(" / ", types), AsnDetail: asnDetail,
             ClashMode: clashAudit?.Mode ?? string.Empty,
             ClashRulesStatus: clashAudit?.Status ?? string.Empty,
             ClashRulesDetail: clashAudit?.Detail ?? string.Empty,
@@ -246,6 +251,10 @@ public sealed partial class WindowsEnvironmentProbe
                 (health.Ready ? "" : "独立网关出口未通过核验，已跳过 IP 信誉查询"),
             Observations: observations, TcpEndpoints: table.Tcp, UdpEndpoints: table.Udp, CapturedAt: now,
             ContextChanged: changed, IndependentGateway: health, InternalSocketPairs: internalPairs,
-            CliProtectionIssue: helper?.CliProtectionIssue, CliRelayBlocked: helper?.CliRelayBlocked == true);
+            CliProtectionIssue: helper?.CliProtectionIssue ??
+                (config.GatewayT3Only && helper?.T3OnlyBound != true ? GatewayHealth.T3BindingMissing : null),
+            CliRelayBlocked: helper?.CliRelayBlocked == true,
+            T3SettingsVerified: config.GatewayT3Only ?
+                T3CodeLauncher.HasDedicatedCopy() && T3CodeLauncher.CheckProviders(config.DisableCliTelemetry, true).Count == 0 : null);
     }
 }

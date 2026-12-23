@@ -1,5 +1,6 @@
 using ClaudeDamn.App.Runtime;
 using System.IO;
+using System.Xml.Linq;
 using System.Windows;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -55,8 +56,8 @@ internal static class ShellRender
                         var clean = new IpReputationRecord(DateTimeOffset.UtcNow, 12, IsProxy: false, IsVpn: false,
                             IsTor: false, IsHosting: false, BlacklistCount: 0,
                             Sources: [new("IPQuery", 12, false, false, false, false),
-                                new("ProxyCheck", 6, false, false, false, false),
-                                new("IPLocate", null, false, false, false, false)]);
+                                new("ProxyCheck", 6, false, false, false, false, "AS64500", "Business", false),
+                                new("IPLocate", null, false, false, false, false, "64500", "isp", false)]);
                         var healthy = await FullReportAsync(new ExtendedFakeProbe { IpReputation = clean }, withClaude: false);
                         var gatewayConfig = ClaudeDamnConfig.CreateDefault() with
                         {
@@ -100,8 +101,8 @@ internal static class ShellRender
                             state.Presented = report;
                             state.Monitor = new(report, state.Config);
                             state.RenderRevision++;
-                            if (state.Monitor.IpQuality is not { QualityScore: 96, Blacklist: "未提供" })
-                                throw new InvalidOperationException("独立网关首页应显示有效的三项参考分和缺失项");
+                            if (state.Monitor.IpQuality is not { QualityScore: 71.4, Blacklist: "未提供" })
+                                throw new InvalidOperationException("独立网关首页应显示有效的四项已核实得分和缺失项");
                             if (window.Settings.Quick is not { TcpOnly: false, TcpTitle: "额外 UDP 阻断", TcpStatus: "网关已核验" })
                                 throw new InvalidOperationException("首页应区分网关 UDP 核验结果和额外防火墙开关");
                             panel.ShowSample(FlowView.Compose(state.Config, report, flow,
@@ -116,8 +117,18 @@ internal static class ShellRender
                         {
                             var brush = (SolidColorBrush)window.FindResource("ShellCardBrush");
                             var before = brush.Color;
+                            var tint = (SolidColorBrush)Tint.At(brush, 0.5);
                             window.AppearanceButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                             if (brush.Color == before) throw new InvalidOperationException("缓存页面未切换主题");
+                            if (tint.Color.R != brush.Color.R || tint.Color.B != brush.Color.B || tint.Color.A is 0 or 255)
+                                throw new InvalidOperationException("半透明画刷应跟随主题颜色");
+                        }
+
+                        if (Environment.GetCommandLineArgs().Contains("--scroll"))
+                        {
+                            await RenderAsync(Path.Combine(outputFolder, "scroll.png"), (_, _, _) => Task.FromResult(healthy), false, ShowFlow,
+                                verify: window => ScrollProbe.RunAsync(window, () => ShowFlow(window)));
+                            return;
                         }
 
                         if (telemetryOnly)
@@ -125,11 +136,31 @@ internal static class ShellRender
                             foreach (var theme in new[] { "dark", "light" })
                             {
                                 ClaudeDamnLogger? log = null;
+                                await RenderAsync(Path.Combine(outputFolder, $"t3-only-{theme}.png"), (_, _, _) => Task.FromResult(healthy), false,
+                                    window =>
+                                    {
+                                        if (theme == "light")
+                                        {
+                                            ToggleTheme(window);
+                                            window.Width = window.MinWidth;
+                                            window.Height = window.MinHeight;
+                                        }
+                                    },
+                                    prepare: services => services.ConfigStore.Save(services.ConfigStore.Load() with
+                                    {
+                                        GatewayT3Only = true, DisableCliTelemetry = true
+                                    }), verify: async window =>
+                                    {
+                                        await VerifyGatewaySetupAsync(window);
+                                        var panel = Descendants<GatewayPanel>(window).Single();
+                                        if (!panel.OnlyT3.IsVisible || panel.OnlyT3.IsEnabled || panel.OnlyT3.IsChecked != true ||
+                                            !panel.CliVariables.Text.Contains("DISABLE_ERROR_REPORTING=1"))
+                                            throw new InvalidOperationException("T3 专用程序的防护范围或遥测变量显示错误");
+                                    });
                                 await RenderAsync(Path.Combine(outputFolder, $"telemetry-{theme}.png"), (_, _, _) => Task.FromResult(healthy), false, window =>
                                 {
                                     if (theme == "light")
                                     {
-                                        ToggleTheme(window);
                                         window.Width = window.MinWidth;
                                         window.Height = window.MinHeight;
                                     }
@@ -183,6 +214,27 @@ internal static class ShellRender
                             return;
                         }
                         await RenderAsync(Path.Combine(outputFolder, "gateway-active.png"), (_, _, _) => Task.FromResult(healthy), false, ShowFlow);
+                        var withSources = await GatewayReportAsync(gatewayConfig, clean with
+                            { Drop = new(false, clean.CheckedAt, "模拟数据") });
+                        await RenderAsync(Path.Combine(outputFolder, "ip-sources.png"), (_, _, _) => Task.FromResult(healthy), false,
+                            window =>
+                            {
+                                window.Width = window.MinWidth;
+                                window.Height = window.MinHeight;
+                                ShowFlow(window);
+                                var page = Descendants<StatusPage>(window).Single();
+                                var state = window.Coordinator.State;
+                                state.Presented = withSources;
+                                state.Monitor = new(withSources, state.Config);
+                                state.RenderRevision++;
+                                page.SourceButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                                window.UpdateLayout();
+                                if (!page.SourcePanel.IsVisible || !page.RefreshIp.IsEnabled ||
+                                    !Descendants<System.Windows.Controls.TextBlock>(page.SourcePanel).Any(t =>
+                                        t.Text.Contains("AS64500") && t.Text.Contains("IPLocate") && t.Text.Contains("住宅属性") &&
+                                        t.Text.Contains("Spamhaus DROP")))
+                                    throw new InvalidOperationException("首页应直接展开来源字段并允许实时刷新");
+                            });
                         foreach (var side in new string?[] { null, "Desktop", "CLI" })
                         {
                             await RenderAsync(Path.Combine(outputFolder, $"dual-{side?.ToLowerInvariant() ?? "active"}.png"),
@@ -245,7 +297,7 @@ internal static class ShellRender
                             }, verify: async window =>
                             {
                                 var ring = await VerifyScoreLayoutAsync(window);
-                                if (ring.Score != 96) throw new InvalidOperationException("独立网关首页评分环未绑定三项参考分");
+                                if (ring.Score != 71.4) throw new InvalidOperationException("独立网关首页评分环未绑定四项已核实得分");
                             });
                         await RenderAsync(Path.Combine(outputFolder, "gateway-setup.png"), (_, _, _) => Task.FromResult(healthy),
                             false, prepare: services => services.ConfigStore.Save(services.ConfigStore.Load() with { GatewayCliEnabled = true }),
@@ -333,7 +385,7 @@ internal static class ShellRender
                         {
                             IpReputation = clean with { Score = 72, IsVpn = true, IsHosting = true,
                                 Sources = [new("IPQuery", 72, false, true, false, true),
-                                    new("ProxyCheck", 6, false, false, false, false),
+                                    new("ProxyCheck", 6, false, false, false, false, "AS64500", "Business", false),
                                     new("IPLocate", null, false, false, false, false)] }
                         }, withClaude: false);
                         await RenderAsync(Path.Combine(outputFolder, "status-score-min.png"), (_, _, _) => Task.FromResult(flagged),
@@ -499,8 +551,48 @@ internal static class ShellRender
             if (failure != null) throw failure;
             if ((result == true) != (name is "confirm" or "alert")) throw new InvalidOperationException($"弹窗结果错误 {name}");
         }
+        foreach (var dark in new[] { true, false })
+        {
+            palette.Apply(dark);
+            var mini = LoadMiniWindow();
+            void Set(string name, string text) => ((System.Windows.Controls.TextBlock)((FrameworkElement)mini.Content).FindName(name)).Text = text;
+            Set("StatusText", "Desktop 与 CLI 防护正常");
+            Set("ExitIpText", "203.0.113.10 · US");
+            Set("AdapterText", "Meta Tunnel · Wintun Userspace");
+            Set("WfpStatusText", "WFP：Claude 独立网关");
+            Set("AccountSlotText", "槽位：A");
+            Set("LastCheckText", "已通过安全门禁并启动 Claude · 独立网关");
+            ((System.Windows.Controls.TextBlock)((FrameworkElement)mini.Content).FindName("StatusText")).Foreground = (Brush)app.Resources["ShellOkBrush"];
+            mini.Show();
+            mini.UpdateLayout();
+            if (mini.ActualWidth > 345 || mini.ActualHeight > 183) throw new InvalidOperationException("小窗应按真实尺寸核对");
+            var shot = new RenderTargetBitmap((int)mini.Width, (int)mini.Height, 96, 96, PixelFormats.Pbgra32);
+            shot.Render(mini);
+            var last = (FrameworkElement)((FrameworkElement)mini.Content).FindName("LastCheckText");
+            if (last.TranslatePoint(new Point(0, last.ActualHeight), mini).Y > mini.Height - 6)
+                throw new InvalidOperationException("小窗内容超出窗口高度");
+            var file = new PngBitmapEncoder();
+            file.Frames.Add(BitmapFrame.Create(shot));
+            using (var stream = File.Create(Path.Combine(outputFolder, dark ? "mini-dark.png" : "mini-light.png"))) file.Save(stream);
+            mini.Close();
+        }
         palette.Apply(true);
         Console.WriteLine("[render] dialogs verified");
+    }
+
+    // The window's icon is a content file of the app exe, which the test exe cannot resolve, so the markup is loaded without it.
+    private static Window LoadMiniWindow([System.Runtime.CompilerServices.CallerFilePath] string source = "")
+    {
+        var markup = XElement.Load(Path.Combine(Path.GetDirectoryName(source)!, "..", "src", "claude-damn.App", "MiniStatusWindow.xaml"));
+        markup.Attributes().Where(a => a.Name.LocalName is "Icon" or "Class").Remove();
+        markup.Descendants().Attributes().Where(a => a.Name.LocalName is "Click" or "MouseLeftButtonDown").Remove();
+        var window = (Window)System.Windows.Markup.XamlReader.Parse(markup.ToString());
+        // WPF-UI styles a plain Window with a 460x320 minimum. The real window is a subclass and does not get it.
+        window.Style = null;
+        window.WindowStartupLocation = WindowStartupLocation.Manual;
+        window.Left = -4000;
+        window.Top = 0;
+        return window;
     }
 
     private static Task<ClaudeDamnReport> GatewayReportAsync(ClaudeDamnConfig config, IpReputationRecord reputation)
@@ -531,7 +623,7 @@ internal static class ShellRender
         return report with { Network = report.Network with { LastCycleDurationMs = 3_420, AsnOrg = "Example Transit", AsnType = "isp" } };
     }
 
-    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
+    internal static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
     {
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
         {
@@ -624,8 +716,7 @@ internal static class ShellRender
         if (page.RawEvidence.IsExpanded) throw new InvalidOperationException("切换检查项后应收起原始记录");
         scroll.ScrollToTop();
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-        scroll.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) { RoutedEvent = Mouse.MouseWheelEvent });
-        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        await ScrollProbe.VerifyWheelAsync(scroll);
         Console.WriteLine($"[render] wheel={scroll.VerticalOffset}, viewport={scroll.ViewportHeight}, extent={scroll.ExtentHeight}");
         if (SystemParameters.WheelScrollLines is > 0 and <= 5 &&
             (scroll.VerticalOffset <= 0 || scroll.VerticalOffset >= scroll.ViewportHeight))
@@ -688,14 +779,14 @@ internal static class ShellRender
         }
         var full = report with { Network = report.Network with
         {
-            IpReputation = report.Network.IpReputation! with { Score = 0, IsVpn = false, IsHosting = false }
+            IpReputation = report.Network.IpReputation! with { Score = 0, IsVpn = false, IsHosting = false, Sources = null }
         } };
         Update(new(full, state.Config));
         await Task.Delay(90);
-        if (ring.Score != 100) throw new InvalidOperationException("分数环未收到新读数");
+        if (ring.Score != 75) throw new InvalidOperationException("分数环未收到新读数");
         Update(original);
         await Task.Delay(500);
-        if (ring.Score != 32 || VisualTreeHelper.GetDrawing(ring).Children.Count != 2)
+        if (ring.Score != 23.4 || VisualTreeHelper.GetDrawing(ring).Children.Count != 2)
             throw new InvalidOperationException("分数环未恢复到复检分数");
         Update(new(EvidenceFreshness.AfterTimeout(report, 45000), state.Config));
         await Task.Delay(100);
@@ -703,6 +794,22 @@ internal static class ShellRender
             throw new InvalidOperationException("证据过期后应仅保留底环");
         Update(original);
         Console.WriteLine($"[render] score ring verified, animation enabled = {SystemParameters.ClientAreaAnimation}");
+    }
+
+    // `--part 1/3` renders a third of the scenarios, so three processes can share the work.
+    // Scenarios that switch the shared theme and back stay together.
+    private static readonly List<string> Groups = [];
+    private static bool InPart(string file)
+    {
+        var args = Environment.GetCommandLineArgs();
+        var at = Array.IndexOf(args, "--part");
+        if (at < 0) return true;
+        var name = Path.GetFileNameWithoutExtension(file);
+        var group = name.StartsWith("dual-", StringComparison.Ordinal) ? "dual"
+            : name is "gateway-light" or "settings-light" or "gateway-min" ? "light" : name;
+        if (!Groups.Contains(group)) Groups.Add(group);
+        var part = args[at + 1].Split('/').Select(int.Parse).ToArray();
+        return Groups.IndexOf(group) % part[1] == part[0] - 1;
     }
 
     private static async Task RenderAsync(
@@ -713,6 +820,7 @@ internal static class ShellRender
         Action<CoordinatorServices>? prepare = null,
         Func<ShellWindow, Task>? verify = null)
     {
+        if (!InPart(file)) return;
         var folder = Directory.CreateTempSubdirectory("cdg-shell-render-");
         var checks = new ProtectionCoordinatorTests.FakeChecks { Always = check };
         var services = ProtectionCoordinatorTests.FakeServices(folder.FullName, new ProtectionCoordinatorTests.FakeHelper(), checks);

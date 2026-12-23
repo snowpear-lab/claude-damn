@@ -191,6 +191,11 @@ public sealed class ClaudeDamnConfigStore
 
     public static ClaudeDamnConfig SanitizeAndValidate(ClaudeDamnConfig input, bool throwOnError)
     {
+        if (input.GatewayT3Only && input.GatewayCliEnabled)
+        {
+            if (throwOnError) throw new ArgumentException("请选择全部独立 CLI 或仅 T3 Code。");
+            input = input.WithCliScope(GatewayCliScope.T3Only);
+        }
         if (input.IndependentGatewayEnabled && (input.ManagedGatewayEnabled || input.ClaudeRoutingEnabled) && throwOnError)
             throw new ArgumentException("独立网关不能与系统 TUN 或指定出口证明同时启用。");
         if (input.ManagedGatewayEnabled || input.IndependentGatewayEnabled)
@@ -395,7 +400,7 @@ public sealed class ClaudeDamnConfigStore
                     if (throwOnError) throw new ArgumentException("IP 信誉缓存时长必须在 1–2160 小时之间");
                     hours = null;
                 }
-                ipRep = new IpReputationConfig(url, key, threshold, cacheDays, hours, input.IpReputation.CrossValidate);
+                ipRep = new IpReputationConfig(url, key, threshold, cacheDays, hours, input.IpReputation.CrossValidate, input.IpReputation.QueryIsc);
             }
         }
 
@@ -801,6 +806,7 @@ public static class DiagnosticsExporter
                 exit_ip_allowlist_enabled = config.ExitIpAllowlistEnabled,
                 independent_gateway_enabled = config.IndependentGatewayEnabled,
                 gateway_cli_enabled = config.GatewayCliEnabled,
+                gateway_t3_only = config.GatewayT3Only,
                 claude_routing_enabled = config.ClaudeRoutingEnabled,
                 routing_key_configured = !string.IsNullOrWhiteSpace(config.RoutingGatewayPublicKey),
                 expected_locale = config.ExpectedLocale,
@@ -822,7 +828,8 @@ public static class DiagnosticsExporter
                         key_configured = !string.IsNullOrEmpty(config.IpReputation.Key),
                         threshold = config.IpReputation.Threshold,
                         cache_hours = config.IpReputation.EffectiveCacheHours,
-                        cross_validate = config.IpReputation.UseBuiltInSources
+                        cross_validate = config.IpReputation.UseBuiltInSources,
+                        query_isc = config.IpReputation.QueryIsc
                     }
             };
             File.WriteAllText(

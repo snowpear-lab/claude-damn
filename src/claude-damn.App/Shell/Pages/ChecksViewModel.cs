@@ -202,10 +202,16 @@ internal static class ChecksComposer
             Field("enabled", "启用额外规则");
             Field("verification", "核验范围");
         }
+        else if (check.Id == ClaudeDamnCheckIds.WebRtc && check.Evidence.GetValueOrDefault("udp_source") == "gateway-wfp")
+        {
+            Add("核验来源", "独立网关 WFP 规则");
+            Field("verification", "核验范围");
+        }
         else if (ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id))
         {
             Field("cross_check", "交叉验证");
-            foreach (var provider in new[] { "IPQuery", "ProxyCheck", "IPLocate" }) Field(provider, provider);
+            foreach (var provider in new[] { "可信度", "住宅属性", "IPQuery", "ProxyCheck", "IPLocate", "Spamhaus DROP", "SANS ISC" })
+                Field(provider, provider);
             if (check.Id == ClaudeDamnCheckIds.IpRepScore && config.IpReputation is { Threshold: > 0 })
                 Field("threshold", "风险阈值");
         }

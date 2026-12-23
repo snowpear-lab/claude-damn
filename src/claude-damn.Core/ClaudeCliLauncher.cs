@@ -23,9 +23,13 @@ public static class ClaudeCliLauncher
     public static string VariableText(bool disableTelemetry) =>
         string.Join(Environment.NewLine, Variables(disableTelemetry).Select(v => $"{v.Key}={v.Value}"));
 
-    public static IReadOnlyList<string> InstalledPaths() => IsolationAudit.StandaloneCliPaths(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+    public static IReadOnlyList<string> InstalledPaths()
+    {
+        var standalone = IsolationAudit.StandaloneCliPaths(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        return T3CodeLauncher.HasDedicatedCopy() ? [.. standalone, T3CodeLauncher.DedicatedExecutable] : standalone;
+    }
 
     public static string EnableNotice(bool localApi, bool disableTelemetry = false) =>
         "启用后，独立安装的 Claude CLI 只能通过独立网关联网。未设置代理时，直接运行 claude 会断网，正在运行的会话需要重启。\n\n" +

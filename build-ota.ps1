@@ -45,6 +45,7 @@ foreach ($id in @('claude-damn', $previous)) {
     if ($errorsFound) { throw $errorsFound }
     [IO.File]::WriteAllText((Join-Path $root 'apply-update.ps1'), $script, [Text.UTF8Encoding]::new($true))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-gateway.ps1') -Destination $root
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'prepare-t3-code.ps1') -Destination $root
     Set-Content -LiteralPath (Join-Path $root 'VERSION') -Value $Version -Encoding ascii
     & (Join-Path $PSScriptRoot 'tests\verify-routing-package.ps1') -PublishDir $root -InstallId $id
 

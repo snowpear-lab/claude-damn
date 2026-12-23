@@ -189,6 +189,8 @@ internal static class SettingsViewTests
             await settings.SaveCommand.ExecuteAsync(null);
             if (settings.MessageTone != Tone.Error || store.Load().ExpectedLocale == "ja-JP")
                 failures.Add("表单无效时不应保存，并显示错误");
+            // Saving queues network-history writes. Flush them before deleting the fixture.
+            await coordinator.ExitAsync();
         }
         finally
         {

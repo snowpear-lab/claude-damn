@@ -18,10 +18,14 @@ internal static class IpCrossCheckTests
             var store = new ClaudeDamnConfigStore(Path.Combine(folder.FullName, "config.json"));
             File.WriteAllText(store.ConfigPath, """{"IpReputation":{"Url":"https://api.ipquery.io/{ip}","CacheDays":7}}""");
             var config = store.Load();
-            var settings = config.IpReputation! with { Key = "test-primary-only" };
+            var settings = config.IpReputation! with { Key = "test-primary-only", QueryDrop = false };
             Check(settings is { UseBuiltInSources: true, EffectiveCacheHours: 1 }, "旧版默认 IPQuery 配置应自动使用一小时缓存和三源查询");
             var form = new SettingsForm();
             form.Load(config, asBaseline: true);
+            Check(!form.IpRepQueryIsc, "升级不能自动向 ISC 披露出口地址");
+            form.IpRepQueryIsc = true;
+            Check(form.IsDirty && form.Read().IpReputation!.QueryIsc, "历史报告须可显式启用");
+            form.IpRepQueryIsc = false;
             Check(form.IpRepCrossValidate && form.IpRepCacheHours == "1" && !form.IsDirty, "设置应展示实际交叉验证和缓存配置");
             form.IpRepCrossValidate = false;
             form.IpRepCacheHours = "168";
@@ -55,6 +59,9 @@ internal static class IpCrossCheckTests
             var report = await Evaluate(first);
             var risk = report.Checks.Single(c => c.Id == ClaudeDamnCheckIds.IpRepScore);
             var view = StatusView.Compose(report, new MonitorSnapshot(report, config), null, false, "");
+            Check(view.IpQuality.Risk == "67/100" && view.IpQuality.Rows[1].Score == 0 &&
+                view.IpQuality.Rows[2].Score == 0 && view.IpQuality.Rows[4].Score == 0 &&
+                view.IpQuality.Confidence == "有分歧", "交叉验证时可信度和计分必须反映辅助源的风险信号");
             Check(risk is { Status: CheckStatus.Warn, Blocking: false } && risk.Evidence["ProxyCheck"].Contains("67") &&
                 view.IpQuality.Description.Contains("3/3") && view.IpQuality.Description.Contains("风险阈值、VPN、机房有分歧"),
                 "首页和详情应显示分歧，辅助源单独命中只提示");
@@ -87,12 +94,52 @@ internal static class IpCrossCheckTests
             var conflict = await Lookup(151);
             var disputed = await Evaluate(conflict.Record);
             var disputedView = new StatusIpQuality(new MonitorSnapshot(disputed, config), null);
-            Check(conflict.Record is { Sources.Count: 2, IsHosting: null } && disputedView.Score is null &&
-                disputedView.Description.Contains("2/3 源返回 · 机房有分歧"), "无可计分项时首页仍须说明来源分歧");
+            Check(conflict.Record is { Sources.Count: 2, IsHosting: null } && disputedView.Score == 0 &&
+                disputedView.Description.Contains("2/3 源返回 · 机房有分歧"), "机房标记冲突时仅首页保守计分，检查仍须说明分歧");
             var expired = new StatusIpQuality(new MonitorSnapshot(EvidenceFreshness.AfterTimeout(disputed, 45000), config), null);
             Check(!expired.Description.Contains("源返回"), "超时后首页不能继续显示旧的交叉验证结论");
 
             var custom = new IpReputationConfig("https://custom.test/{ip}");
+            var feed = "{\"cidr\":\"203.0.113.0/24\"}\n";
+            var metadata = System.Text.Json.JsonSerializer.Serialize(new { type = "metadata", records = 1,
+                timestamp = now.ToUnixTimeSeconds(), copyright = "test" });
+            var drop = feed + metadata;
+            var isc = """{"ip":{"number":"203.0.113.10","count":7,"maxdate":"2026-01-02"}}""";
+            using var feeds = new MockHttpHandler(request =>
+            {
+                var uri = request.RequestUri!;
+                if (uri.Host != "api.ipquery.io" && request.Headers.Contains("X-API-Key")) wrongKey = true;
+                if (uri.Host == "www.spamhaus.org" && uri.ToString().Contains(ip)) wrongKey = true;
+                var text = uri.Host switch
+                {
+                    "www.spamhaus.org" => drop,
+                    "isc.sans.edu" => isc,
+                    "proxycheck.io" => """{"status":"ok","203.0.113.10":{"network":{"asn":"AS64500","type":"Residential"},"detections":{"compromised":false,"hosting":false}}}""",
+                    "iplocate.io" => """{"ip":"203.0.113.10","asn":{"asn":64500,"type":"isp"},"privacy":{"is_hosting":false,"is_abuser":false}}""",
+                    _ => """{"ip":"203.0.113.10","risk":{"risk_score":0,"is_proxy":false,"is_vpn":false,"is_tor":false,"is_datacenter":false}}"""
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(text) };
+            });
+            using var feedClient = new HttpClient(feeds);
+            var extended = new IpReputationService(feedClient, cache);
+            var enabled = settings with { QueryIsc = true, QueryDrop = true };
+            var hit = await extended.LookupAsync(ip, enabled, now, default);
+            var hitReport = await Evaluate(hit.Record);
+            var hitView = new StatusIpQuality(new MonitorSnapshot(hitReport, config), null);
+            Check(!wrongKey && hit.Record is { BlacklistCount: 1, Drop.Listed: true, Isc.Count: 7 } &&
+                hitView.SourceDetails.Contains("AS64500") && hitView.SourceDetails.Contains("住宅网络标记") &&
+                hitView.SourceDetails.Contains("2026-01-02") && hitView.Rows[4].Score == 50 &&
+                hitReport.Checks.Single(c => c.Id == ClaudeDamnCheckIds.IpRepBlacklist) is { Blocking: false, Status: CheckStatus.Warn },
+                "核对网段、报告时间和住宅分类，不外传密钥，不因新增参考项阻断");
+            drop = feed;
+            isc = isc.Replace(ip, "198.51.100.2");
+            var broken = await extended.LookupAsync(ip, enabled, now.AddMinutes(1), default, false, true);
+            Check(broken.Record is { BlacklistCount: null, Drop.Error: not null, Isc.Count: null, Isc.Error: not null },
+                "残缺名单和错误 IP 不得生成命中或通过结果");
+            drop = feed.Replace("203.0.113", "192.0.2") + metadata;
+            var noHistory = await extended.LookupAsync(ip, enabled with { QueryIsc = false }, now.AddMinutes(2), default);
+            Check(noHistory.Record is { Drop.Listed: false, BlacklistCount: 0, Isc: null } && feeds.RequestCount == 14,
+                "只有完整名单才可显示未命中，关闭 ISC 后缓存隔离且不得请求历史");
             var beforeCustom = handler.RequestCount;
             await service.LookupAsync(ip, custom, now, default);
             Check(custom.EffectiveCacheHours == 168 && handler.RequestCount == beforeCustom + 1,

@@ -75,6 +75,15 @@ public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", st
         support.ValueKind == System.Text.Json.JsonValueKind.True;
 
     public const string UpdateHelperForCliBlock = "当前助手不能单独断开 Claude CLI，请更新并重启管理员助手。";
+    public const string UpdateHelperForT3Only = "当前助手不支持仅保护 T3 Code，请更新并重启管理员助手。";
+    public const string T3BindingMissing = "尚未核验 T3 Code 专用 Claude 的 WFP 规则，请检查专用程序和管理员助手。";
+
+    public static bool SupportsT3Only(System.Text.Json.JsonElement response) =>
+        response.TryGetProperty("supportsT3Only", out var support) && support.ValueKind == System.Text.Json.JsonValueKind.True;
+
+    public static bool T3OnlyBound(System.Text.Json.JsonElement response) =>
+        SupportsT3Only(response) && response.TryGetProperty("t3OnlyBound", out var bound) &&
+        bound.ValueKind == System.Text.Json.JsonValueKind.True;
 
     // An older helper would have to stop the whole gateway, which also stops Desktop.
     public static bool SupportsCliBlock(System.Text.Json.JsonElement response) =>

@@ -144,7 +144,9 @@ $helper = Join-Path $installRoot 'claude-damn.Helper.exe'
 $appAction = New-ScheduledTaskAction -Execute $app
 $helperAction = New-ScheduledTaskAction -Execute $helper
 $trigger = New-ScheduledTaskTrigger -AtLogOn
+# The default priority (7) starves the helper on a busy PC until it counts as offline.
 $taskSettings = New-ScheduledTaskSettingsSet `
+    -Priority 4 `
     -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries

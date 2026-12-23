@@ -129,15 +129,26 @@ public static class ClaudeInstallDiscovery
     public static ClaudeInstallation DiscoverForGateway(bool forceRefresh) =>
         forceRefresh ? Discover(forceRefresh: true) : WithCurrentGatewayPaths(Discover(), SelectedCliPaths());
 
-    private static volatile bool _gatewayCli;
+    private static volatile GatewayCliScope _gatewayCli;
 
-    internal static IReadOnlyList<string> SelectedCliPaths(ClaudeDamnConfigStore? store = null)
+    internal static GatewayCliScope SelectedCliScope(ClaudeDamnConfigStore? store = null)
     {
         var config = (store ?? new ClaudeDamnConfigStore()).Load(out var fingerprint);
         // An unreadable config must not lift the block from a CLI that was already covered.
-        if (fingerprint != ClaudeDamnConfigStore.InvalidFingerprint) _gatewayCli = config.GatewayCliEnabled;
-        return _gatewayCli ? ClaudeCliLauncher.InstalledPaths() : [];
+        if (fingerprint != ClaudeDamnConfigStore.InvalidFingerprint) _gatewayCli = config.CliScope;
+        return _gatewayCli;
     }
+
+    public static IReadOnlyList<string> SelectedCliPaths(ClaudeDamnConfigStore? store = null) =>
+        CliPaths(SelectedCliScope(store), T3CodeLauncher.HasDedicatedCopy());
+
+    internal static IReadOnlyList<string> CliPaths(GatewayCliScope scope, bool hasDedicatedCopy) => scope switch
+    {
+        GatewayCliScope.All => ClaudeCliLauncher.InstalledPaths(),
+        // WFP cannot identify a missing file. Listing it would fail the whole binding and cut Desktop too.
+        GatewayCliScope.T3Only when hasDedicatedCopy => [T3CodeLauncher.DedicatedExecutable],
+        _ => []
+    };
 
     internal static ClaudeInstallation WithCurrentGatewayPaths(ClaudeInstallation install,
         IReadOnlyList<string>? cliPaths = null)
@@ -609,7 +620,11 @@ public sealed class WfpNetworkPolicy : IDisposable
     {
     }
 
-    public static WfpNetworkPolicy OpenTemporary() => new(Guid.NewGuid(), true);
+    // The helper may be forwarding live traffic during a self-test. Only deny
+    // its loopback connections to the exclusive listener held by that test.
+    private readonly ushort _probePort;
+    public static WfpNetworkPolicy OpenLoopbackTest(ushort port) => port == 0
+        ? throw new ArgumentOutOfRangeException(nameof(port)) : new(Guid.NewGuid(), true, port);
 
     // Persistent IPv4/IPv6 blocks remain if the Helper exits. Only the narrow permit
     // belongs to a dynamic session, in the same sublayer as those blocks.
@@ -653,8 +668,9 @@ public sealed class WfpNetworkPolicy : IDisposable
         return valid;
     }
 
-    private WfpNetworkPolicy(Guid sublayerKey, bool temporary)
+    private WfpNetworkPolicy(Guid sublayerKey, bool temporary, ushort probePort = 0)
     {
+        _probePort = probePort;
         _sublayerKey = sublayerKey;
         _persistence = temporary ? 0u : FlagPersistent;
         var session = new SessionStruct { Flags = temporary ? 1u : 0u };
@@ -811,7 +827,7 @@ public sealed class WfpNetworkPolicy : IDisposable
                    filter.Action.Type == (isPermit ? ActionPermit : ActionBlock) &&
                    filter.Weight.Type == TypeUInt8 &&
                    (filter.Weight.Data.ToInt64() & 255) == expectedWeight &&
-                   ConditionsMatch(filter, identity, luid, role);
+                   ConditionsMatch(filter, identity, luid, role, _probePort);
         }
         finally
         {
@@ -830,6 +846,7 @@ public sealed class WfpNetworkPolicy : IDisposable
             FilterRole.PermitLoopback => 2u,
             _ => 1u
         };
+        if (_probePort != 0) conditionCount += isPermit ? 1u : 2u;
         var weight = role switch
         {
             FilterRole.PermitGateway => 15,
@@ -868,6 +885,13 @@ public sealed class WfpNetworkPolicy : IDisposable
                 WriteCondition(conditions, 1, new FilterCondition(FlagsField, MatchFlagsAllSet, new ConditionValue(TypeUInt32, new IntPtr(ConditionFlagLoopback))));
             }
 
+            if (_probePort != 0)
+            {
+                if (!isPermit)
+                    WriteCondition(conditions, 1, new(FlagsField, MatchFlagsAllSet, new(TypeUInt32, new IntPtr(ConditionFlagLoopback))));
+                WriteCondition(conditions, (int)conditionCount - 1, new(RemotePortField, MatchEqual, new(TypeUInt16, new IntPtr(_probePort))));
+            }
+
             var filter = new FilterStruct
             {
                 Key = FilterKey(index),
@@ -889,7 +913,7 @@ public sealed class WfpNetworkPolicy : IDisposable
         }
     }
 
-    private static bool ConditionsMatch(FilterStruct filter, FilterCondition expected, ulong luid, FilterRole role)
+    private static bool ConditionsMatch(FilterStruct filter, FilterCondition expected, ulong luid, FilterRole role, ushort probePort)
     {
         var expectedCount = role switch
         {
@@ -898,6 +922,7 @@ public sealed class WfpNetworkPolicy : IDisposable
             FilterRole.PermitLoopback => 2u,
             _ => 1u
         };
+        if (probePort != 0) expectedCount += role == FilterRole.BlockAll ? 2u : 1u;
         if (filter.ConditionCount != expectedCount || filter.Conditions == IntPtr.Zero)
         {
             return false;
@@ -909,10 +934,14 @@ public sealed class WfpNetworkPolicy : IDisposable
         var nextHopMatched = false;
         var nonLoopbackMatched = false;
         var loopbackMatched = false;
+        var portMatched = false;
 
         for (var i = 0; i < filter.ConditionCount; i++)
         {
             var condition = Read<FilterCondition>(IntPtr.Add(filter.Conditions, size * i));
+            if (probePort != 0 && condition.Field == RemotePortField && condition.Match == MatchEqual &&
+                condition.Value.Type == TypeUInt16 && (ushort)condition.Value.Data.ToInt64() == probePort)
+                portMatched = true;
             if (role == FilterRole.PermitGateway && condition.Match == MatchEqual)
             {
                 var data = condition.Value.Data.ToInt64();
@@ -952,6 +981,7 @@ public sealed class WfpNetworkPolicy : IDisposable
             }
         }
 
+        if (probePort != 0 && (!portMatched || role == FilterRole.BlockAll && !loopbackMatched)) return false;
         return role switch
         {
             FilterRole.BlockAll => identityMatched,

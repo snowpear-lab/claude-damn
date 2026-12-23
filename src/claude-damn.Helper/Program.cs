@@ -34,6 +34,7 @@ internal static class Program
 
         using var instance = HelperInstance.TryRegister();
         if (instance is null) return 0;
+        ProcessPriority.UseNormal();
 
         // Accept multiple concurrent pipe connections so read-only status polls never stall behind slow mutations
         while (true)

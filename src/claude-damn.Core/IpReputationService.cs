@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace ClaudeDamn.Core;
 
-public sealed class IpReputationService
+public sealed partial class IpReputationService
 {
     public const int DefaultMaxCacheBytes = 262144;
     private readonly HttpClient _httpClient;
@@ -29,7 +29,7 @@ public sealed class IpReputationService
     internal IpReputationService WithClient(HttpClient client) => new(client, _cachePath, _maxCacheBytes);
 
     private static string CacheKey(string exitIp, IpReputationConfig config) =>
-        config.UseBuiltInSources ? $"multi-v1|{exitIp}" : $"{config.Url}|{exitIp}";
+        config.UseBuiltInSources ? $"multi-v2|{config.QueryDrop}|{config.QueryIsc}|{exitIp}" : $"{config.Url}|{exitIp}";
 
     public Task<(IpReputationRecord? Record, string Error)> LookupAsync(
         string exitIp,
@@ -49,7 +49,7 @@ public sealed class IpReputationService
 
     internal async Task<(IpReputationRecord? Record, string Error)> LookupAsync(
         string exitIp, IpReputationConfig config, DateTimeOffset nowUtc, CancellationToken cancellationToken,
-        bool deferCacheWrite)
+        bool deferCacheWrite, bool forceRefresh = false)
     {
         if (string.IsNullOrWhiteSpace(exitIp))
         {
@@ -66,7 +66,7 @@ public sealed class IpReputationService
         var cacheKey = CacheKey(exitIp, config);
         var cache = ReadCache();
         cache.TryGetValue(cacheKey, out var cached);
-        if (cached is not null)
+        if (!forceRefresh && cached is not null)
         {
             if (IsFresh(cached, config, nowUtc))
             {
@@ -80,7 +80,7 @@ public sealed class IpReputationService
         cancellationToken.ThrowIfCancellationRequested();
         if (fetched is null)
         {
-            return (null, (cached is null ? "信誉查询失败，" : "信誉缓存已过期，刷新失败，") + failure);
+            return (null, (forceRefresh ? "实时查询失败，" : cached is null ? "信誉查询失败，" : "信誉缓存已过期，刷新失败，") + failure);
         }
 
         if (!deferCacheWrite)
@@ -95,13 +95,15 @@ public sealed class IpReputationService
     {
         if (!HasReading(record) || record.Score is < 0 or > 100 || record.BlacklistCount is < 0) return false;
         var ttl = TimeSpan.FromHours(Math.Clamp(config.EffectiveCacheHours, 1, 2160));
-        if (record.Sources is { Count: < 3 }) ttl = TimeSpan.FromMinutes(15);
+        if (record.Drop?.Published is { } published && now - published > TimeSpan.FromDays(3)) return false;
+        if (record.Sources is { Count: < 3 } || record.Drop?.Error != null || record.Isc?.Error != null)
+            ttl = TimeSpan.FromMinutes(15);
         return now >= record.CheckedAt && now - record.CheckedAt < ttl;
     }
 
     private static bool HasReading(IpReputationRecord record) =>
         record.Score != null || record.IsProxy != null || record.IsVpn != null || record.IsTor != null ||
-        record.IsHosting != null || record.BlacklistCount != null || record.Sources is { Count: > 0 };
+        record.IsHosting != null || record.BlacklistCount != null || record.Sources is { Count: > 0 } || record.Isc?.Count != null;
 
     private const string ProxyCheck = "https://proxycheck.io/v3/{ip}";
     private const string IpLocate = "https://iplocate.io/api/lookup/{ip}";
@@ -109,32 +111,41 @@ public sealed class IpReputationService
     private async Task<(IpReputationRecord? Record, string Error)> CrossCheckAsync(
         string ip, IpReputationConfig config, DateTimeOffset now, CancellationToken token)
     {
-        if (!System.Net.IPAddress.TryParse(ip, out _)) return (null, "出口 IP 格式无效");
-        var replies = await Task.WhenAll(
+        if (!System.Net.IPAddress.TryParse(ip, out var address)) return (null, "出口 IP 格式无效");
+        var dropTask = config.QueryDrop ? CheckDropAsync(address, now, token) : null;
+        var iscTask = config.QueryIsc ? ReadIscAsync(ip, now, token) : null;
+        var lookups = Task.WhenAll(
             FetchFromProviderAsync(ip, config.Url, config.Key, now, token),
             FetchFromProviderAsync(ip, ProxyCheck, "", now, token),
             FetchFromProviderAsync(ip, IpLocate, "", now, token));
+        await Task.WhenAll(lookups, dropTask ?? Task.CompletedTask, iscTask ?? Task.CompletedTask);
+        var drop = dropTask == null ? null : await dropTask;
+        var isc = iscTask == null ? null : await iscTask;
+        var replies = await lookups;
         var names = new[] { "IPQuery", "ProxyCheck", "IPLocate" };
         var records = replies.Select(reply => reply.Record).ToArray();
         var sources = new List<IpSourceReading>();
+        var errors = new Dictionary<string, string>();
         for (var i = 0; i < records.Length; i++)
         {
             if (records[i] is { } r)
-                sources.Add(new(names[i], r.Score, r.IsProxy, r.IsVpn, r.IsTor, r.IsHosting));
+                sources.Add(r.Sources?.SingleOrDefault() ?? new(names[i], r.Score, r.IsProxy, r.IsVpn, r.IsTor, r.IsHosting));
+            else errors[names[i]] = replies[i].Error;
         }
-        if (sources.Count == 0)
+        if (sources.Count == 0 && drop?.Listed == null && isc?.Count == null)
             return (null, string.Join(" · ", replies.Select((reply, i) => $"{names[i]} {reply.Error}")));
 
         // Keep the primary reading. A missing field can be filled only by unambiguous secondary data.
         bool? Flag(Func<IpSourceReading, bool?> field)
         {
-            if (sources[0].Name == "IPQuery" && field(sources[0]) is { } primary) return primary;
+            if (sources.FirstOrDefault()?.Name == "IPQuery" && field(sources[0]) is { } primary) return primary;
             var values = sources.Select(field).OfType<bool>().Distinct().ToArray();
             return values.Length == 1 ? values[0] : null;
         }
         return (new(now, records[0]?.Score ?? records[1]?.Score, records[0]?.Level,
             Flag(s => s.Proxy), Flag(s => s.Vpn), Flag(s => s.Tor), Flag(s => s.Hosting),
-            records[0]?.BlacklistCount, sources), "");
+            drop?.Listed is { } listed ? listed ? 1 : 0 : null, sources)
+            { Drop = drop, Isc = isc, SourceErrors = errors }, "");
     }
 
     public static string? BuildRequestUrl(string templateUrl, string exitIp)
@@ -262,7 +273,23 @@ public sealed class IpReputationService
             && risk.ValueKind == JsonValueKind.Number && risk.TryGetDouble(out var n) && n is >= 0 and <= 100 ? n : null;
         var result = new IpReputationRecord(now, score, IsProxy: Flag("proxy"), IsVpn: Flag("vpn"), IsTor: Flag("tor"),
             IsHosting: Flag(template == IpReputationConfig.DefaultFreeUrl ? "datacenter" : "hosting"));
-        return result is { Score: null, IsProxy: null, IsVpn: null, IsTor: null, IsHosting: null } ? null : result;
+        if (template is ProxyCheck or IpLocate)
+        {
+            var owner = template == ProxyCheck ? root.GetProperty(ip) : root;
+            owner.TryGetProperty(template == ProxyCheck ? "network" : "asn", out var network);
+            string? Label(string key)
+            {
+                if (network.ValueKind != JsonValueKind.Object || !network.TryGetProperty(key, out var v) ||
+                    v.ValueKind is not (JsonValueKind.Number or JsonValueKind.String)) return null;
+                var text = v.ToString().Trim();
+                return Regex.IsMatch(text, @"\A[a-zA-Z0-9 _/-]{1,40}\z") ? text : null;
+            }
+            result = result with { Sources = [new(template == ProxyCheck ? "ProxyCheck" : "IPLocate", score,
+                result.IsProxy, result.IsVpn, result.IsTor, result.IsHosting, Label("asn"), Label("type"),
+                Flag(template == ProxyCheck ? "compromised" : "abuser"))] };
+        }
+        return result is { Score: null, IsProxy: null, IsVpn: null, IsTor: null, IsHosting: null } &&
+            result.Sources?.FirstOrDefault()?.Abuse == null ? null : result;
     }
 
     public static IpReputationRecord NormalizePayload(JsonElement root, DateTimeOffset nowUtc)
@@ -276,7 +303,7 @@ public sealed class IpReputationService
         var isVpn = FindBool(flat, "is_vpn", "vpn", "is_anonymous_vpn", "anonymous_vpn", "privacy");
         var isTor = FindBool(flat, "is_tor", "tor", "is_tor_exit", "tor_exit");
         var isHosting = FindBool(flat, "is_datacenter", "datacenter", "is_hosting", "hosting", "is_cloud", "cloud", "is_server", "server");
-        var blacklist = FindNumber(flat, "blacklist", "blacklists", "blacklist_count", "dnsbl", "abuse_score", "abuse_confidence_score");
+        var blacklist = FindNumber(flat, "blacklist", "blacklists", "blacklist_count", "dnsbl");
 
         return new IpReputationRecord(nowUtc, score is >= 0 and <= 100 ? score : null,
             level, isProxy, isVpn, isTor, isHosting, blacklist is >= 0 ? blacklist : null);

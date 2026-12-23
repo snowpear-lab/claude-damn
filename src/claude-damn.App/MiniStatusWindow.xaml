@@ -12,78 +12,100 @@
         Topmost="True"
         Background="Transparent"
         AllowsTransparency="True"
-        FontFamily="Segoe UI">
-    <Border Background="{StaticResource CardBrush}"
-            BorderBrush="{StaticResource LineBrush}"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
+        FontFamily="{DynamicResource ShellUiFont}">
+    <!-- Dynamic keys: this window follows the light or dark choice of the main window. -->
+    <Border Background="{DynamicResource ShellCardFillBrush}"
+            BorderBrush="{DynamicResource ShellCardEdgeBrush}"
             BorderThickness="1"
             CornerRadius="12"
-            Padding="14"
             MouseLeftButtonDown="RootBorder_MouseLeftButtonDown">
         <Grid>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-            <DockPanel Grid.Row="0" LastChildFill="False">
-                <TextBlock Text="claude-damn"
-                           Foreground="{StaticResource TextBrush}"
-                           FontSize="13"
-                           FontWeight="SemiBold"
-                           VerticalAlignment="Center"/>
-                <Button x:Name="OpenButton"
-                        Content="打开面板"
-                        Click="OpenButton_Click"
-                        Style="{StaticResource MiniRowButtonStyle}"
-                        Margin="8,0,0,0"
-                        DockPanel.Dock="Right"/>
-            </DockPanel>
-            <TextBlock x:Name="StatusText"
-                       Grid.Row="1"
-                       Text="检查中"
-                       FontSize="20"
-                       FontWeight="SemiBold"
-                       Margin="0,12,0,5"/>
-            <StackPanel Grid.Row="2" Orientation="Horizontal">
-                <TextBlock Text="出口 "
-                           Foreground="{StaticResource MutedBrush}"
-                           FontSize="12"/>
-                <TextBlock x:Name="ExitIpText"
-                           Foreground="{StaticResource TextBrush}"
+            <Border Width="3" HorizontalAlignment="Left" Margin="0,18" CornerRadius="0,2,2,0"
+                    Background="{Binding Foreground, ElementName=StatusText}"/>
+            <Grid Margin="18,12,14,12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <DockPanel Grid.Row="0" LastChildFill="False">
+                    <TextBlock Text="claude-damn"
+                               Foreground="{DynamicResource ShellTextSecondaryBrush}"
+                               FontFamily="{DynamicResource ShellDisplayFont}"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"/>
+                    <Button x:Name="OpenButton"
+                            Content="打开面板"
+                            Click="OpenButton_Click"
+                            Style="{DynamicResource ShellSecondaryButton}"
+                            Padding="10,3"
+                            MinHeight="26"
+                            FontSize="12"
+                            DockPanel.Dock="Right"/>
+                </DockPanel>
+                <DockPanel Grid.Row="1" Margin="0,7,0,6">
+                    <Grid Width="16" Height="16" Margin="-2,0,8,0" VerticalAlignment="Center">
+                        <Ellipse Opacity="0.22" Fill="{Binding Foreground, ElementName=StatusText}"/>
+                        <Ellipse Width="8" Height="8" Fill="{Binding Foreground, ElementName=StatusText}"/>
+                    </Grid>
+                    <TextBlock x:Name="StatusText"
+                               Text="检查中"
+                               FontSize="20"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource ShellTextBrush}"
+                               TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <DockPanel Grid.Row="2">
+                    <TextBlock Text="出口"
+                               Foreground="{DynamicResource ShellTextTertiaryBrush}"
+                               FontSize="12"
+                               Margin="0,0,8,0"
+                               VerticalAlignment="Center"/>
+                    <TextBlock x:Name="ExitIpText"
+                               Foreground="{DynamicResource ShellTextBrush}"
+                               FontFamily="{DynamicResource ShellMonoFont}"
+                               FontSize="13"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="网卡"
+                               Foreground="{DynamicResource ShellTextTertiaryBrush}"
+                               FontSize="12"
+                               Margin="14,0,8,0"
+                               VerticalAlignment="Center"/>
+                    <TextBlock x:Name="AdapterText"
+                               Foreground="{DynamicResource ShellTextSecondaryBrush}"
+                               FontSize="12"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <DockPanel Grid.Row="3" Margin="0,5,0,0">
+                    <TextBlock x:Name="WfpStatusText"
+                               Text="WFP：未启用"
+                               Foreground="{DynamicResource ShellTextSecondaryBrush}"
+                               FontSize="12"/>
+                    <TextBlock Text="  ·  "
+                               Foreground="{DynamicResource ShellTextTertiaryBrush}"
+                               FontSize="12"/>
+                    <TextBlock x:Name="AccountSlotText"
+                               Text="槽位：未绑定"
+                               Foreground="{DynamicResource ShellPrimaryBrush}"
+                               FontSize="12"
+                               TextTrimming="CharacterEllipsis"/>
+                </DockPanel>
+                <TextBlock x:Name="LastCheckText"
+                           Grid.Row="4"
+                           Text="尚未检查"
+                           Foreground="{DynamicResource ShellTextTertiaryBrush}"
                            FontSize="12"
+                           Margin="0,5,0,0"
                            TextTrimming="CharacterEllipsis"/>
-                <TextBlock Text="  ·  网卡 "
-                           Foreground="{StaticResource MutedBrush}"
-                           FontSize="12"/>
-                <TextBlock x:Name="AdapterText"
-                           Foreground="{StaticResource TextBrush}"
-                           FontSize="12"
-                           TextTrimming="CharacterEllipsis"/>
-            </StackPanel>
-            <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,5,0,0">
-                <TextBlock x:Name="WfpStatusText"
-                           Text="WFP：未启用"
-                           Foreground="{StaticResource MutedBrush}"
-                           FontSize="11.5"
-                           TextTrimming="CharacterEllipsis"/>
-                <TextBlock Text="  ·  "
-                           Foreground="{StaticResource MutedBrush}"
-                           FontSize="11.5"/>
-                <TextBlock x:Name="AccountSlotText"
-                           Text="槽位：未绑定"
-                           Foreground="{StaticResource AccentHoverBrush}"
-                           FontSize="11.5"
-                           TextTrimming="CharacterEllipsis"/>
-            </StackPanel>
-            <TextBlock x:Name="LastCheckText"
-                       Grid.Row="4"
-                       Text="尚未检查"
-                       Foreground="{StaticResource MutedBrush}"
-                       FontSize="11"
-                       Margin="0,6,0,0"
-                       TextTrimming="CharacterEllipsis"/>
+            </Grid>
         </Grid>
     </Border>
 </Window>

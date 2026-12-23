@@ -20,6 +20,7 @@ public sealed class ClaudeDamnCliContext
     public TextReader In { get; init; } = Console.In;
     public Func<string, string?> GetEnvironmentVariable { get; init; } = Environment.GetEnvironmentVariable;
     public Func<IReadOnlyList<string>> FindClaudeCli { get; init; } = ClaudeCliLauncher.InstalledPaths;
+    public Func<bool, bool, IReadOnlyList<string>> CheckT3Providers { get; init; } = T3CodeLauncher.CheckProviders;
     public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
     internal Func<System.Diagnostics.ProcessStartInfo, CancellationToken, Task<int>> RunClaude { get; init; } = ClaudeCliLauncher.RunAsync;
 }
@@ -30,6 +31,19 @@ public sealed class ClaudeDamnCliContext
 /// </summary>
 public static class ClaudeDamnCliRunner
 {
+    private static bool CliGatewayReady(JsonElement reply, ClaudeDamnConfig config)
+    {
+        if (!reply.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
+            GatewayHealth.CliIssue(reply) != null || !GatewayHealth.SupportsRouteGuard(reply) ||
+            config.GatewayT3Only && !GatewayHealth.T3OnlyBound(reply) ||
+            !reply.TryGetProperty("flow", out var value) || value.ValueKind != JsonValueKind.Object ||
+            !value.TryGetProperty("CliBlocked", out var blocked) || blocked.ValueKind != JsonValueKind.False ||
+            value.Deserialize<GatewayFlow>() is not { Health: { Ready: true } health } flow) return false;
+        return flow.Session != Guid.Empty && flow.Session == health.Session && health.IsFresh(DateTimeOffset.UtcNow) &&
+            (!config.RequiresGatewayTelemetry || health.Telemetry?.Matches(config) == true) &&
+            health.MatchesPolicy(config) && (!config.ExitIpAllowlistEnabled || health.SupportsExitIpAllowlist);
+    }
+
     public static async Task<int> RunAsync(
         string[] args,
         ClaudeDamnCliContext? context = null,
@@ -140,8 +154,10 @@ public static class ClaudeDamnCliRunner
                             throw new InvalidOperationException("管理员助手未就绪，请重连后重试。");
                         if (!GatewayHealth.SupportsRouteGuard(status))
                             throw new InvalidOperationException(GatewayHealth.UpdateHelper);
-                        if (config.GatewayCliEnabled && GatewayHealth.CliIssue(status) is { } issue)
+                        if (config.CliScope != GatewayCliScope.Off && GatewayHealth.CliIssue(status) is { } issue)
                             throw new InvalidOperationException(issue);
+                        if (config.GatewayT3Only && !GatewayHealth.SupportsT3Only(status))
+                            throw new InvalidOperationException(GatewayHealth.UpdateHelperForT3Only);
                     }
                     var response = await ctx.SendHelper(helperCommand, cancellationToken);
                     var ok = response.TryGetProperty("ok", out var result) && result.ValueKind == JsonValueKind.True;
@@ -159,18 +175,26 @@ public static class ClaudeDamnCliRunner
                 case "gateway-cli":
                 {
                     var action = args.Length == 1 ? "status" : args[1].Trim().ToLowerInvariant();
-                    if (args.Length > 2 || action is not ("on" or "off" or "status"))
-                        throw new ArgumentException("用法: gateway-cli [on|off|status]");
+                    if (args.Length > 2 || action is not ("on" or "t3" or "off" or "status"))
+                        throw new ArgumentException("用法: gateway-cli [on|t3|off|status]");
                     var installed = ctx.FindClaudeCli();
+                    if (action == "t3" && !installed.Contains(T3CodeLauncher.DedicatedExecutable, StringComparer.OrdinalIgnoreCase))
+                        throw new InvalidOperationException(T3CodeLauncher.MissingCopy);
                     if (action == "on" && installed.Count == 0)
                         throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
-                    if (action == "on" && config.IndependentGatewayEnabled)
+                    if ((action is "on" or "t3") && config.IndependentGatewayEnabled)
                     {
                         var status = await ctx.SendHelper("status", cancellationToken);
                         if (!status.TryGetProperty("ok", out var connected) || connected.ValueKind != JsonValueKind.True)
                             throw new InvalidOperationException("管理员助手未就绪，请重连后重试。");
                         if (GatewayHealth.CliIssue(status) is { } issue)
                             throw new InvalidOperationException(issue);
+                        if (action == "t3" && !GatewayHealth.SupportsT3Only(status))
+                            throw new InvalidOperationException(GatewayHealth.UpdateHelperForT3Only);
+                        if (config.ProtectCli && config.GatewayT3Only != (action == "t3") &&
+                            (ctx.StateStore.Load().CliBlocked || status.TryGetProperty("cliBlocked", out var blocked) &&
+                                blocked.ValueKind == JsonValueKind.True))
+                            throw new InvalidOperationException("请先在首页检查并恢复 CLI，再切换防护范围。");
                     }
                     if (action != "status")
                     {
@@ -179,8 +203,32 @@ public static class ClaudeDamnCliRunner
                         if (action == "off") await ClearCliBlockAsync(ctx, cancellationToken);
                         if (!ctx.ConfigStore.IsCurrent(configFingerprint))
                             throw new InvalidOperationException("配置不可读或已变更，请重试");
-                        config = config with { GatewayCliEnabled = action == "on" };
+                        config = config.WithCliScope(action switch
+                        {
+                            "t3" => GatewayCliScope.T3Only, "on" => GatewayCliScope.All, _ => GatewayCliScope.Off
+                        });
                         ctx.ConfigStore.Save(config, preserveExistingApiKeyIfEmpty: true);
+                    }
+                    if (config.GatewayT3Only)
+                    {
+                        ctx.Out.WriteLine("独立 CLI 走网关：仅 T3 Code");
+                        ctx.Out.WriteLine(T3CodeLauncher.DedicatedNotice);
+                        ctx.Out.WriteLine($"程序：{T3CodeLauncher.DedicatedExecutable}");
+                        ctx.Out.WriteLine($"配置目录：{T3CodeLauncher.ProfileRoot}\\<提供方 ID>");
+                        ctx.Out.WriteLine(ClaudeCliLauncher.VariableText(config.DisableCliTelemetry));
+                        if (!config.IndependentGatewayEnabled) ctx.Out.WriteLine("启用独立网关后生效。");
+                        if (action == "status")
+                        {
+                            var missing = ctx.CheckT3Providers(config.DisableCliTelemetry, true);
+                            var ready = config.ProtectCli &&
+                                CliGatewayReady(await ctx.SendHelper("gateway-status", cancellationToken), config) &&
+                                !ctx.StateStore.Load().CliBlocked && ctx.ConfigStore.IsCurrent(configFingerprint) &&
+                                installed.Contains(T3CodeLauncher.DedicatedExecutable, StringComparer.OrdinalIgnoreCase);
+                            ctx.Out.WriteLine(ready ? "专用程序 WFP 已核验，网关就绪" : "专用程序未就绪、已阻断或 WFP 未核验");
+                            ctx.Out.WriteLine(missing.Count == 0 ? "T3 Code 提供方设置已核对" : $"请检查以下 Claude 提供方的设置：{string.Join("、", missing)}");
+                            exitCode = ready && missing.Count == 0 ? 0 : 1;
+                        }
+                        break;
                     }
                     ctx.Out.WriteLine($"独立 CLI 走网关：{(config.GatewayCliEnabled ? "已启用" : "未启用")}" +
                         (config.GatewayCliEnabled && !config.IndependentGatewayEnabled ? "，将在启用独立网关后生效" : ""));
@@ -192,21 +240,20 @@ public static class ClaudeDamnCliRunner
                 }
                 case "claude":
                 {
+                    if (config.GatewayT3Only)
+                        throw new InvalidOperationException("仅 T3 Code 专用程序已接入。请在 T3 Code 的 Claude 提供方登录和新建会话。");
                     if (config is not { IndependentGatewayEnabled: true, GatewayCliEnabled: true })
                         throw new InvalidOperationException("请先启用独立网关，再执行 gateway-cli on。");
                     if (ctx.StateStore.Load().CliBlocked)
                         throw new InvalidOperationException("Claude CLI 已被 claude-damn 断开。请在 claude-damn 首页检查并恢复后再启动。");
-                    var executable = ctx.FindClaudeCli().FirstOrDefault()
+                    var executable = ctx.FindClaudeCli().FirstOrDefault(p =>
+                        !p.Equals(T3CodeLauncher.DedicatedExecutable, StringComparison.OrdinalIgnoreCase))
                         ?? throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
                     var gateway = await ctx.SendHelper("gateway-status", cancellationToken);
                     if (!gateway.TryGetProperty("ok", out var ready) || ready.ValueKind != JsonValueKind.True)
                         throw new InvalidOperationException("独立网关未就绪，未启动 Claude。请先执行网关自检。");
                     if (GatewayHealth.CliIssue(gateway) is { } issue) throw new InvalidOperationException(issue);
-                    if (!GatewayHealth.SupportsRouteGuard(gateway) || !gateway.TryGetProperty("flow", out var value) ||
-                        value.Deserialize<GatewayFlow>() is not { CliBlocked: false, Health: { Ready: true } health } flow ||
-                        flow.Session == Guid.Empty || flow.Session != health.Session || !health.IsFresh(DateTimeOffset.UtcNow) ||
-                        config.RequiresGatewayTelemetry && health.Telemetry?.Matches(config) != true ||
-                        !health.MatchesPolicy(config) || config.ExitIpAllowlistEnabled && !health.SupportsExitIpAllowlist ||
+                    if (!CliGatewayReady(gateway, config) ||
                         ctx.StateStore.Load().CliBlocked || !ctx.ConfigStore.IsCurrent(configFingerprint))
                         throw new InvalidOperationException("CLI 已阻断，或网关出口与设置未通过复核。请在首页检查后再启动。");
                     exitCode = await ctx.RunClaude(ClaudeCliLauncher.CreateStartInfo(executable, args[1..], config.DisableCliTelemetry), cancellationToken);
@@ -216,7 +263,9 @@ public static class ClaudeDamnCliRunner
                 {
                     var response = await ctx.SendHelper("wfp-loopback-test", cancellationToken);
                     var passed = response.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True;
-                    ctx.Out.WriteLine(passed ? "助手 IPv4 / IPv6 回环阻断和恢复已验证" : "未能核实 WFP 回环阻断，请检查助手版本或权限");
+                    ctx.Out.WriteLine(passed ? "助手 IPv4 / IPv6 回环阻断和恢复已验证"
+                        : response.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String
+                            ? detail.GetString() : "未能核实 WFP 回环阻断，请检查助手版本或权限");
                     exitCode = passed ? 0 : 1;
                     break;
                 }
@@ -229,6 +278,10 @@ public static class ClaudeDamnCliRunner
                 }
                 case "live-audit" when config.IndependentGatewayEnabled:
                 {
+                    var requireT3 = args is [_, "--t3"];
+                    if (args.Length != 1 && !requireT3) throw new ArgumentException("用法: live-audit [--t3]");
+                    if (requireT3 && !config.GatewayT3Only)
+                        throw new InvalidOperationException("请先启用仅 T3 Code 防护。");
                     var reply = await ctx.SendHelper("gateway-status", cancellationToken);
                     if (!reply.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
                         !GatewayHealth.SupportsRouteGuard(reply) || !reply.TryGetProperty("flow", out var value) ||
@@ -240,6 +293,12 @@ public static class ClaudeDamnCliRunner
                     if (config.ProtectCli && (GatewayHealth.CliIssue(reply) != null || flow.CliPorts == null))
                     {
                         ctx.Error.WriteLine("助手未提供双端连接核验所需的信息，请更新并重启管理员助手。");
+                        return 1;
+                    }
+                    if (config.GatewayT3Only && (!CliGatewayReady(reply, config) ||
+                        ctx.StateStore.Load().CliBlocked || ctx.CheckT3Providers(config.DisableCliTelemetry, true).Count != 0))
+                    {
+                        ctx.Error.WriteLine("T3 Code 的专用程序、代理或账号隔离设置未核验，或 CLI 已阻断。请执行 gateway-cli status。");
                         return 1;
                     }
                     var desktop = ctx.ProcessInspector.FindClaudeProcessTree();
@@ -259,13 +318,27 @@ public static class ClaudeDamnCliRunner
                     var matched = table.Tcp.Count(t =>
                         desktop.Any(p => p.ProcessId == t.ProcessId) && flow.MatchesClient(t, false) ||
                         cli.Any(p => p.ProcessId == t.ProcessId) && flow.MatchesClient(t, true));
-                    ctx.Out.WriteLine($"受保护进程 {processes.Count} · 网关已匹配 {matched}/{table.Tcp.Count} 条 TCP");
-                    exitCode = audit.Status == CheckStatus.Ok && matched > 0 && matched == table.Tcp.Count &&
+                    ctx.Out.WriteLine($"受保护进程 {processes.Count} · 网关已匹配 {matched}/{table.Tcp.Count} 条 TCP · UDP 绑定 {table.Udp.Count}");
+                    if (config.ProtectCli)
+                    {
+                        var cliMatched = table.Tcp.Count(t => cli.Any(p => p.ProcessId == t.ProcessId) && flow.MatchesClient(t, true));
+                        static string Sample(int count) => count == 0 ? "未采到匹配连接" : $"匹配 {count} 条 TCP";
+                        ctx.Out.WriteLine($"Desktop {Sample(matched - cliMatched)} · CLI {Sample(cliMatched)}");
+                    }
+                    if (requireT3 && !table.Tcp.Any(t => flow.MatchesClient(t, true) &&
+                        cli.Any(p => p.ProcessId == t.ProcessId && p.Path.Equals(T3CodeLauncher.DedicatedExecutable, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        ctx.Error.WriteLine("未采到专用 Claude 程序的网关连接，请在 T3 Code 的 Claude 会话联网时复检。");
+                        return 1;
+                    }
+                    exitCode = audit.Status == CheckStatus.Ok && !cli.Any(p => p.UncoveredCli) &&
+                        matched > 0 && matched == table.Tcp.Count &&
                         health.MatchesPolicy(config) && (!config.ExitIpAllowlistEnabled || health.SupportsExitIpAllowlist) ? 0 : 1;
                     break;
                 }
                 case "live-audit":
                 {
+                    if (args.Length != 1) throw new ArgumentException("请先启用独立网关和仅 T3 Code 防护再执行 live-audit --t3。");
                     var processes = ctx.ProcessInspector.FindClaudeProcessTree();
                     var table = new NativeNetworkEvidence().CaptureConnections(processes, DateTimeOffset.UtcNow);
                     if (!table.Observation.Succeeded)
@@ -583,6 +656,7 @@ public static class ClaudeDamnCliRunner
                         ["managedGatewayEnabled"] = config.ManagedGatewayEnabled,
                         ["independentGatewayEnabled"] = config.IndependentGatewayEnabled,
                         ["gatewayCliEnabled"] = config.GatewayCliEnabled,
+                        ["gatewayT3Only"] = config.GatewayT3Only,
                         ["wfpAllowLoopback"] = config.WfpAllowLoopback,
                         ["tcpOnlyEnabled"] = config.TcpOnlyEnabled,
                         ["blockDesktopTelemetry"] = config.BlockDesktopTelemetry,
@@ -604,7 +678,8 @@ public static class ClaudeDamnCliRunner
                                 threshold = config.IpReputation.Threshold,
                                 cacheDays = config.IpReputation.EffectiveCacheHours / 24d,
                                 cacheHours = config.IpReputation.EffectiveCacheHours,
-                                crossValidate = config.IpReputation.CrossValidate
+                                crossValidate = config.IpReputation.CrossValidate,
+                                queryIsc = config.IpReputation.QueryIsc
                             }
                     };
                     ctx.Out.WriteLine(JsonSerializer.Serialize(payload));
@@ -875,6 +950,12 @@ public static class ClaudeDamnCliRunner
                         throw new ArgumentException("crossValidate 必须为布尔值");
                     rep = rep with { CrossValidate = cross.GetBoolean() };
                 }
+                if (repProp.TryGetProperty("queryIsc", out var isc))
+                {
+                    if (isc.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        throw new ArgumentException("queryIsc 必须为布尔值");
+                    rep = rep with { QueryIsc = isc.GetBoolean() };
+                }
                 if (repProp.TryGetProperty("cacheHours", out var hours))
                 {
                     if (hours.ValueKind != JsonValueKind.Number || !hours.TryGetInt32(out var count) || count is < 1 or > 2160)
@@ -982,9 +1063,9 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  routing-preview [json] | routing-scope | check-item claude-routing");
         sb.AppendLine("  routing-simulate <current.json> [proposed.json]");
         sb.AppendLine("  routing-acceptance <records.json>");
-        sb.AppendLine("  live-audit | disconnect-test | wfp-loopback-test");
+        sb.AppendLine("  live-audit [--t3] | disconnect-test | wfp-loopback-test");
         sb.AppendLine("  gateway-start --claude-only | gateway-start --system-tun (系统路由与 DNS) | gateway-status | gateway-flow | gateway-stop | gateway-disable");
-        sb.AppendLine("  gateway-cli [on|off|status] | claude [参数...]   (独立安装的 Claude CLI 走独立网关)");
+        sb.AppendLine("  gateway-cli [on|t3|off|status] | claude [参数...]   (on 接入全部独立 CLI，t3 仅保护 T3 Code 专用程序)");
         sb.AppendLine("  network-history [1|7|30]");
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");

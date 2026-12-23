@@ -15,9 +15,18 @@ public sealed class WindowsProcessInspector : IProcessInspector
     // Gateway authorization joins both groups, but only accepts explicitly covered paths.
     public IReadOnlyList<ProcessInfo> FindGatewayProcessTree(IReadOnlyList<string> cliPaths) => FindTree(cliPaths);
 
-    public IReadOnlyList<ProcessInfo> FindCliProcessTree() => FindTree(ClaudeCliLauncher.InstalledPaths(), cliOnly: true);
+    public IReadOnlyList<ProcessInfo> FindCliProcessTree() => ClaudeInstallDiscovery.SelectedCliScope() switch
+    {
+        GatewayCliScope.T3Only => FindT3ProcessTree(),
+        GatewayCliScope.All => FindTree(ClaudeCliLauncher.InstalledPaths(), cliOnly: true),
+        _ => []
+    };
 
-    private static IReadOnlyList<ProcessInfo> FindTree(IReadOnlyList<string> cliPaths, bool cliOnly = false)
+    public IReadOnlyList<ProcessInfo> FindT3ProcessTree() =>
+        FindTree([T3CodeLauncher.DedicatedExecutable], cliOnly: true, includeT3Code: false);
+
+    private static IReadOnlyList<ProcessInfo> FindTree(IReadOnlyList<string> cliPaths, bool cliOnly = false,
+        bool includeT3Code = true)
     {
         var rawEntries = ProcessSnapshot.ReadRawEntries();
         if (rawEntries.Count == 0)
@@ -29,23 +38,24 @@ public sealed class WindowsProcessInspector : IProcessInspector
             ? WindowsIdentity.GetCurrent().User?.Value ?? string.Empty
             : string.Empty;
         return cliOnly
-            ? FilterCliTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths)
+            ? FilterCliTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths, includeT3Code)
             : FilterClaudeTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths);
     }
 
-    // The CLI side: standalone installs plus every claude.exe below T3 Code, with their children.
+    // In dedicated mode the host can also contain an ordinary terminal running an unrelated CLI.
+    // Only the fixed image path is then a root, even for emergency termination.
     // Whatever the Desktop tree already holds stays there, so closing one side never closes the other.
     internal static IReadOnlyList<ProcessInfo> FilterCliTree(
         IReadOnlyList<RawProcessEntry> entries,
         Func<int, (string Path, string Sid)> inspector,
         string currentSid,
-        IReadOnlyList<string> cliPaths)
+        IReadOnlyList<string> cliPaths, bool includeT3Code = true)
     {
         var inspected = new Dictionary<int, (string Path, string Sid)>();
         (string Path, string Sid) Inspect(int pid) =>
             inspected.TryGetValue(pid, out var known) ? known : inspected[pid] = inspector(pid);
         var desktop = FilterClaudeTree(entries, Inspect, currentSid).Select(process => process.ProcessId).ToHashSet();
-        return FilterClaudeTree(entries, Inspect, currentSid, cliPaths, includeT3Code: true)
+        return FilterClaudeTree(entries, Inspect, currentSid, cliPaths, includeT3Code, dedicated: !includeT3Code)
             .Where(process => !desktop.Contains(process.ProcessId))
             .Select(process => IsClaudeName(process.Name) && !string.IsNullOrEmpty(process.Path) &&
                 !cliPaths.Contains(process.Path, StringComparer.OrdinalIgnoreCase)
@@ -112,7 +122,7 @@ public sealed class WindowsProcessInspector : IProcessInspector
         Func<int, (string Path, string Sid)> inspector,
         string currentSid,
         IReadOnlyList<string>? cliPaths = null,
-        bool includeT3Code = false)
+        bool includeT3Code = false, bool dedicated = false)
     {
         // An exiting process has no readable path. T3 Code starts many short CLI probes, and one
         // that is just exiting must not be reported as a running Desktop.
@@ -163,7 +173,10 @@ public sealed class WindowsProcessInspector : IProcessInspector
             changed = false;
             foreach (var entry in entries)
             {
+                // A shell tool can start a second Claude installation. Do not adopt
+                // that installation or its descendants into the dedicated account.
                 if (treeIds.Contains(entry.ParentProcessId) && !IsGuard(entry.Name) &&
+                    !(dedicated && IsClaudeName(entry.Name) && !verifiedRootIds.Contains(entry.ProcessId)) &&
                     treeIds.Add(entry.ProcessId))
                 {
                     changed = true;

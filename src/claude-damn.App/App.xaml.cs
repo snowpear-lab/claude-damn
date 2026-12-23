@@ -1,6 +1,7 @@
 using System.Windows;
 using ClaudeDamn.App.Runtime;
 using ClaudeDamn.App.Shell;
+using ClaudeDamn.Core;
 using Wpf.Ui.Appearance;
 using Wpf.Ui.Markup;
 
@@ -38,6 +39,8 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // Claude and T3 Code inherit the priority when they are started from here.
+        ProcessPriority.UseNormal();
         _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName);
         _activateListenerCts = new CancellationTokenSource();
         StartActivateListener(_activateListenerCts.Token);

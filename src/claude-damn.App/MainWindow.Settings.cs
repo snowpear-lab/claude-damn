@@ -106,6 +106,7 @@ public partial class MainWindow
         IpRepThresholdBox.Text = (cfg.IpReputation?.Threshold ?? 25).ToString("0.#", CultureInfo.InvariantCulture);
         IpRepCacheHoursBox.Text = (cfg.IpReputation?.EffectiveCacheHours ?? 1).ToString(CultureInfo.InvariantCulture);
         IpRepCrossValidateBox.IsChecked = cfg.IpReputation?.CrossValidate ?? true;
+        IpRepIscBox.IsChecked = cfg.IpReputation?.QueryIsc ?? false;
 
         _settingsDraftBase = updateBaseline ? null : cfg;
         if (updateBaseline) _uiBaselineConfig = cfg;
@@ -166,6 +167,7 @@ public partial class MainWindow
             !string.IsNullOrEmpty(IpRepKeyBox.Password) ||
             !string.Equals(IpRepThresholdBox.Text, (baseline.IpReputation?.Threshold ?? 25).ToString("0.#", CultureInfo.InvariantCulture), StringComparison.Ordinal) ||
             (IpRepCrossValidateBox.IsChecked == true) != (baseline.IpReputation?.CrossValidate ?? true) ||
+            (IpRepIscBox.IsChecked == true) != (baseline.IpReputation?.QueryIsc ?? false) ||
             !string.Equals(IpRepCacheHoursBox.Text, (baseline.IpReputation?.EffectiveCacheHours ?? 1).ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
         {
             return true;
@@ -290,7 +292,7 @@ public partial class MainWindow
             }
 
             ipRep = new IpReputationConfig(repUrl, IpRepKeyBox.Password, threshold,
-                CrossValidate: IpRepCrossValidateBox.IsChecked == true).WithCacheHours(hours);
+                CrossValidate: IpRepCrossValidateBox.IsChecked == true, QueryIsc: IpRepIscBox.IsChecked == true).WithCacheHours(hours);
         }
 
         var disabledOptional = _optionalCheckBoxes

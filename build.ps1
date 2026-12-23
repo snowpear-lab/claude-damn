@@ -67,6 +67,7 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
 foreach ($psScript in @(
     (Join-Path $root 'build.ps1'),
     (Join-Path $root 'install.ps1'),
+    (Join-Path $root 'prepare-t3-code.ps1'),
     (Join-Path $root 'apply-update.ps1'))) {
     $rawBytes = [System.IO.File]::ReadAllBytes($psScript)
     if ($rawBytes.Length -lt 3 -or $rawBytes[0] -ne 0xEF -or $rawBytes[1] -ne 0xBB -or $rawBytes[2] -ne 0xBF) {
@@ -129,6 +130,7 @@ if ($LASTEXITCODE -ne 0) {
 
 Copy-Item -LiteralPath (Join-Path $root 'apply-update.ps1') -Destination $publish
 Copy-Item -LiteralPath (Join-Path $root 'install-gateway.ps1') -Destination $publish
+Copy-Item -LiteralPath (Join-Path $root 'prepare-t3-code.ps1') -Destination $publish
 Set-Content -LiteralPath (Join-Path $publish 'VERSION') -Value $Version -Encoding ascii
 
 foreach ($rel in @(
@@ -137,6 +139,7 @@ foreach ($rel in @(
     'claude-damn.Cli.exe',
     'apply-update.ps1',
     'install-gateway.ps1',
+    'prepare-t3-code.ps1',
     'VERSION',
     'Microsoft.Web.WebView2.Wpf.dll',
     'Microsoft.Web.WebView2.Core.dll',

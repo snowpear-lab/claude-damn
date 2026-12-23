@@ -1,10 +1,15 @@
 namespace ClaudeDamn.Core;
 
-public sealed record IpSourceReading(string Name, double? Score, bool? Proxy, bool? Vpn, bool? Tor, bool? Hosting);
+public sealed record IpSourceReading(string Name, double? Score, bool? Proxy, bool? Vpn, bool? Tor, bool? Hosting,
+    string? Asn = null, string? NetworkType = null, bool? Abuse = null);
+
+public sealed record DropReading(bool? Listed, DateTimeOffset? Published = null, string? Copyright = null, string? Error = null);
+public sealed record IscReading(long? Count, DateOnly? LastSeen = null, string? Error = null);
 
 internal static class IpReputationComparison
 {
-    public static void Annotate(List<CheckResult> checks, IReadOnlyList<IpSourceReading> sources, ClaudeDamnConfig config)
+    public static void Annotate(List<CheckResult> checks, IReadOnlyList<IpSourceReading> sources, ClaudeDamnConfig config,
+        IpReputationRecord record)
     {
         var primary = sources.FirstOrDefault(s => s.Name == "IPQuery");
         var threshold = config.IpReputation!.Threshold;
@@ -29,17 +34,24 @@ internal static class IpReputationComparison
         Compare(ClaudeDamnCheckIds.IpRepHosting, "机房", s => s.Hosting);
 
         var summary = $"{sources.Count}/3 源返回 · " + (compared == 0 ? "暂无可交叉验证项"
-            : conflicts.Count == 0 ? $"{compared} 项一致"
+            : conflicts.Count == 0 ? $"{compared} 项风险判断一致"
             : $"{string.Join("、", conflicts.Values.SelectMany(labels => labels))}有分歧");
         if (primary is null) summary += " · 主源不可用";
         var evidence = new Dictionary<string, string> { ["cross_check"] = summary };
+        if (record.Drop is { } drop)
+            evidence["Spamhaus DROP"] = $"IPv4 · {(drop.Listed == true ? "命中" : drop.Listed == false ? "未命中" : drop.Error)}" +
+                (drop.Published is { } at ? $" · {at:yyyy-MM-dd} UTC · {drop.Copyright}" : "");
+        if (record.Isc is { } isc)
+            evidence["SANS ISC"] = isc.Count is { } count
+                ? $"历史报告 {count} 条" + (isc.LastSeen is { } last ? $" · 最近 {last:yyyy-MM-dd}" : "")
+                : isc.Error ?? "未知";
         static string Flag(bool? value) => value switch { true => "是", false => "否", _ => "未知" };
         foreach (var name in new[] { "IPQuery", "ProxyCheck", "IPLocate" })
         {
             var source = sources.FirstOrDefault(s => s.Name == name);
             if (source is null)
             {
-                evidence[name] = "无有效响应";
+                evidence[name] = record.SourceErrors?.GetValueOrDefault(name) ?? "无有效响应";
                 continue;
             }
             var parts = new List<string>();
@@ -49,8 +61,23 @@ internal static class IpReputationComparison
                 parts.Add($"代理 {Flag(source.Proxy)} · VPN {Flag(source.Vpn)} · Tor {Flag(source.Tor)}");
             if (!config.IsCheckDisabled(ClaudeDamnCheckIds.IpRepHosting))
                 parts.Add($"机房 {Flag(source.Hosting)}");
+            if (source.Asn is { } asn) parts.Add(asn.StartsWith("AS", StringComparison.OrdinalIgnoreCase) ? asn : "AS" + asn);
+            if (source.NetworkType is { } type) parts.Add($"网络类型 {type}");
+            if (source.Abuse is { } hit) parts.Add((name == "ProxyCheck" ? "失陷标记 " : "滥用标记 ") + Flag(hit));
             evidence[name] = string.Join(" · ", parts);
         }
+        var types = sources.Select(s => s.NetworkType?.ToLowerInvariant()).OfType<string>().Distinct().ToArray();
+        var residential = types.Contains("residential");
+        var hosting = sources.Any(s => s.Hosting == true);
+        evidence["住宅属性"] = residential && !hosting && types.All(t => t is "residential" or "isp")
+            ? "有住宅网络标记，无法证明是家庭独享线路"
+            : residential ? "来源分歧，住宅属性未确认"
+            : hosting ? "有机房标记，住宅属性未确认"
+            : "未确认，ISP 或非机房标记不足以证明住宅属性";
+        if (types.Length > 1) evidence["住宅属性"] += " · 网络分类有差异";
+        evidence["可信度"] = conflicts.Count > 0 ? "有分歧" : types.Length > 1 ? "分类有差异" :
+            sources.Count < 2 || compared < 3 ? "有限" :
+            sources.Count == 3 && compared == 5 && record.Drop?.Listed != null ? "较高" : "部分核实";
 
         for (var i = 0; i < checks.Count; i++)
         {

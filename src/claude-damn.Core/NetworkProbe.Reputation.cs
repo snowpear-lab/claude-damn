@@ -37,17 +37,22 @@ public sealed partial class WindowsEnvironmentProbe
                 gateway.Session == Guid.Empty || !gateway.IsFresh(now))))
             return _lastReputation = null;
 
+        if (config.IsCheckDisabled(ClaudeDamnCheckIds.IpRepBlacklist)) settings = settings with { QueryDrop = false };
         // Light checks run every few seconds. Keep the real collection time, and
         // retry a failed lookup after a minute or immediately on explicit recheck.
-        if (_lastReputation is { } last && last.Ip == ip && last.Settings == settings &&
-            last.GatewaySession == gateway?.Session &&
-            (last.Record is { } cached ? IpReputationService.IsFresh(cached, settings, now)
-                : !full && now >= last.Observation.ObservedAt && now - last.Observation.ObservedAt < TimeSpan.FromMinutes(1)))
-            return last with { Observation = last.Observation with { IsCached = true } };
+        var refresh = config.RefreshReputation;
+        if (!refresh && _lastReputation is { } last && last.Ip == ip && last.Settings == settings &&
+            last.GatewaySession == gateway?.Session)
+        {
+            if (last.Record is { } cached ? IpReputationService.IsFresh(cached, settings, now)
+                : !full && now >= last.Observation.ObservedAt && now - last.Observation.ObservedAt < TimeSpan.FromMinutes(1))
+                return last with { Observation = last.Observation with { IsCached = true } };
+            refresh = last.Record == null;
+        }
 
         var (record, error) = gateway is null
-            ? await _ipReputationService.LookupAsync(ip, settings, now, token)
-            : await LookupGatewayReputationAsync(gateway, settings, now, token);
+            ? await _ipReputationService.LookupAsync(ip, settings, now, token, deferCacheWrite: false, forceRefresh: refresh)
+            : await LookupGatewayReputationAsync(gateway, settings, now, token, refresh);
         token.ThrowIfCancellationRequested();
         var sample = new ReputationSample(ip, settings, gateway?.Session, record,
             new(record != null, record?.CheckedAt ?? _clock.UtcNow, error, record?.CheckedAt < now));
@@ -73,7 +78,7 @@ public sealed partial class WindowsEnvironmentProbe
     }
 
     private async Task<(IpReputationRecord? Record, string Error)> LookupGatewayReputationAsync(
-        GatewayHealth gateway, IpReputationConfig settings, DateTimeOffset now, CancellationToken token)
+        GatewayHealth gateway, IpReputationConfig settings, DateTimeOffset now, CancellationToken token, bool refresh)
     {
         // Keep provider URLs and keys in the unprivileged client. Never fall back
         // to the system proxy or the ordinary TUN client in independent mode.
@@ -85,7 +90,7 @@ public sealed partial class WindowsEnvironmentProbe
             if (upstream is null) return (null, "独立网关上游或出口未通过核验，已跳过信誉查询");
             using var client = GatewayProbeClient(upstream);
             var result = await _ipReputationService.WithClient(client).LookupAsync(
-                gateway.Ip, settings, now, timeout.Token, deferCacheWrite: true);
+                gateway.Ip, settings, now, timeout.Token, deferCacheWrite: true, forceRefresh: refresh);
             if (result.Record != null && (await VerifiedUpstreamAsync(gateway, timeout.Token) != upstream ||
                 !gateway.IsFresh(_clock.UtcNow)))
                 return (null, "查询期间网关会话或出口已变化，请重新检测");

@@ -36,9 +36,7 @@ internal sealed class HudCard : System.Windows.Controls.Border
             Corner(ActualWidth - 0.5, ActualHeight - 0.5, -1);
         }
         corners.Freeze();
-        dc.PushOpacity(0.16);
-        dc.DrawGeometry(null, new Pen(Accent, 5), corners);
-        dc.Pop();
+        dc.DrawGeometry(null, new Pen(Tint.At(Accent, 0.16), 5), corners);
         dc.DrawGeometry(null, new Pen(Accent, 1.4), corners);
     }
 }
@@ -103,15 +101,10 @@ internal sealed class StatusBeacon : FrameworkElement
         if (Ink is not { } ink || radius < 12) return;
         var center = new Point(ActualWidth / 2, ActualHeight / 2);
         foreach (var (share, opacity) in new[] { (1.0, 0.05), (0.82, 0.08), (0.66, 0.12) })
-        {
-            dc.PushOpacity(opacity);
-            dc.DrawEllipse(ink, null, center, radius * share, radius * share);
-            dc.Pop();
-        }
-        dc.PushOpacity(0.38);
-        dc.DrawEllipse(null, new Pen(ink, 1), center, radius * 0.68, radius * 0.68);
-        dc.DrawEllipse(null, new Pen(ink, 1.6) { DashStyle = new DashStyle([0.7, 2.6], 0) }, center, radius * 0.86, radius * 0.86);
-        dc.Pop();
+            dc.DrawEllipse(Tint.At(ink, opacity), null, center, radius * share, radius * share);
+        var faint = Tint.At(ink, 0.38);
+        dc.DrawEllipse(null, new Pen(faint, 1), center, radius * 0.68, radius * 0.68);
+        dc.DrawEllipse(null, new Pen(faint, 1.6) { DashStyle = new DashStyle([0.7, 2.6], 0) }, center, radius * 0.86, radius * 0.86);
         var arcs = new StreamGeometry();
         using (var path = arcs.Open())
         {
@@ -149,17 +142,13 @@ internal sealed class MeterBar : FrameworkElement
         var cells = (int)((ActualWidth + step - width) / step);
         if (cells < 2) return;
         var lit = Lit(Fraction, cells);
-        for (var i = 0; i < cells; i++)
-        {
-            var cell = new Rect(i * step, 0, width, ActualHeight);
-            if (i >= lit)
-            {
-                dc.DrawRoundedRectangle(Track, null, cell, 1.5, 1.5);
-                continue;
-            }
-            dc.PushOpacity(0.42 + 0.58 * (i + 1) / lit);
-            dc.DrawRoundedRectangle(Ink, null, cell, 1.5, 1.5);
-            dc.Pop();
-        }
+        for (var i = 0; i < lit; i++)
+            dc.DrawRoundedRectangle(Ink is null ? null : Tint.At(Ink, 0.42 + 0.58 * (i + 1) / lit), null, Cell(i), 1.5, 1.5);
+        var rest = new GeometryGroup();
+        for (var i = lit; i < cells; i++) rest.Children.Add(new RectangleGeometry(Cell(i), 1.5, 1.5));
+        rest.Freeze();
+        dc.DrawGeometry(Track, null, rest);
+
+        Rect Cell(int i) => new(i * step, 0, width, ActualHeight);
     }
 }

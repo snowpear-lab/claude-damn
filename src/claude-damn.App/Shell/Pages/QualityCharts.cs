@@ -46,10 +46,9 @@ internal sealed class QualityRing : System.Windows.Controls.Control
         drawing.DrawEllipse(null, new Pen(BorderBrush, thickness), center, radius, radius);
         var score = (double)GetValue(DisplayedProperty);
         if (score <= 0) return;
-        var pen = new Pen(Foreground, thickness) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
         if (score >= 100)
         {
-            drawing.DrawEllipse(null, pen, center, radius, radius);
+            drawing.DrawDrawing(Lit(new EllipseGeometry(center, radius, radius)));
             return;
         }
         var angle = Math.Tau * score / 100;
@@ -61,7 +60,18 @@ internal sealed class QualityRing : System.Windows.Controls.Control
             context.ArcTo(end, new Size(radius, radius), 0, score > 50, SweepDirection.Clockwise, true, false);
         }
         arc.Freeze();
-        drawing.DrawGeometry(null, pen, arc);
+        drawing.DrawDrawing(Lit(arc));
+
+        // Two wide faint strokes under the arc read as a glow without a bitmap effect.
+        DrawingGroup Lit(Geometry shape)
+        {
+            var lit = new DrawingGroup();
+            using var layer = lit.Open();
+            foreach (var (spread, opacity) in new[] { (9d, 0.10), (4d, 0.16), (0d, 1d) })
+                layer.DrawGeometry(null, new Pen(Tint.At(Foreground, opacity), thickness + spread)
+                    { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, shape);
+            return lit;
+        }
     }
 }
 
@@ -137,10 +147,8 @@ internal abstract class SampleChart : System.Windows.Controls.Control
             ctx.LineTo(new(inset, ActualHeight - inset), false, false);
         }
         path.Freeze();
-        var mask = new LinearGradientBrush(System.Windows.Media.Color.FromArgb(62, 0, 0, 0), Colors.Transparent, 90);
-        dc.PushOpacityMask(mask);
-        dc.DrawGeometry(Foreground, null, path);
-        dc.Pop();
+        dc.DrawGeometry(Tint.Fade(Foreground, 0.38), null, path);
+        dc.DrawGeometry(null, new Pen(Tint.At(Foreground, 0.18), 5), path);
         dc.DrawGeometry(null, new Pen(Foreground, showScale ? 2 : 1.6), path);
         if (showScale)
             for (var i = 0; i < count - 1; i++) dc.DrawEllipse(Foreground, null, At(i), 2.4, 2.4);
@@ -150,11 +158,10 @@ internal abstract class SampleChart : System.Windows.Controls.Control
             index = NearestIndex((System.Windows.Input.Mouse.GetPosition(this).X - inset) / width, count);
             _hint.Content = hint(index);
             var x = At(index).X;
-            dc.PushOpacity(0.45);
-            dc.DrawLine(new Pen(Foreground, 1), new(x, 0), new(x, ActualHeight));
-            dc.Pop();
+            dc.DrawLine(new Pen(Tint.At(Foreground, 0.45), 1), new(x, 0), new(x, ActualHeight));
         }
         var radius = IsMouseOver ? 4.5 : showScale ? 3.8 : 2.6;
+        dc.DrawEllipse(Tint.At(Foreground, 0.22), null, At(index), radius * 2.2, radius * 2.2);
         dc.DrawEllipse(Foreground, null, At(index), radius, radius);
     }
 }

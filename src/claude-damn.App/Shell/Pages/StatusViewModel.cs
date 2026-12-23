@@ -18,9 +18,9 @@ internal sealed record StatusIssue(string Id, string Title, string Status, strin
 
 internal sealed record StatusMetric(string Title, string Value, string Caption, Tone Tone);
 
-internal sealed record QualityRow(string Name, string Reading, double? Score, Tone Tone)
+internal sealed record QualityRow(string Name, string Reading, double? Score, Tone Tone, int Weight)
 {
-    public string Points => Score is { } score ? $"{score:0.#}" : "—";
+    public string Points => Score is { } score ? $"{score * Weight / 100:0.#}/{Weight}" : $"—/{Weight}";
     public double Fraction => (Score ?? 0) / 100;
 }
 
@@ -34,7 +34,9 @@ internal sealed class StatusIpQuality
     public Tone Tone => Tones.FromKey(Snapshot.ToneKey);
     public double? Score => Snapshot.QualityScore;
     public string Points => Score is { } score ? $"{score:0.#}" : "—";
-    public string Caption => Score is null ? "暂无评分" : Coverage == 4 ? "质量分 / 100" : $"参考分 · {Coverage}/4 项";
+    public string Caption => Score is null ? "暂无评分" : Coverage == 6 ? "综合分 / 100" : $"已核实 {Coverage}/6 项";
+    public string SourceDetails { get; }
+    public string Confidence { get; }
     public string Description { get; }
     public string DetailCheckId { get; }
     public IReadOnlyList<QualityRow> Rows { get; }
@@ -51,21 +53,40 @@ internal sealed class StatusIpQuality
     {
         Snapshot = monitor?.IpQuality ?? new(false, "等待出口 IP", "待检测", "—", "—", "—", "—",
             "完整检查后显示出口 IP 的质量分", "StatusUnknownBrush");
-        QualityRow Row(string id, string name, string reading, double? score) =>
-            new(name, reading, score, score is null ? Tone.Neutral : Tones.FromKey(monitor!.ProtectionStatus(id).ToneKey));
+        QualityRow Row(string id, string name, string reading, double? score, int weight) =>
+            new(name, reading, score, score is null ? Tone.Neutral : score == 0 ? Tone.Warn :
+                Tones.FromKey(monitor!.ProtectionStatus(id).ToneKey), weight);
         Rows = [
-            Row(ClaudeDamnCheckIds.IpRepScore, "风险分（低为佳）", Risk, Snapshot.ReputationQuality),
-            Row(ClaudeDamnCheckIds.IpRepProxy, "代理 / VPN / Tor", Snapshot.Proxy, Snapshot.ProxyQuality),
-            Row(ClaudeDamnCheckIds.IpRepHosting, "机房地址", Snapshot.Hosting, Snapshot.HostingQuality),
-            Row(ClaudeDamnCheckIds.IpRepBlacklist, "黑名单", Snapshot.Blacklist, Snapshot.BlacklistQuality)
+            Row(ClaudeDamnCheckIds.IpRepScore, "最高风险分", Risk, Snapshot.ReputationQuality, IpQualitySnapshot.RiskWeight),
+            Row(ClaudeDamnCheckIds.IpRepProxy, "代理 / VPN / Tor", Snapshot.Proxy, Snapshot.ProxyQuality, IpQualitySnapshot.ProxyWeight),
+            Row(ClaudeDamnCheckIds.IpRepHosting, "机房地址", Snapshot.Hosting, Snapshot.HostingQuality, IpQualitySnapshot.HostingWeight),
+            Row(ClaudeDamnCheckIds.IpRepBlacklist, "黑名单", Snapshot.Blacklist, Snapshot.BlacklistQuality, IpQualitySnapshot.BlacklistWeight),
+            new("滥用与失陷", Snapshot.Abuse, Snapshot.AbuseQuality,
+                Snapshot.AbuseQuality switch { null => Tone.Neutral, 100 => Tone.Ok, _ => Tone.Warn }, IpQualitySnapshot.AbuseWeight),
+            new("48h 出口稳定性", Snapshot.Stability, Snapshot.StabilityQuality,
+                Snapshot.StabilityQuality switch { null => Tone.Neutral, 100 => Tone.Ok, _ => Tone.Warn }, IpQualitySnapshot.StabilityWeight)
         ];
         var checks = monitor?.Rows.Select(row => row.Check).Where(check =>
             ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id) && check.Status != CheckStatus.Skip).ToArray() ?? [];
         DetailCheckId = checks.FirstOrDefault()?.Id ?? monitor?.Rows.FirstOrDefault(row =>
             row.Check.Evidence.GetValueOrDefault("collection_state") == "not-provided" &&
             ClaudeDamnCheckIds.IpReputationIds.Contains(row.Check.Id))?.Check.Id ?? ClaudeDamnCheckIds.IpRepScore;
-        var comparison = checks.Where(check => !monitor!.ExpiredFor(check.Id))
-            .Select(check => check.Evidence.GetValueOrDefault("cross_check")).FirstOrDefault(value => value is not null);
+        var data = checks.Any(c => monitor!.ExpiredFor(c.Id)) || monitor?.ExpiredFor(ClaudeDamnCheckIds.EgressIp) == true
+            ? null : checks.FirstOrDefault(c => c.Evidence.ContainsKey("cross_check"))?.Evidence;
+        var comparison = data?.GetValueOrDefault("cross_check");
+        Confidence = data?.GetValueOrDefault("可信度") ?? (Score == null ? "待核实" : "单源");
+        var details = new List<string>();
+        if (data != null)
+            foreach (var key in new[] { "住宅属性", "IPQuery", "ProxyCheck", "IPLocate", "Spamhaus DROP", "SANS ISC" })
+                if (data.TryGetValue(key, out var value)) details.Add($"{key}    {value}");
+        if (data != null && !data.ContainsKey("SANS ISC")) details.Add("SANS ISC    历史报告未启用，可在设置中的「IP 信誉数据源」开启。");
+        if (data == null) details.Add(Score == null ? Snapshot.Description : "单源查询，分项读数见上表。");
+        if (Snapshot.StabilityQuality != null && monitor?.Rows.FirstOrDefault(r => r.Check.Id == ClaudeDamnCheckIds.IpConsistency)?.Check.ObservedAt is { } usageAt)
+            details.Add($"本地出口采样    {usageAt.ToLocalTime():MM-dd HH:mm:ss} · 近 48 小时 {Snapshot.Stability}");
+        details.Add("评分取最高有效风险分，代理和机房按任一来源命中计算。风险分越低越好。未核实项暂不得分。");
+        details.Add("失陷或滥用标记命中得 0 分，只有历史报告得 7.5 分，两项均未命中得 15 分。历史报告不代表确认滥用。");
+        details.Add("近 48 小时使用 1、2、3 个及以上出口分别得 10、5、0 分。需有至少两次 Claude 运行时的采样。");
+        SourceDetails = string.Join("\n", details);
         var prefix = comparison is null ? "" : $"{comparison}   ·   ";
         if (monitor?.IpQualityPoint is not { } point)
         {
@@ -75,7 +96,9 @@ internal sealed class StatusIpQuality
         }
         History = history?.LastOrDefault() == point ? history : [point];
         var cached = checks.Any(check => check.IsCached);
-        Description = prefix + $"{(cached ? "缓存" : "采集")} {point.ObservedAt.ToLocalTime():MM-dd HH:mm}   ·   {Coverage}/4 项计分";
+        var pending = Rows.Where(row => row.Score == null).Sum(row => row.Weight);
+        Description = prefix + $"信誉{(cached ? "缓存" : "采集")} {point.ObservedAt.ToLocalTime():MM-dd HH:mm}" +
+            (pending == 0 ? "   ·   6/6 项计分" : $"   ·   {pending} 分待核实");
     }
 }
 
@@ -283,6 +306,12 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
 
     private bool CanOpenIpQuality() => View.IpQuality.HasResult;
 
+    private bool CanRefreshIp() => Idle && State.Config.IpReputation != null &&
+        ClaudeDamnCheckIds.IpReputationIds.Any(id => !State.Config.IsCheckDisabled(id));
+
+    [RelayCommand(CanExecute = nameof(CanRefreshIp))]
+    private Task RefreshIpAsync() => _coordinator.RetestAsync(ClaudeDamnCheckIds.IpReputationIds.First(id => !State.Config.IsCheckDisabled(id)));
+
     [RelayCommand(CanExecute = nameof(Idle))]
     private Task FullCheckAsync() => _coordinator.FullCheckAsync();
 
@@ -303,6 +332,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasTrip));
         PrimaryCommand.NotifyCanExecuteChanged();
         OpenIpQualityCommand.NotifyCanExecuteChanged();
+        RefreshIpCommand.NotifyCanExecuteChanged();
     }
 
     private StatusView ComposeNow()
@@ -330,6 +360,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             case nameof(AppState.Exiting):
                 PrimaryCommand.NotifyCanExecuteChanged();
                 CliCommand.NotifyCanExecuteChanged();
+                RefreshIpCommand.NotifyCanExecuteChanged();
                 FullCheckCommand.NotifyCanExecuteChanged();
                 RetestCommand.NotifyCanExecuteChanged();
                 break;

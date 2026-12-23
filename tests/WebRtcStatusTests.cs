@@ -1,4 +1,5 @@
 using ClaudeDamn.App;
+using ClaudeDamn.App.Shell.Pages;
 using ClaudeDamn.Core;
 
 internal static class WebRtcStatusTests
@@ -212,6 +213,72 @@ internal static class WebRtcStatusTests
                !ProtectionPolicyEvaluator.EvaluateLaunchGate(egressMismatch, false, false).Allowed &&
                egressMismatch.BlockingFailures.Any(check => check.Id == ClaudeDamnCheckIds.EgressIp),
             "WebRTC 解析告警不得绕过独立的期望出口检查", failures);
+        await VerifyGatewayAsync(failures);
+    }
+
+    // Independent mode never probes STUN/ICE: the WFP readback decides.
+    private static async Task VerifyGatewayAsync(ICollection<string> failures)
+    {
+        const string id = ClaudeDamnCheckIds.WebRtc;
+        var now = new FakeClock().UtcNow;
+        var policy = new CollectionObservation(true, now.AddSeconds(-2));
+        var observations = new Dictionary<string, CollectionObservation>
+        {
+            [ClaudeDamnCheckIds.ActiveConnections] = policy, [ClaudeDamnCheckIds.WfpPolicy] = policy, [id] = policy
+        };
+        var config = new ClaudeDamnConfig(IndependentGatewayEnabled: true, WfpStrictEnabled: true);
+        var active = new NetworkSnapshot("", "", "127.0.0.1", "", "1.1.1.1", "US", "", "", [], [], [],
+            false, new Dictionary<string, string>(), FirewallPolicyEffective: true, WfpPolicyState: "active",
+            TcpEndpoints: [], Observations: observations,
+            IndependentGateway: new(true, "ok", "1.1.1.1", "US", Guid.NewGuid(), CheckedAt: now));
+        // A browser result that would count as a leak if this mode ever used it.
+        var foreign = new WebRtcBrowserResult(true, "complete", true,
+            [new WebRtcCandidate("198.51.100.99", "public", "IPv4")], "synthetic");
+        CheckResult Web(ClaudeDamnReport report) => report.Checks.Single(check => check.Id == id);
+
+        foreach (var tcpOnly in new[] { false, true })
+        {
+            var current = config with { TcpOnlyEnabled = tcpOnly };
+            var report = await EvaluateAsync(active with { TcpOnlyState = tcpOnly ? "active" : "off" }, foreign, current);
+            var monitor = new MonitorSnapshot(report, current);
+            var row = monitor.Rows.Single(item => item.Check.Id == id);
+            Assert(row.Check is { Status: CheckStatus.Ok, Blocking: false } && row.Check.ObservedAt == policy.ObservedAt &&
+                   row.Value == "已阻断" && monitor.ProtectionStatus(id) == ("已由网关阻断", "StatusOkBrush"),
+                "独立网关规则核验通过后，WebRTC 应显示已由网关阻断", failures);
+            Assert(monitor.WebRtcSummary.Contains("仅核验规则") && monitor.WebRtcSummary.Contains("不包括外部浏览器") &&
+                   !monitor.HasWebRtcData && !row.Check.Evidence.ContainsKey("udp_ice") &&
+                   MonitorSnapshot.Metrics(monitor).Single(metric => metric.Title == "STUN 可达率").Caption == "网关模式不探测",
+                "按规则判断时应写明核验范围，不显示未运行的 STUN 和 ICE 读数", failures);
+            Assert(ChecksComposer.Detail(monitor, report, current, id)!.Facts.Any(fact => fact.Value.Contains("WFP")),
+                "WebRTC 详情应写明核验来源", failures);
+            var stale = new MonitorSnapshot(EvidenceFreshness.AfterSingleCheckFailure(
+                report, ClaudeDamnCheckIds.WfpPolicy, 5000, true), current);
+            Assert(stale.ProtectionStatus(id).Text == "已过期" && stale.WebRtcSummary.Contains("请复检"),
+                "WFP 复检失败后，依赖它的 WebRTC 结果应一并过期", failures);
+        }
+
+        foreach (var (sample, reason) in new[]
+        {
+            (active with { HelperAlive = false }, "管理员助手离线"),
+            (active with { WfpPolicyState = "stale" }, "WFP 出站锁未生效"),
+            (active with { IndependentGateway = null }, "独立网关未就绪"),
+            (active with { IndependentGateway = active.IndependentGateway! with { CheckedAt = now.AddSeconds(-46) } }, "独立网关未就绪"),
+            (active with { Observations = new Dictionary<string, CollectionObservation>(observations)
+                { [ClaudeDamnCheckIds.WfpPolicy] = policy with { ObservedAt = now.AddSeconds(-46) } } }, "已过期"),
+            (active with { FirewallPolicyEffective = false }, "防火墙规则核验结果")
+        })
+        {
+            var report = await EvaluateAsync(sample, foreign, config);
+            var check = Web(report);
+            Assert(check is { Status: CheckStatus.Unknown, Blocking: false } && check.Detail.Contains(reason) &&
+                   !check.Detail.Contains("STUN") && check.Evidence["next_step"].Contains("WFP") &&
+                   new MonitorSnapshot(report, config).WebRtcSummary == check.Detail,
+                $"规则未核验时 WebRTC 应保持未验证并说明原因：{reason}", failures);
+        }
+
+        var disabled = config with { DisabledOptionalChecks = [id] };
+        Assert(Web(await EvaluateAsync(active, foreign, disabled)).Status == CheckStatus.Skip,
+            "独立网关模式也应遵守 WebRTC 检查开关", failures);
     }
 
     private static Task<ClaudeDamnReport> EvaluateAsync(

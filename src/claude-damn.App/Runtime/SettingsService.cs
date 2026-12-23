@@ -125,7 +125,7 @@ internal static class SettingsService
                !string.IsNullOrEmpty(candidate.Key) ||
                Math.Abs(baseline.Threshold - candidate.Threshold) > 1e-9 ||
                baseline.EffectiveCacheHours != candidate.EffectiveCacheHours ||
-               baseline.CrossValidate != candidate.CrossValidate;
+               baseline.CrossValidate != candidate.CrossValidate || baseline.QueryIsc != candidate.QueryIsc;
     }
 
     internal static async Task<(ClaudeDamnConfig SavedConfig, string TcpOnlyNotice)> SaveConfigWithTcpOnlyTransitionAsync(

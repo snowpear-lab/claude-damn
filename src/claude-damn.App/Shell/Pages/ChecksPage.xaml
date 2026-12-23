@@ -1,6 +1,7 @@
 <UserControl x:Class="ClaudeDamn.App.Shell.Pages.ChecksPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:shell="clr-namespace:ClaudeDamn.App.Shell"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
     <UserControl.Resources>
         <Style x:Key="LiveLabel" TargetType="TextBlock" BasedOn="{StaticResource ShellCaption}">
@@ -25,6 +26,9 @@
                     <TextBlock Text="完整检查" Margin="6,0,0,0"/>
                 </StackPanel>
             </Button>
+            <shell:HudCard Style="{StaticResource ShellPageIcon}">
+                <ui:SymbolIcon Symbol="TaskListLtr24" FontSize="24" Foreground="{StaticResource ShellPrimaryBrush}"/>
+            </shell:HudCard>
             <StackPanel>
                 <TextBlock Text="环境检查" Style="{StaticResource ShellPageTitle}"/>
                 <TextBlock Text="{Binding Summary}" Margin="0,4,0,0" Style="{StaticResource ShellCaption}"/>
@@ -84,7 +88,7 @@
                         <ListBox.Template>
                             <ControlTemplate TargetType="ListBox">
                                 <!-- Logical scrolling treats each entire group as one scroll step. -->
-                                <ScrollViewer Focusable="False" Padding="4,6,4,10" CanContentScroll="False"
+                                <ScrollViewer Focusable="False" Padding="4,6,4,10" CanContentScroll="False" shell:SmoothScroll.IsEnabled="True"
                                               HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                                     <ItemsPresenter/>
                                 </ScrollViewer>
@@ -94,9 +98,12 @@
                             <GroupStyle>
                                 <GroupStyle.HeaderTemplate>
                                     <DataTemplate>
-                                        <TextBlock Margin="18,14,0,4" Style="{StaticResource ShellCaption}" FontWeight="SemiBold">
-                                            <Run Text="{Binding Name, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding ItemCount, Mode=OneWay}"/>
-                                        </TextBlock>
+                                        <DockPanel Margin="18,14,18,4">
+                                            <TextBlock Text="{Binding Name}" Style="{StaticResource ShellCaption}" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding ItemCount}" Foreground="{StaticResource ShellTextSecondaryBrush}"
+                                                       Style="{StaticResource ShellMonoText}" FontSize="13" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                            <Border Background="{StaticResource ShellDividerBrush}" Height="1" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                        </DockPanel>
                                     </DataTemplate>
                                 </GroupStyle.HeaderTemplate>
                             </GroupStyle>
@@ -131,7 +138,8 @@
             </Border>
 
             <!-- Detail and live evidence -->
-            <Border Grid.Column="2" Style="{StaticResource ShellCard}">
+            <shell:HudCard Grid.Column="2" Style="{StaticResource ShellHudCard}"
+                           Accent="{Binding Detail.Tone, Converter={StaticResource ToneBrush}}">
                 <Grid Margin="24,18,24,20">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -159,7 +167,7 @@
                     <Grid Grid.Row="1" Margin="0,18,0,0" Visibility="{Binding IsLiveTab, Converter={StaticResource InverseBoolToVisibility}}">
                         <TextBlock Text="选择左侧检查项，查看读数和判定依据。" Style="{StaticResource ShellMutedText}"
                                    Visibility="{Binding HasDetail, Converter={StaticResource InverseBoolToVisibility}}"/>
-                        <ScrollViewer x:Name="DetailScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                        <ScrollViewer x:Name="DetailScroller" shell:SmoothScroll.IsEnabled="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                       Visibility="{Binding HasDetail, Converter={StaticResource BoolToVisibility}}">
                             <StackPanel Margin="0,0,10,0">
                                 <WrapPanel>
@@ -223,7 +231,7 @@
                     </Grid>
 
                     <!-- 实时证据 -->
-                    <ScrollViewer Grid.Row="1" Margin="0,4,0,0" VerticalScrollBarVisibility="Auto"
+                    <ScrollViewer Grid.Row="1" Margin="0,4,0,0" shell:SmoothScroll.IsEnabled="True" VerticalScrollBarVisibility="Auto"
                                   Visibility="{Binding IsLiveTab, Converter={StaticResource BoolToVisibility}}">
                         <StackPanel Margin="0,0,18,0">
                             <TextBlock Text="WFP 出站锁" Style="{StaticResource LiveLabel}"/>
@@ -293,7 +301,7 @@
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>
-            </Border>
+            </shell:HudCard>
         </Grid>
     </Grid>
 </UserControl>

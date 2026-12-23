@@ -83,8 +83,37 @@ if (args is ["--render-prompts", var promptFolder])
 }
 
 var failures = new List<string>();
-await GatewayTests.RunAsync(failures);
-await ClaudeCliTests.RunAsync(failures);
+// "--only A,B" runs just these groups. "Baseline" is the code between the two lists below.
+var only = args is ["--only", var list] ? list.Split(',').ToHashSet() : null;
+(string Name, Func<List<string>, Task> Run)[] groupsBeforeBaseline =
+[
+    (nameof(GatewayTests), GatewayTests.RunAsync),
+    (nameof(ClaudeCliTests), ClaudeCliTests.RunAsync)
+];
+(string Name, Func<List<string>, Task> Run)[] groupsAfterBaseline =
+[
+    (nameof(WebRtcStatusTests), WebRtcStatusTests.RunAsync),
+    (nameof(UiResponsivenessTests), UiResponsivenessTests.RunAsync),
+    (nameof(DetectionEvidenceTests), DetectionEvidenceTests.RunAsync),
+    (nameof(BlockDecisionTests), BlockDecisionTests.RunAsync),
+    (nameof(DualProtectionTests), DualProtectionTests.RunAsync),
+    (nameof(ProtectionCoordinatorTests), ProtectionCoordinatorTests.RunAsync),
+    (nameof(StatusViewTests), StatusViewTests.RunAsync),
+    (nameof(IpCrossCheckTests), IpCrossCheckTests.RunAsync),
+    (nameof(GatewayReputationTests), GatewayReputationTests.RunAsync),
+    (nameof(ChecksViewTests), ChecksViewTests.RunAsync),
+    (nameof(SettingsViewTests), SettingsViewTests.RunAsync),
+    (nameof(ToolsViewTests), ToolsViewTests.RunAsync),
+    (nameof(AccountsViewTests), AccountsViewTests.RunAsync),
+    (nameof(ShellViewTests), ShellViewTests.RunAsync)
+];
+await RunGroupsAsync(groupsBeforeBaseline);
+if (only?.Remove("Baseline") == false)
+{
+    await RunGroupsAsync(groupsAfterBaseline);
+    return Report();
+}
+Console.WriteLine("Baseline...");
 var domainAuditConfig = new ClaudeDamnConfig(ClaudeDomains: ["*.custom.example", "login.example"]);
 var auditHosts = WindowsEnvironmentProbe.AuditTargets(domainAuditConfig,
     ["CDN.Claude.Ai.", "cdn.claude.ai", "nested.custom.example", "claude.ai.invalid", "notclaude.ai", "127.0.0.1"]);
@@ -245,7 +274,7 @@ try
     }
 }
 finally { File.Delete(otaProbePath); }
-await UpdateDownloadTests.RunAsync(checkedUpdate!, failures);
+await RunGroupsAsync([(nameof(UpdateDownloadTests), all => UpdateDownloadTests.RunAsync(checkedUpdate!, all))]);
 
 var resolvedIpv4StunUrls = await WebRtcBrowserProbe.ResolveStunUrlsAsync(
     new[] { "stun:stun.example:3478" },
@@ -1020,6 +1049,8 @@ try
     Assert(activateB.Success && File.ReadAllText(Path.Combine(claudeData2, "slot-b-marker.txt")) == "hello-from-B",
         "导入后切换到 B 应完整还原快照内容", failures);
 }
+// Another test run holds the account lock. Report that with the other failures instead of crashing.
+catch (IOException ex) { failures.Add("账号槽位测试中断：" + ex.Message); }
 finally
 {
     if (Directory.Exists(acctRoot)) Directory.Delete(acctRoot, true);
@@ -1612,6 +1643,15 @@ foreach (var token in new[] { fakeExec.Token, "invalid" })
     Assert(selfTest.GetProperty("ok").GetBoolean() == (token == fakeExec.Token), "回环自测须验证助手令牌", failures);
 }
 
+fakeExec.LoopbackError = "127.0.0.1 阻断和恢复已验证 · ::1 自测前已拒绝连接（10013）";
+var loopbackFailure = ParseResp(await dispatcher.HandleLineAsync(
+    JsonSerializer.Serialize(new { token = fakeExec.Token, command = "wfp-loopback-test" })));
+Assert(!loopbackFailure.GetProperty("ok").GetBoolean() &&
+    loopbackFailure.GetProperty("error").GetString() == fakeExec.LoopbackError &&
+    loopbackFailure.GetProperty("detail").GetString() == fakeExec.LoopbackError,
+    "自测前已拒绝 IPv6 时不能误判为阻断成功，界面与 CLI 都应能读取失败阶段", failures);
+fakeExec.LoopbackError = null;
+
 var badCmdResp = ParseResp(await dispatcher.HandleLineAsync(
     JsonSerializer.Serialize(new { token = fakeExec.Token, command = "exec-shell" })));
 Assert(!badCmdResp.GetProperty("ok").GetBoolean(), "未知命令必须被 Helper 拒绝", failures);
@@ -1652,6 +1692,11 @@ Assert(GatewayHealth.CliIssue(statusResp) == null && blockedCli.GetProperty("ok"
     fakeExec.ActiveFirewallRules.Last().ProgramPath == fakeExec.DiscoverCliExecutablePaths()[0] &&
     fakeExec.TerminatedPids.Count == 0 && fakeExec.CliTerminationPasses == 4,
     "CLI 阻断只能操作助手核实的 CLI 路径和会话，且不改变 Desktop 规则", failures);
+var t3Blocked = ParseResp(await dispatcher.HandleLineAsync(cliPayload.Replace("cli-block", "cli-block-t3")));
+Assert(t3Blocked.GetProperty("ok").GetBoolean() && fakeExec.LastTerminationT3Only &&
+    fakeExec.ActiveFirewallRules.Count == 3 && desktopRules.All(fakeExec.ActiveFirewallRules.Contains) &&
+    fakeExec.ActiveFirewallRules.Last().ProgramPath == T3CodeLauncher.DedicatedExecutable,
+    "专用模式的防火墙阻断和结束进程只使用固定 T3 路径", failures);
 var clearedCli = ParseResp(await dispatcher.HandleLineAsync(JsonSerializer.Serialize(new { token = fakeExec.Token, command = "cli-clear-block" })));
 Assert(clearedCli.GetProperty("ok").GetBoolean() && fakeExec.ActiveFirewallRules.SequenceEqual(desktopRules),
     "恢复 CLI 不得清除 Desktop 阻断", failures);
@@ -2321,32 +2366,38 @@ using (var pipeCts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
     await serverTask;
 }
 
-await WebRtcStatusTests.RunAsync(failures);
-await UiResponsivenessTests.RunAsync(failures);
-await DetectionEvidenceTests.RunAsync(failures);
-await BlockDecisionTests.RunAsync(failures);
-await DualProtectionTests.RunAsync(failures);
-await ProtectionCoordinatorTests.RunAsync(failures);
-await StatusViewTests.RunAsync(failures);
-await IpCrossCheckTests.RunAsync(failures);
-await GatewayReputationTests.RunAsync(failures);
-await ChecksViewTests.RunAsync(failures);
-await SettingsViewTests.RunAsync(failures);
-await ToolsViewTests.RunAsync(failures);
-await AccountsViewTests.RunAsync(failures);
-await ShellViewTests.RunAsync(failures);
+await RunGroupsAsync(groupsAfterBaseline);
+return Report();
 
-if (failures.Count > 0)
+int Report()
 {
-    foreach (var failure in failures)
+    if (only is { Count: > 0 }) failures.Add("Test groups that did not run: " + string.Join(", ", only));
+    if (failures.Count > 0)
     {
-        Console.Error.WriteLine(failure);
+        foreach (var failure in failures)
+        {
+            Console.Error.WriteLine(failure);
+        }
+        return 1;
     }
-    return 1;
+
+    Console.WriteLine(only is null ? "All claude-damn tests passed (baseline + integrated modules)." : "Selected tests passed.");
+    return 0;
 }
 
-Console.WriteLine("All claude-damn tests passed (baseline + integrated modules).");
-return 0;
+// Without this output a slow run looks like a hang, and an exception would hide the failures before it.
+async Task RunGroupsAsync(IEnumerable<(string Name, Func<List<string>, Task> Run)> groups)
+{
+    foreach (var (name, run) in groups)
+    {
+        if (only?.Remove(name) == false) continue;
+        Console.Write($"{name}... ");
+        var started = Environment.TickCount64;
+        try { await run(failures); }
+        catch (Exception ex) { failures.Add($"{name}: {ex}"); }
+        Console.WriteLine($"{(Environment.TickCount64 - started) / 1000.0:0.0} s");
+    }
+}
 
 static void Assert(bool condition, string message, ICollection<string> failures)
 {
@@ -2561,8 +2612,10 @@ sealed class FakeHelperExecutor : IHelperSystemExecutor
 {
     public int CliTerminationPasses { get; private set; }
     public IReadOnlyList<string> DiscoverCliExecutablePaths() => [@"C:\Users\Test\.local\bin\claude.exe"];
-    public Task<(int Terminated, int Remaining)> TerminateCliProcessesAsync()
+    public bool LastTerminationT3Only { get; private set; }
+    public Task<(int Terminated, int Remaining)> TerminateCliProcessesAsync(bool t3Only)
     {
+        LastTerminationT3Only = t3Only;
         CliTerminationPasses++;
         return Task.FromResult((1, 0));
     }
@@ -2652,7 +2705,8 @@ sealed class FakeHelperExecutor : IHelperSystemExecutor
     public HelperWfpStatus QueryWfpDetailedSafe(string? adapterGuid, bool allowLoopback) =>
         new("active", "mock wfp active", 1);
 
-    public Task<bool> TestWfpLoopbackAsync() => Task.FromResult(true);
+    public string? LoopbackError { get; set; }
+    public Task<string?> TestWfpLoopbackAsync() => Task.FromResult(LoopbackError);
     public HelperWfpStatus QueryWfpDetailed(string? adapterGuid, bool allowLoopback) =>
         new("active", "mock wfp active", 1);
 

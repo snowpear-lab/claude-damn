@@ -127,8 +127,10 @@ internal sealed partial class ProtectionCoordinator
             if (profile != null)
             {
                 if (!helper.SupportsGatewayMonitoring) throw new InvalidOperationException(GatewayHealth.UpdateHelper);
-                if (candidate.GatewayCliEnabled && helper.CliIssue is { } issue)
+                if (candidate.ProtectCli && helper.CliIssue is { } issue)
                     throw new InvalidOperationException(issue);
+                if (candidate.GatewayT3Only && !helper.SupportsT3Only)
+                    throw new InvalidOperationException(GatewayHealth.UpdateHelperForT3Only);
                 if (profile != saved)
                 {
                     await Gateway.InstallAsync(profile, saved);
@@ -166,16 +168,21 @@ internal sealed partial class ProtectionCoordinator
         return false;
     }
 
-    public Task<bool> ChangeGatewayCliAsync(bool enable) => RunExclusiveAsync("正在检查 Claude CLI…", async () =>
+    public Task<bool> ChangeGatewayCliAsync(bool enable, bool t3Only = false) => RunExclusiveAsync("正在检查 Claude CLI…", async () =>
     {
         try
         {
             SyncExternalConfigIfChanged();
             var before = _configFingerprint;
-            if (enable && _services.FindClaudeCli().Count == 0)
+            var scope = !enable ? GatewayCliScope.Off : t3Only ? GatewayCliScope.T3Only : GatewayCliScope.All;
+            if (enable && t3Only && !_services.FindClaudeCli().Contains(T3CodeLauncher.DedicatedExecutable, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidOperationException(T3CodeLauncher.MissingCopy);
+            if (enable && !t3Only && _services.FindClaudeCli().Count == 0)
                 throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
             if (!_prompt.Confirm(enable ? "让 Claude CLI 走独立网关" : "取消 Claude CLI 走独立网关",
-                enable ? ClaudeCliLauncher.EnableNotice(ClaudeCliLauncher.UsesLocalApi(), _config.DisableCliTelemetry)
+                enable && t3Only ? T3CodeLauncher.DedicatedNotice + "\n\n" + T3CodeLauncher.DedicatedExecutable
+                    : enable ? ClaudeCliLauncher.EnableNotice(ClaudeCliLauncher.UsesLocalApi(), _config.DisableCliTelemetry)
+                    : _config.GatewayT3Only ? "关闭后，T3 Code 专用 Claude 将失去出站限制，网关不再为它转发。是否继续？"
                     : "关闭后，独立网关不再限制独立安装的 Claude CLI，也不再为它转发。CLI 将按自己的代理设置联网，请同时移除 T3 Code 等工具里填写的代理变量。是否继续？",
                 action: enable ? "启用" : "关闭")) return;
             if (enable && _config.IndependentGatewayEnabled)
@@ -183,6 +190,7 @@ internal sealed partial class ProtectionCoordinator
                 var helper = await _helper.EnsureStartedAsync();
                 if (!helper.Success) throw new InvalidOperationException(helper.Detail);
                 if (helper.CliIssue is { } issue) throw new InvalidOperationException(issue);
+                if (t3Only && !helper.SupportsT3Only) throw new InvalidOperationException(GatewayHealth.UpdateHelperForT3Only);
             }
             if (!await EnterCheckAsync()) return;
             try
@@ -196,7 +204,7 @@ internal sealed partial class ProtectionCoordinator
                 if (!enable) await RemoveCliBlockForDisableAsync();
                 EnsureCurrent();
                 // The helper reads this setting itself and rebuilds the WFP rules on its next verification.
-                _configStore.Save(_config with { GatewayCliEnabled = enable }, true);
+                _configStore.Save(_config.WithCliScope(scope), true);
                 SyncExternalConfigIfChanged();
             }
             finally { _checkGate.Release(); }
@@ -223,9 +231,14 @@ internal sealed partial class ProtectionCoordinator
             SyncExternalConfigIfChanged();
             if (!_config.ProtectCli)
                 throw new InvalidOperationException("请先启用独立网关，再开启 Claude CLI 防护。");
-            if (_services.FindClaudeCli().Count == 0) throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
+            var installed = _services.FindClaudeCli();
+            if (_config.GatewayT3Only && !installed.Contains(T3CodeLauncher.DedicatedExecutable, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidOperationException(T3CodeLauncher.MissingCopy);
+            if (installed.Count == 0) throw new InvalidOperationException(ClaudeCliLauncher.NotFound);
             var executable = _services.FindT3Code() ?? throw new InvalidOperationException(T3CodeLauncher.NotFound);
-            var missing = _services.MissingT3Proxies(_config.DisableCliTelemetry);
+            var missing = _services.MissingT3Proxies(_config.DisableCliTelemetry, _config.GatewayT3Only);
+            if (_config.GatewayT3Only && missing.Count > 0)
+                throw new InvalidOperationException($"请核对 {string.Join("、", missing)} 的专用程序、独立目录、用量访问和代理设置，再启动 T3 Code。");
             if (missing.Count > 0 && !_prompt.Confirm("检查 T3 Code 的 Claude 代理",
                 $"以下提供方的 Claude 环境变量缺失或无法核实：{string.Join("、", missing)}。\n\n" +
                 "打开 T3 Code 后，请在对应的 Claude 提供方设置中填写以下环境变量，保存后再新建会话。\n" +
@@ -245,6 +258,9 @@ internal sealed partial class ProtectionCoordinator
                 _stateStore.Load().CliBlocked || cli?.Network.CliRelayBlocked == true ||
                 !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, cli, DateTimeOffset.UtcNow))
                 throw new InvalidOperationException("网关、配置或检查结果发生变化，请重新检查后启动。");
+            if (_config.GatewayT3Only && (_services.MissingT3Proxies(_config.DisableCliTelemetry, true).Count > 0 ||
+                cli?.Network.T3SettingsVerified != true))
+                throw new InvalidOperationException("T3 Code 的 Claude 提供方设置未通过复核，请重新检查。");
             _services.StartT3Code(executable);
             State.StatusLine = missing.Count > 0 ? "已打开 T3 Code，请先配置 Claude 提供方的环境变量"
                 : "已打开 T3 Code，在项目中选择 Claude 即可开始会话";
@@ -785,7 +801,8 @@ internal sealed partial class ProtectionCoordinator
                 {
                     IndependentGatewayEnabled = latestDisk.IndependentGatewayEnabled,
                     ManagedGatewayEnabled = latestDisk.ManagedGatewayEnabled,
-                    GatewayCliEnabled = latestDisk.GatewayCliEnabled
+                    GatewayCliEnabled = latestDisk.GatewayCliEnabled,
+                    GatewayT3Only = latestDisk.GatewayT3Only
                 }, throwOnError: true)
                 : SettingsService.MergeUiEditsOverLatestConfig(uiBaseline, latestDisk, uiCandidate);
 

@@ -34,7 +34,9 @@ public sealed class FlowLink : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         if (ActualWidth < 6 || ActualHeight < 16) return;
-        var ink = (Brush)FindResource("ShellTextBrush");
+        var rest = (Brush)FindResource("ShellTextBrush");
+        var send = (Brush)FindResource("ShellCopperBrush");
+        var receive = (Brush)FindResource("ShellDownloadBrush");
         var progress = (double)GetValue(ProgressProperty);
         var pulse = Pulse as FlowPulse;
         var intervals = Math.Max(1, (int)Math.Round((ActualWidth - 6) / 9));
@@ -42,23 +44,34 @@ public sealed class FlowLink : FrameworkElement
 
         // A fixed lattice keeps both lanes aligned as the window resizes.
         // Start and finish beyond the ends so successive samples meet at rest.
-        var head = progress * (intervals + 8) - 4;
+        var head = progress * (intervals + Tail + 3) - 2;
+        var still = new GeometryGroup { FillRule = FillRule.Nonzero };
         for (var i = 0; i <= intervals; i++)
         {
             var x = 3 + i * step;
-            DrawDot(dc, ink, x, ActualHeight / 2 - 5, pulse?.Send == true, i - head);
-            DrawDot(dc, ink, x, ActualHeight / 2 + 5, pulse?.Receive == true, intervals - i - head);
+            DrawDot(dc, still, send, x, ActualHeight / 2 - 5, pulse?.Send == true, i - head);
+            DrawDot(dc, still, receive, x, ActualHeight / 2 + 5, pulse?.Receive == true, intervals - i - head);
         }
+        still.Freeze();
+        dc.DrawGeometry(Tint.At(rest, 0.2), null, still);
     }
 
-    private static void DrawDot(DrawingContext dc, Brush ink, double x, double y, bool active, double distance)
+    private const int Tail = 9;
+
+    // Each pulse is a comet: a sharp front, a long tail and a soft halo around the bright dots.
+    private static void DrawDot(DrawingContext dc, GeometryGroup still, Brush lit, double x, double y, bool active, double distance)
     {
         var strength = !active ? 0 : !SystemParameters.ClientAreaAnimation ? 0.55
-            : Math.Max(0, 1 - Math.Abs(distance) / 3.5);
-        var radius = 1.5 + strength * 1.2;
-        dc.PushOpacity(0.17 + strength * 0.83);
-        dc.DrawEllipse(ink, null, new Point(x, y), radius, radius);
-        dc.Pop();
+            : Math.Max(0, distance > 0 ? 1 - distance / 1.4 : 1 + distance / Tail);
+        var at = new Point(x, y);
+        if (strength <= 0)
+        {
+            still.Children.Add(new EllipseGeometry(at, 1.4, 1.4));
+            return;
+        }
+        if (strength > 0.5) dc.DrawEllipse(Tint.At(lit, 0.24 * strength), null, at, 5.2 * strength, 5.2 * strength);
+        var radius = 1.4 + strength * 1.3;
+        dc.DrawEllipse(Tint.At(lit, 0.25 + strength * 0.75), null, at, radius, radius);
     }
 }
 

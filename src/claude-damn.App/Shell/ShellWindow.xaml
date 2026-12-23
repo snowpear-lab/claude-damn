@@ -1,6 +1,7 @@
 <ui:FluentWindow x:Class="ClaudeDamn.App.Shell.ShellWindow"
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:shell="clr-namespace:ClaudeDamn.App.Shell"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
                  Title="claude-damn"
@@ -23,7 +24,16 @@
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <Border Grid.Column="1" Grid.RowSpan="2" Background="{StaticResource ShellSurfaceBrush}" BorderBrush="{StaticResource ShellDividerBrush}" BorderThickness="1,0,0,0"/>
+        <!-- Backdrop: a point lattice under two soft lights, fading out towards the bottom -->
+        <Grid Grid.ColumnSpan="2" Grid.RowSpan="2" ClipToBounds="True" IsHitTestVisible="False">
+            <Rectangle Fill="{StaticResource ShellLatticeBrush}"/>
+            <Rectangle Fill="{StaticResource ShellBackdropFadeBrush}"/>
+            <Ellipse Width="980" Height="560" Margin="0,-330,-220,0" HorizontalAlignment="Right" VerticalAlignment="Top"
+                     Fill="{StaticResource ShellEmberGlowBrush}"/>
+            <Ellipse Width="900" Height="700" Margin="-420,0,0,-330" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                     Fill="{StaticResource ShellIonGlowBrush}"/>
+        </Grid>
+        <Rectangle Grid.Column="1" Grid.RowSpan="2" Width="1" HorizontalAlignment="Left" Fill="{StaticResource ShellSidebarEdgeBrush}"/>
 
         <!-- Title bar: drag area and window buttons across the top; busy state and the log toggle on the right -->
         <ui:TitleBar Grid.ColumnSpan="2" Title="" ShowMaximize="True" Background="Transparent">
@@ -58,19 +68,26 @@
         <!-- Brand (drawn over the title bar, does not block dragging) -->
         <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="20,0,0,0" VerticalAlignment="Center"
                     IsHitTestVisible="False">
-            <Image x:Name="BrandIcon" Width="36" Height="36" RenderOptions.BitmapScalingMode="HighQuality"/>
-            <TextBlock Text="claude-damn" Margin="10,0,0,0" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <Grid>
+                <Ellipse Margin="-14" Fill="{StaticResource ShellEmberGlowBrush}"/>
+                <Image x:Name="BrandIcon" Width="36" Height="36" RenderOptions.BitmapScalingMode="HighQuality"/>
+            </Grid>
+            <TextBlock Text="claude-damn" Margin="10,1,0,0" FontSize="19" FontFamily="{StaticResource ShellDisplayFont}" FontWeight="SemiBold"
+                       VerticalAlignment="Center"/>
         </StackPanel>
 
         <!-- Sidebar -->
         <DockPanel Grid.Row="1" Grid.Column="0" Margin="12,12,12,14">
             <StackPanel DockPanel.Dock="Bottom">
                 <!-- Current protection state -->
-                <Border Padding="14,13" Margin="0,0,0,10" CornerRadius="9" Background="{StaticResource ShellSurfaceBrush}">
+                <shell:HudCard Style="{StaticResource ShellHudCard}" Accent="{Binding PillTone, Converter={StaticResource ToneBrush}}"
+                               Padding="14,13" Margin="0,0,0,12" CornerRadius="9">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal">
-                            <Ellipse Width="8" Height="8" VerticalAlignment="Center"
-                                     Fill="{Binding PillTone, Converter={StaticResource ToneBrush}}"/>
+                            <Grid Width="16" Height="16" Margin="-4,0" VerticalAlignment="Center">
+                                <Ellipse Fill="{Binding PillTone, Converter={StaticResource ToneBrush}}" Opacity="0.25"/>
+                                <Ellipse Width="8" Height="8" Fill="{Binding PillTone, Converter={StaticResource ToneBrush}}"/>
+                            </Grid>
                             <TextBlock Text="{Binding PillText}" Margin="8,0,0,0" FontWeight="SemiBold"
                                        Foreground="{Binding PillTone, Converter={StaticResource ToneBrush}}"/>
                         </StackPanel>
@@ -78,7 +95,7 @@
                                    FontFamily="{StaticResource ShellMonoFont}" Foreground="{StaticResource ShellTextSecondaryBrush}"
                                    TextTrimming="CharacterEllipsis"/>
                     </StackPanel>
-                </Border>
+                </shell:HudCard>
                 <RadioButton x:Name="NavSettings" Style="{StaticResource ShellNavItem}" Tag="Settings" Checked="Nav_Checked">
                     <StackPanel Orientation="Horizontal">
                         <ui:SymbolIcon Symbol="Settings24" FontSize="20"/>
@@ -98,7 +115,7 @@
                                         <Setter Property="Visibility" Value="Collapsed"/>
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding HasUpdate}" Value="True">
-                                        <Setter Property="Background" Value="{StaticResource ShellPrimaryBrush}"/>
+                                        <Setter Property="Background" Value="{StaticResource ShellEmberBrush}"/>
                                         <Setter Property="Foreground" Value="{StaticResource ShellOnPrimaryBrush}"/>
                                     </DataTrigger>
                                 </Style.Triggers>
