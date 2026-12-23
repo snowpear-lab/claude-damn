@@ -33,7 +33,7 @@ public static class ClaudeCliLauncher
 
     public static string EnableNotice(bool localApi, bool disableTelemetry = false) =>
         "启用后，独立安装的 Claude CLI 只能通过独立网关联网。未设置代理时，直接运行 claude 会断网，正在运行的会话需要重启。\n\n" +
-        "命令行请用 claude-damn.Cli.exe claude 启动。在 T3 Code 等工具里使用时，请在其 Claude 环境变量中填写：\n" +
+        "命令行请用 claude-damn.Cli.exe claude 启动。T3 Code 请从 claude-damn 首页启动，会自动写入 Claude 提供方的代理变量。其他工具请在其 Claude 环境变量中填写：\n" +
         VariableText(disableTelemetry) + "\n\nCLI 访问其他本机端口也会被阻断，包括本机 MCP 和 IDE 连接。" +
         (localApi ? "\n\n注意：Claude 用户设置中的 ANTHROPIC_BASE_URL 指向本机地址。启用后 CLI 无法连接该地址，请先改回官方地址或移除此项。" : "");
 

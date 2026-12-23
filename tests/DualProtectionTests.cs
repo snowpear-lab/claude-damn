@@ -37,6 +37,12 @@ internal static class DualProtectionTests
         };
     }
 
+    internal static ClaudeDamnReport Healthy(bool t3Verified)
+    {
+        var report = Report();
+        return report with { Cli = report.Cli! with { Network = report.Cli!.Network with { T3SettingsVerified = t3Verified } } };
+    }
+
     private sealed class Probe : IEnvironmentProbe, IProcessInspector
     {
         public int SharedReads, CliReads;

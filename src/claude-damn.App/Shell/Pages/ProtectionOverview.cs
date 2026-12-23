@@ -4,7 +4,8 @@ using Wpf.Ui.Controls;
 
 namespace ClaudeDamn.App.Shell.Pages;
 
-internal sealed record ClientStatus(string Label, string Detail, string Action, Tone Tone)
+internal sealed record ClientStatus(string Label, string Detail, string Action, Tone Tone,
+    bool CanLaunch = false)
 {
     public static ClientStatus Compose(ClaudeDamnReport? report, BlockNotice? trip, bool cli, AppState state)
     {
@@ -13,7 +14,8 @@ internal sealed record ClientStatus(string Label, string Detail, string Action, 
                 trip.At is { } at ? at.ToLocalTime().ToString(at.LocalDateTime.Date == DateTime.Today ? "HH:mm:ss" : "MM-dd HH:mm") : "请手动复检",
                 cli ? "检查并恢复 CLI" : "检查并解除阻断", trip.Unconfirmed ? Tone.Error : Tone.Warn);
         if (cli && !state.Config.ProtectCli)
-            return new("未接入", state.Config.IndependentGatewayEnabled ? "待配置代理" : "需独立网关", "接入 T3 Code", Tone.Neutral);
+            return new("未接入", state.Config.IndependentGatewayEnabled ? "启动时自动配置" : "需独立网关", "接入 T3 Code", Tone.Neutral,
+                state.Config.IndependentGatewayEnabled);
         if (report is null) return new("待检测", "等待首次检查", "完整检查", Tone.Neutral);
         var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(report, false, state.IgnoreWebRtc);
         if (!gate.Allowed)
@@ -23,11 +25,11 @@ internal sealed record ClientStatus(string Label, string Detail, string Action, 
                 (gate.BlockingFailures.FirstOrDefault()?.Title ?? "网关检查") + "未通过", "重新检查", waiting ? Tone.Warn : Tone.Error);
         }
         if (cli && state.Config.GatewayT3Only && report.Network.T3SettingsVerified != true)
-            return new("待配置", "请核对 Claude 提供方设置", "重新检查", Tone.Warn);
+            return new("待配置", "启动时自动配置", "配置并启动", Tone.Warn, true);
         var count = report.ProtectedProcesses.Count;
         var connections = report.Network.TcpEndpoints?.Count ?? report.Network.ActiveConnections.Count;
         var detail = count > 0 ? $"{count} 进程 · TCP {connections} 条" : "未运行 · 启动前复检";
-        return new(count > 0 ? "运行中" : "就绪", detail, cli ? "启动 T3 Code" : "安全启动", Tone.Ok);
+        return new(count > 0 ? "运行中" : "就绪", detail, cli ? "启动 T3 Code" : "安全启动", Tone.Ok, true);
     }
 }
 

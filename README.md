@@ -48,6 +48,8 @@
 
 如果在 T3 Code 用 Claude 账号登录，同时需要保留终端的本机 API 中转，请选[仅保护 T3 Code](docs/Claude独立网关.md#只保护-t3-code-中的-claude-账号)。Desktop 和接入的 CLI 分别检查连接、阻断和恢复。共用的出口异常可能影响两端。升级时请同步更新并重启管理员助手。
 
+首次从首页启动 T3 Code 时，确认后会[自动配置](docs/Claude独立网关.md#自动配置-t3-code) Claude 提供方的代理和相关设置，之后只需在 T3 Code 中登录账号。
+
 独立网关对本机上游要求 Clash 实时控制器可用。切到直连、代理组指向 DIRECT 或无法核验时，网关暂停转发并关闭旧连接。建议使用 Clash 全局模式并选择代理节点。配置和切换时的限制见[直连防护](docs/Claude独立网关.md#clash-直连防护)。
 
 可选的 [Claude Desktop 托管网关](docs/托管网关.md) 由 Helper 启动专用 sing-box TUN，将受保护应用的 TCP、UDP 和 DNS 统一交给可信 SOCKS5 上游。默认关闭。**启用会更改系统默认路由和 DNS，影响其他应用。** 安装、启停、双栈设置与故障恢复见网关说明。
@@ -248,7 +250,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 - 桌面遥测阻断默认关闭。**普通模式**下先退出 Claude，在「设置」切换「阻断 Claude Desktop 崩溃上报」，点击「保存并重新检查」。确认后程序会更新扩展脚本，可能重启 Clash Verge，保留当前代理模式。点击「复检规则」可再次核验。
 - **独立网关**使用同一开关。更新并重启管理员助手后，保存设置即可。助手直接拒绝发往 `o1158394.ingest.us.sentry.io` 的 HTTP CONNECT 和 SOCKS5 域名请求，断开该域名的旧连接，不改动 Clash。检查页显示当前连接分类和本次网关会话的拦截次数。开启后若助手无法核验阻断，禁止启动。直接使用 IP 的请求无法按域名识别。
 - **独立网关阻断分析服务**默认关闭。开启后，网关同时对 Desktop 和 CLI 拒绝已知的 Datadog、Segment、Statsig 域名，可能影响功能开关和诊断。首页按服务显示连接数，并分别列出两端的活跃连接与会话拦截次数。横线表示未取得数据。
-- **关闭 Claude CLI 用量统计和错误上报**默认关闭。开启后，`claude-damn.Cli.exe claude` 会为新进程设置 `DISABLE_TELEMETRY=1` 和 `DISABLE_ERROR_REPORTING=1`，可能影响远程控制。T3 Code 需[单独更新 Claude 提供方的环境变量](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code)。
+- **关闭 Claude CLI 用量统计和错误上报**默认关闭。开启后，`claude-damn.Cli.exe claude` 会为新进程设置 `DISABLE_TELEMETRY=1` 和 `DISABLE_ERROR_REPORTING=1`，可能影响远程控制。T3 Code 会在下次从首页启动时[更新 Claude 提供方](docs/Claude独立网关.md#自动配置-t3-code)。
 - **Clash Verge 全局模式**使用内核 hosts 将 `o1158394.ingest.us.sentry.io` 定向到 IPv6 丢弃地址 `100::c1a:de`，同时让内核解析器拒绝该域名的查询。程序分别检查控制器 A/AAAA 响应和 Windows 实际解析结果，并检查代理中是否仍有该域名未重定向的连接。需要启用全局扩展脚本、Mihomo DNS 和 `use-hosts`，系统 DNS 查询需由该内核接管。不会修改 Windows hosts 文件。
 - **规则模式**要求首条有效规则为 `DOMAIN,o1158394.ingest.us.sentry.io,REJECT`。FlClash 需手动添加或移除该规则。开启后若未通过核验或仍有上报连接，会阻止 Claude 启动或终止已有会话。切换模式后若未核验，请使用「维护工具 → 修复 Clash 置顶规则」后复检。命令行修改开关只保存配置。
 - 普通模式的规则对同一 Mihomo 实例的所有应用生效，只覆盖该接收域名。服务端可能更换域名，业务域名内的事件也无法按 HTTPS 路径区分。Sentry、Datadog、Segment 和 Statsig 的连接计数不能证明上传了什么。启用日志后，线路审计仅在统计变化时记录分类计数和状态。

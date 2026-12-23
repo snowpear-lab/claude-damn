@@ -91,12 +91,12 @@
                     </StackPanel>
                 </DockPanel>
                 <CheckBox x:Name="OnlyT3" Margin="0,6,0,0" Content="仅保护 T3 Code 专用程序，保留终端 CLI 的原有连接"
-                          ToolTip="关闭 CLI 防护后可更改范围。专用程序需要先运行 prepare-t3-code.ps1 准备。"/>
+                          ToolTip="关闭 CLI 防护后可更改范围。专用程序会从已安装的 Claude Code 自动准备。"/>
                 <StackPanel x:Name="CliProxy" Visibility="Collapsed" Margin="0,10,0,0">
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}" Padding="11,5"
                                 Click="CopyCliProxy" Content="复制变量"/>
-                        <TextBlock Text="将以下变量填入 T3 Code 的 Claude 提供方，保存后新建会话。请勿设为全局代理。" Style="{StaticResource ShellCaption}"
+                        <TextBlock Text="点击「启动 T3 Code」会自动写入 Claude 提供方。其他工具可复制以下变量，请勿设为全局代理。" Style="{StaticResource ShellCaption}"
                                    VerticalAlignment="Center" TextWrapping="Wrap"/>
                     </DockPanel>
                     <TextBox x:Name="CliVariables" IsReadOnly="True" Margin="0,6,0,0" Padding="11,7" TextWrapping="Wrap"

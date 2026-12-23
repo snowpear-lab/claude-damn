@@ -4,12 +4,12 @@ using Microsoft.Win32;
 
 namespace ClaudeDamn.Core;
 
-/// <summary>T3 Code, the desktop app that runs the standalone Claude CLI. Its settings are read, never written.</summary>
+/// <summary>T3 Code, the desktop app that runs the standalone Claude CLI. <see cref="T3CodeSetup"/> writes its settings.</summary>
 public static class T3CodeLauncher
 {
     public const string NotFound = "未找到 T3 Code，请先安装并运行一次。";
-    public const string MissingCopy = "未找到 T3 Code 专用 Claude，请先运行 prepare-t3-code.ps1。";
-    public const string DedicatedNotice = "仅保护 T3 Code 专用的 Claude 程序。终端原有 CLI 和本机中转保持原设置。请为每个 Claude 提供方指定专用程序和独立配置目录，关闭用量访问，填入代理变量后再登录。";
+    public const string MissingCopy = "未找到 T3 Code 专用 Claude。请在首页启动 T3 Code 自动准备，或运行 prepare-t3-code.ps1。";
+    public const string DedicatedNotice = "仅保护 T3 Code 专用的 Claude 程序。终端原有 CLI 和本机中转保持原设置。在 claude-damn 中点击「启动 T3 Code」，会自动为 Claude 提供方写入专用程序、独立配置目录和代理变量，并关闭用量访问，之后只需登录账号。";
 
     // The privileged helper never takes an executable path from provider settings.
     private static readonly string DedicatedRoot = Path.Combine(
@@ -50,12 +50,20 @@ public static class T3CodeLauncher
     public static IReadOnlyList<string> ProvidersWithoutGateway(bool disableTelemetry = false) =>
         CheckProviders(disableTelemetry, false);
 
+    internal static string SettingsPath
+    {
+        get
+        {
+            var home = Environment.GetEnvironmentVariable("T3CODE_HOME");
+            if (string.IsNullOrWhiteSpace(home))
+                home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3");
+            return Path.Combine(home, "userdata", "settings.json");
+        }
+    }
+
     public static IReadOnlyList<string> CheckProviders(bool disableTelemetry, bool dedicated)
     {
-        var home = Environment.GetEnvironmentVariable("T3CODE_HOME");
-        if (string.IsNullOrWhiteSpace(home))
-            home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3");
-        try { return ProvidersWithoutGateway(File.ReadAllText(Path.Combine(home, "userdata", "settings.json")), disableTelemetry, dedicated); }
+        try { return ProvidersWithoutGateway(File.ReadAllText(SettingsPath), disableTelemetry, dedicated); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         { return ["Claude"]; }
     }
@@ -99,13 +107,15 @@ public static class T3CodeLauncher
             return false;
         foreach (var folder in new[] { ProfileRoot, Path.Combine(ProfileRoot, item.Name) })
             if (Directory.Exists(folder) && File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint)) return false;
-        // T3 can supply authentication or routing overrides independently of the selected home.
-        return !environment.EnumerateArray().Any(entry =>
-            Text(entry, "name").Trim().ToUpperInvariant() is "ALL_PROXY" or "CLAUDE_CONFIG_DIR" or
-                "CLAUDE_SECURESTORAGE_CONFIG_DIR" or "CLAUDE_CODE_OAUTH_TOKEN" or "ANTHROPIC_BASE_URL" or
-                "ANTHROPIC_API_KEY" or "ANTHROPIC_AUTH_TOKEN" or "CLAUDE_CODE_USE_BEDROCK" or
-                "CLAUDE_CODE_USE_VERTEX" or "CLAUDE_CODE_USE_FOUNDRY");
+        return !environment.EnumerateArray().Any(entry => OverridesAccount(Text(entry, "name").Trim()));
     }
+
+    // T3 can supply authentication or routing overrides independently of the selected home.
+    internal static bool OverridesAccount(string variable) =>
+        variable.ToUpperInvariant() is "ALL_PROXY" or "CLAUDE_CONFIG_DIR" or
+            "CLAUDE_SECURESTORAGE_CONFIG_DIR" or "CLAUDE_CODE_OAUTH_TOKEN" or "ANTHROPIC_BASE_URL" or
+            "ANTHROPIC_API_KEY" or "ANTHROPIC_AUTH_TOKEN" or "CLAUDE_CODE_USE_BEDROCK" or
+            "CLAUDE_CODE_USE_VERTEX" or "CLAUDE_CODE_USE_FOUNDRY";
 
     // A value marked as sensitive is stored elsewhere and reads as empty here, so it counts as not set.
     private static bool UsesGateway(JsonElement provider, bool disableTelemetry)

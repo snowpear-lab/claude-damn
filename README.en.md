@@ -44,9 +44,9 @@
 
 ## Key Capabilities
 
-The [independent gateway](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code) can also protect standalone Claude CLI sessions. Update and restart the Helper, opt in from the T3 Code card, then copy the displayed environment variables into the Claude provider and start a new session. Desktop and the CLI have separate connection checks, blocks and recovery controls. Terminal and T3 Code Claude sessions form one CLI group. A shared exit policy failure can affect both groups.
+The [independent gateway](docs/Claude独立网关.md#独立安装的-claude-cli-与-t3-code) can also protect standalone Claude CLI sessions. Update and restart the Helper, then start T3 Code from its card. After you confirm, claude-damn backs up the T3 Code settings and [configures the Claude providers](docs/Claude独立网关.md#自动配置-t3-code). Sign in to Claude in T3 Code and start a new session. Desktop and the CLI have separate connection checks, blocks and recovery controls. Terminal and T3 Code Claude sessions form one CLI group. A shared exit policy failure can affect both groups.
 
-The traffic panel shows telemetry connections by service and gateway blocks by client. Desktop Sentry blocking, gateway blocking for Datadog, Segment and Statsig, and the CLI opt-out for usage and error reporting are separate and off by default. The CLI option can affect Remote Control. For T3 Code, add `DISABLE_TELEMETRY=1` and `DISABLE_ERROR_REPORTING=1` to the Claude provider and start a new session. Remove those entries to undo the change.
+The traffic panel shows telemetry connections by service and gateway blocks by client. Desktop Sentry blocking, gateway blocking for Datadog, Segment and Statsig, and the CLI opt-out for usage and error reporting are separate and off by default. The CLI option can affect Remote Control. T3 Code gets `DISABLE_TELEMETRY=1` and `DISABLE_ERROR_REPORTING=1` in its Claude providers the next time you start it from claude-damn. Start a new session afterwards. Remove those entries by hand to undo the change.
 
 ### 1. Kernel-Level Dual-Layer Defense & Fail-Closed Gate
 

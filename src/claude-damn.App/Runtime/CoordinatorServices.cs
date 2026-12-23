@@ -60,6 +60,9 @@ internal sealed class CoordinatorServices
     public Func<ProcessInfo, bool> TerminateOwned { get; init; } = WindowsProcessInspector.TryTerminateOwned;
     public Func<string?> FindT3Code { get; init; } = T3CodeLauncher.FindExecutable;
     public Func<bool, bool, IReadOnlyList<string>> MissingT3Proxies { get; init; } = T3CodeLauncher.CheckProviders;
+    public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
+    public Func<Task> PrepareT3Copy { get; init; } = T3CodeSetup.PrepareCopyAsync;
+    public Action<bool, bool> ConfigureT3Code { get; init; } = T3CodeSetup.Configure;
     public Action<string> StartT3Code { get; init; } = T3CodeLauncher.Start;
 
     /// <summary>How long a gateway paused by an upstream outage may recover before Claude is closed.</summary>

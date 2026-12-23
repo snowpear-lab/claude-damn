@@ -712,7 +712,7 @@ public static class ClaudeDamnCliRunner
                         }
                     }
                     if (config.DisableCliTelemetry != updated.DisableCliTelemetry)
-                        ctx.Out.WriteLine("CLI 遥测设置适用于新启动的会话。T3 Code 请同步更新 Claude 提供方的环境变量。");
+                        ctx.Out.WriteLine("CLI 遥测设置适用于新启动的会话。T3 Code 请从 claude-damn 首页重新启动，以更新 Claude 提供方的环境变量。");
                     if (config.BlockGatewayAnalytics != updated.BlockGatewayAnalytics)
                         ctx.Out.WriteLine("分析服务阻断仅适用于独立网关，请用 live-audit 核验。");
                     ctx.Out.WriteLine(config.BlockDesktopTelemetry == updated.BlockDesktopTelemetry

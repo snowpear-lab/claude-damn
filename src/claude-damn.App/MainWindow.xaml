@@ -822,7 +822,7 @@
                                                   ToolTip="仅对经过独立网关的已知分析域名生效，可能影响部分功能。"/>
                                         <CheckBox x:Name="CliTelemetryCheckBox" Style="{StaticResource ClaudeDamnCheckBoxStyle}"
                                                   Content="关闭 CLI 用量统计和错误上报" Click="TelemetryCheckBox_Click"
-                                                  ToolTip="仅对本工具启动的新 CLI 会话生效，可能影响远程控制。T3 Code 请单独配置 Claude 提供方。"/>
+                                                  ToolTip="仅对本工具启动的新 CLI 会话生效，可能影响远程控制。T3 Code 会在下次从首页启动时更新 Claude 提供方。"/>
                                         <TextBlock x:Name="TelemetryStatusText" Text="等待核验遥测规则" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                                                    Foreground="{StaticResource MutedBrush}" FontSize="12.5" Margin="0,7,0,4"/>
                                         <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource MutedBrush}"

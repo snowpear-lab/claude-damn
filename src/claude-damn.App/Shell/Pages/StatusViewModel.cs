@@ -286,13 +286,11 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(Idle))]
     private Task CliAsync()
     {
-        if (!State.Config.ProtectCli)
-        {
-            OpenCliSetup?.Invoke();
-            return Task.CompletedTask;
-        }
         if (State.CliBlocked) return _coordinator.RecoverCliAsync();
-        return Overview.Cli.Tone == Tone.Ok ? _coordinator.LaunchT3CodeAsync() : _coordinator.FullCheckAsync();
+        if (Overview.Cli.CanLaunch) return _coordinator.LaunchT3CodeAsync();
+        if (State.Config.ProtectCli) return _coordinator.FullCheckAsync();
+        OpenCliSetup?.Invoke();
+        return Task.CompletedTask;
     }
 
     [RelayCommand]

@@ -356,7 +356,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         try
         {
             System.Windows.Clipboard.SetText(CliVariables.Text);
-            SetupNote.Text = "已复制 Claude 环境变量，请在 T3 Code 的 Claude 提供方中逐项填写。";
+            SetupNote.Text = "已复制 Claude 环境变量，可填入其他工具的 Claude 设置。";
         }
         catch (System.Runtime.InteropServices.COMException)
         {

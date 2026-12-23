@@ -296,7 +296,9 @@ internal static class ProtectionCoordinatorTests
         ClaudeDamnStateStore? stateStore = null, IGatewaySetup? gateway = null,
         Func<IReadOnlyList<ProcessInfo>>? findProcesses = null, TimeSpan? gatewayGrace = null,
         Func<IReadOnlyList<ProcessInfo>>? findCliProcesses = null, Action<string>? startT3 = null,
-        Func<IReadOnlyList<string>>? missingT3Proxies = null, Func<ProcessInfo, bool>? terminate = null) => new()
+        Func<bool, IReadOnlyList<string>>? missingT3Proxies = null, Func<ProcessInfo, bool>? terminate = null,
+        Action<bool, bool>? configureT3 = null, Func<Task>? prepareT3 = null, Func<bool>? usesLocalApi = null,
+        Func<IReadOnlyList<string>>? findCli = null) => new()
     {
         GatewayGrace = gatewayGrace ?? TimeSpan.FromSeconds(20),
         Helper = helper,
@@ -309,9 +311,12 @@ internal static class ProtectionCoordinatorTests
             stopClaudeOverride: () => true, startClaudeOverride: () => true, stopCliOverride: () => true),
         FindClaudeProcesses = findProcesses ?? (() => Array.Empty<ProcessInfo>()),
         FindCliProcesses = findCliProcesses ?? (() => []),
-        FindClaudeCli = () => [@"C:\Test\bin\claude.exe"],
+        FindClaudeCli = findCli ?? (() => [@"C:\Test\bin\claude.exe"]),
         FindT3Code = () => @"C:\Test\T3 Code (Beta).exe",
-        MissingT3Proxies = (_, _) => missingT3Proxies?.Invoke() ?? [],
+        MissingT3Proxies = (_, dedicated) => missingT3Proxies?.Invoke(dedicated) ?? [],
+        UsesLocalApi = usesLocalApi ?? (() => false),
+        PrepareT3Copy = prepareT3 ?? (() => throw new InvalidOperationException("Unexpected T3 copy")),
+        ConfigureT3Code = configureT3 ?? ((_, _) => throw new InvalidOperationException("Unexpected T3 setup")),
         StartT3Code = startT3 ?? (_ => throw new InvalidOperationException("Unexpected T3 launch")),
         TerminateOwned = terminate ?? (_ => false),
         WatchSystem = false,

@@ -306,7 +306,7 @@
                             <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.DisableCliTelemetry}" AutomationProperties.Name="关闭 Claude CLI 用量统计和错误上报"/>
                             <StackPanel>
                                 <TextBlock Text="关闭 Claude CLI 用量统计和错误上报" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Text="仅对通过本工具新启动的 CLI 设置环境变量，可能影响远程控制。T3 Code 需在「配置上游」复制变量并更新 Claude 提供方，关闭时请手动移除两个 DISABLE_ 变量。" Style="{StaticResource RowHint}"/>
+                                <TextBlock Text="仅对通过本工具新启动的 CLI 设置环境变量，可能影响远程控制。T3 Code 会在下次从首页启动时更新 Claude 提供方，关闭时请手动移除两个 DISABLE_ 变量。" Style="{StaticResource RowHint}"/>
                             </StackPanel>
                         </DockPanel>
                         <Border Background="{Binding TelemetryTone, Converter={StaticResource ToneSoftBrush}}" CornerRadius="8" Padding="12,9" Margin="0,14,0,0">
