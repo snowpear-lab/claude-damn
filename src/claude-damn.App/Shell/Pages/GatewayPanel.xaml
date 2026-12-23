@@ -170,20 +170,83 @@
                         </Border>
                         <TextBlock Text="{Binding Source}" VerticalAlignment="Center" Style="{StaticResource ShellCaption}"/>
                     </DockPanel>
-                    <ItemsControl ItemsSource="{Binding Metrics}" Margin="0,9,0,8"
-                                  ToolTip="服务列显示当前连接数，桌面上报计入 Sentry。拦截次数只统计本次网关会话拒绝的遥测请求。">
-                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <StackPanel HorizontalAlignment="Center">
-                                    <TextBlock Text="{Binding Label}" Style="{StaticResource NodeDetail}"/>
-                                    <TextBlock Text="{Binding Value}" Style="{StaticResource ShellReading}" FontSize="21"
-                                               HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                    <Grid Margin="0,9,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="5*"/>
+                            <ColumnDefinition>
+                                <ColumnDefinition.Style>
+                                    <Style TargetType="ColumnDefinition">
+                                        <Setter Property="Width" Value="1.2*"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasBlocked}" Value="False">
+                                                <Setter Property="Width" Value="0"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ColumnDefinition.Style>
+                            </ColumnDefinition>
+                        </Grid.ColumnDefinitions>
+                        <ItemsControl ItemsSource="{Binding Metrics}" ToolTip="显示当前连接数，桌面上报计入 Sentry。">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel HorizontalAlignment="Center">
+                                        <TextBlock Text="{Binding Label}" Style="{StaticResource NodeDetail}"/>
+                                        <TextBlock Text="{Binding Value}" Style="{StaticResource ShellReading}" FontSize="21"
+                                                   HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <!-- Kept out of the list above, which is rebuilt every second and would drop a click in progress. -->
+                        <Button x:Name="BlockedButton" Grid.Column="1" Style="{StaticResource ShellGhostButton}" Click="ToggleBlocked"
+                                HorizontalAlignment="Center" VerticalAlignment="Top" Padding="12,0,12,5" Margin="0,-1,0,0"
+                                AutomationProperties.Name="查看遥测拦截详情" ToolTip="只统计本次网关会话拒绝的遥测请求。点击查看或收起详情。"
+                                Visibility="{Binding HasBlocked, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel>
+                                <TextBlock Text="遥测拦截次数" Style="{StaticResource NodeDetail}"/>
+                                <TextBlock Text="{Binding Blocked.Total}" Style="{StaticResource ShellReading}" FontSize="21"
+                                           HorizontalAlignment="Center" Margin="0,2,0,2"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                    <TextBlock x:Name="BlockedLabel" Text="查看详情" FontSize="12" Margin="0,0,5,0" Foreground="{StaticResource ShellPrimaryBrush}"/>
+                                    <ui:SymbolIcon x:Name="BlockedChevron" Symbol="ChevronDown24" FontSize="11" Foreground="{StaticResource ShellPrimaryBrush}"/>
                                 </StackPanel>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
                     <TextBlock Text="{Binding Note}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"/>
+                    <Grid Visibility="{Binding HasBlocked, Converter={StaticResource BoolToVisibility}}">
+                        <Border x:Name="BlockedDetails" Visibility="Collapsed" Background="{StaticResource ShellInsetBrush}"
+                                CornerRadius="8" Padding="14,10,14,12" Margin="0,12,0,0">
+                            <StackPanel>
+                                <TextBlock Text="已拦截的遥测请求" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Blocked.Summary}" Style="{StaticResource ShellMutedText}" FontSize="12" Margin="0,4,0,0"/>
+                                <ItemsControl ItemsSource="{Binding Blocked.Rows}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="0,10,0,0">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="76"/><ColumnDefinition Width="150"/>
+                                                    <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Client}"/>
+                                                <TextBlock Grid.Column="1" Text="{Binding Service}" FontWeight="SemiBold"/>
+                                                <TextBlock Grid.Column="2" Text="{Binding Target}" Style="{StaticResource ShellMonoText}" TextWrapping="Wrap"/>
+                                                <TextBlock Grid.Column="3" Text="{Binding Count}" Margin="14,0,0,0"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Purpose}" Style="{StaticResource ShellCaption}"
+                                                           FontSize="12" Margin="0,2,0,0"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="2" Text="{Binding Time}"
+                                                           Style="{StaticResource ShellCaption}" FontSize="12" Margin="0,2,0,0"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
                 </StackPanel>
             </Border>
             <StackPanel x:Name="Details" Visibility="Collapsed" Margin="0,0,0,18">

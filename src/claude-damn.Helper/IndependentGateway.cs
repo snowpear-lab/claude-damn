@@ -21,11 +21,14 @@ internal sealed class IndependentGateway : IDisposable
     private GatewayEvent? _lastFailure;
     private readonly HashSet<int> _clientPorts = new();
     private readonly HashSet<int> _cliPorts = new();
-    // Track pending and open tunnels by category without retaining the destination name.
+    // Track pending and open tunnels by category. Only refused telemetry keeps its destination name.
     private readonly Dictionary<CancellationTokenSource, (TelemetryTarget Target, bool Cli, TcpClient Upstream)> _telemetry = new();
     private readonly object _policyGate = new();
     private bool _blockTelemetry, _blockAnalytics;
     private long _telemetryBlocked, _analyticsBlocked, _cliTelemetryBlocked;
+    // Subdomains are unbounded. Requests past the limit still count towards the totals.
+    internal const int MaxTelemetryBlocks = 32;
+    private readonly Dictionary<(string Host, int Port, bool Cli), TelemetryBlock> _telemetryBlocks = new();
 
     private bool Denies(TelemetryTarget target) => target switch
     {
@@ -549,6 +552,7 @@ internal sealed class IndependentGateway : IDisposable
                 _telemetry.Clear();
                 _revoked.Clear();
                 _telemetryBlocked = _analyticsBlocked = _cliTelemetryBlocked = 0;
+                _telemetryBlocks.Clear();
                 _session = Guid.NewGuid();
             }
             if (result.Ready && _traffic == null)
@@ -594,7 +598,21 @@ internal sealed class IndependentGateway : IDisposable
             return new(_session, DateTimeOffset.UtcNow, _attempts, _clientPorts.Count, _connected, _errors,
                 Interlocked.Read(ref _upload), Interlocked.Read(ref _download), _latency, _events.Reverse().ToArray(),
                 $"{_upstream.Server}:{_upstream.Port}", HealthSnapshot(), _reconnects, _clientPorts.ToArray(), _lastFailure,
-                _cliPorts.ToArray(), _cliBlocked);
+                _cliPorts.ToArray(), _cliBlocked)
+            {
+                TelemetryBlocks = _telemetryBlocks.Values.OrderByDescending(b => b.Last).ToArray()
+            };
+    }
+
+    // Call with _events held, together with the totals.
+    private void RecordTelemetryBlock(TelemetryTarget service, string host, int port, bool cli)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var key = (host.Trim().TrimEnd('.').ToLowerInvariant(), port, cli);
+        if (_telemetryBlocks.TryGetValue(key, out var known))
+            _telemetryBlocks[key] = known with { Count = known.Count + 1, Last = now };
+        else if (_telemetryBlocks.Count < MaxTelemetryBlocks)
+            _telemetryBlocks[key] = new(service, key.Item1, port, cli, 1, now, now);
     }
 
     // Call under the same lock as the health or active-port change. A snapshot must
@@ -852,6 +870,7 @@ internal sealed class IndependentGateway : IDisposable
                     _telemetryBlocked++;
                     if (cli) _cliTelemetryBlocked++;
                     if (category != TelemetryTarget.DesktopIngest) _analyticsBlocked++;
+                    RecordTelemetryBlock(category, host, address[^2] * 256 + address[^1], cli);
                     target = (cli ? "CLI · " : "Desktop · ") + (category == TelemetryTarget.DesktopIngest ? "Sentry" : category.ToString());
                     Record(Event("遥测已拦截"));
                 }

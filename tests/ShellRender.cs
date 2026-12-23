@@ -180,13 +180,28 @@ internal static class ShellRender
                                             Services = new(2, 1, 0), BlockAnalytics = false, CliActive = 1, CliBlocked = 4
                                         }
                                     };
-                                    var sample = new GatewayFlow(health.Session, health.CheckedAt!.Value, 24, 4, 12, 0, 0, 0, 19, [], Health: health);
+                                    var at = health.CheckedAt!.Value;
+                                    var sample = new GatewayFlow(health.Session, at, 24, 4, 12, 0, 0, 0, 19, [], Health: health)
+                                    {
+                                        TelemetryBlocks = [new(TelemetryTarget.DesktopIngest, "o1158394.ingest.us.sentry.io", 443, false, 7, at.AddMinutes(-42), at.AddSeconds(-8)),
+                                            new(TelemetryTarget.Datadog, "http-intake.logs.us5.datadoghq.com", 443, true, 4, at.AddMinutes(-9), at.AddMinutes(-3)),
+                                            new(TelemetryTarget.Statsig, "api.statsig.com", 443, false, 1, at.AddMinutes(-40), at.AddMinutes(-40))]
+                                    };
                                     panel.ShowSample(FlowView.Compose(gatewayConfig with { BlockDesktopTelemetry = true, GatewayCliEnabled = true },
                                         window.Coordinator.State.Presented, sample, null));
                                     panel.UpdateLayout();
-                                    panel.TelemetryPanel.BringIntoView();
-                                    if (panel.TelemetryPanel.DataContext is not TelemetryView { Status: "遥测拦截已核验", Metrics.Length: 6 } ||
+                                    if (panel.TelemetryPanel.DataContext is not TelemetryView { Status: "遥测拦截已核验", Metrics.Length: 5, Blocked.Total: "12" } ||
                                         !panel.CheckTelemetry.IsEnabled) throw new InvalidOperationException("遥测面板未接通");
+                                    if (!panel.BlockedButton.IsVisible || panel.BlockedDetails.IsVisible)
+                                        throw new InvalidOperationException("拦截详情应默认收起，并可点击打开");
+                                    panel.BlockedButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                                    // The next sample must not close what the user opened.
+                                    panel.ShowSample((FlowView)panel.Card.DataContext with { Note = "" });
+                                    panel.UpdateLayout();
+                                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                                    if (!panel.BlockedDetails.IsVisible || panel.BlockedLabel.Text != "收起详情" ||
+                                        !Descendants<System.Windows.Controls.TextBlock>(panel.BlockedDetails).Any(t => t.Text == "o1158394.ingest.us.sentry.io:443"))
+                                        throw new InvalidOperationException("点击拦截次数后应显示被拦截的域名");
                                 });
                                 await RenderAsync(Path.Combine(outputFolder, $"telemetry-settings-{theme}.png"), (_, _, _) => Task.FromResult(healthy), false, window =>
                                 {

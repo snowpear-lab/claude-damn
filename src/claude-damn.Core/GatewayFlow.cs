@@ -14,7 +14,14 @@ public sealed record GatewayFlow(Guid Session, DateTimeOffset At, long Attempts,
     public bool MatchesClient(TransportEndpoint endpoint, bool cli) =>
         endpoint.UsesGateway && endpoint.LocalAddress == "127.0.0.1" &&
         ClientPorts?.Contains(endpoint.LocalPort) == true && (CliPorts?.Contains(endpoint.LocalPort) == true) == cli;
+
+    // Null when the assistant only reports totals.
+    public IReadOnlyList<TelemetryBlock>? TelemetryBlocks { get; init; }
 }
+
+/// <summary>Refused requests to one known telemetry host during this gateway session. Shown on screen, never logged.</summary>
+public sealed record TelemetryBlock(TelemetryTarget Service, string Host, int Port, bool Cli, long Count,
+    DateTimeOffset First, DateTimeOffset Last);
 
 public sealed record GatewayDomainProbe(DateTimeOffset CheckedAt, int? HttpStatus, string Error = "")
 {

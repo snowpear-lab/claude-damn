@@ -232,7 +232,10 @@ internal static class IndependentGatewayTests
         var flow = gateway.Snapshot();
         check(flow.Session == first.Session && flow.Errors == 0 && flow.Health?.Telemetry == new GatewayTelemetry(true, 1, 0, 1, 2)
             { BlockAnalytics = false, Services = new(0, 1, 0), CliActive = 1 }
-            && !JsonSerializer.Serialize(flow).Contains("sentry.io"), "保留其他连接，不记录域名或误报网关异常");
+            && !JsonSerializer.Serialize(flow with { TelemetryBlocks = null }).Contains("sentry.io"), "保留其他连接，不记录域名或误报网关异常");
+        check(JsonSerializer.Deserialize<GatewayFlow>(JsonSerializer.Serialize(flow))!.TelemetryBlocks is
+            [{ Service: TelemetryTarget.DesktopIngest, Host: ingest, Port: 80, Cli: false, Count: 1 }, { Host: ingest, Port: 443, Count: 1 }],
+            "拦截明细只包含被拒绝的遥测域名，大小写和末尾点归为同一目标");
         check((await gateway.ProbeAsync()).Telemetry == flow.Health?.Telemetry, "完整复检与轻量采样计数一致");
         config = config with { BlockDesktopTelemetry = false, BlockGatewayAnalytics = true };
         check(gateway.RevalidateExit() && gateway.Snapshot().Health?.Telemetry?.Matches(config) == true,
@@ -251,9 +254,22 @@ internal static class IndependentGatewayTests
         check(current.Errors == 0 && current.Health?.Telemetry is
             { BlockAnalytics: true, Blocked: 5, CliBlocked: 3, AnalyticsBlocked: 3, Sentry: 1, Analytics: 0 } &&
             view.Status == "遥测拦截已核验" && view.Tone == Tone.Ok && !current.CliBlocked &&
-            view.Note.Contains("CLI 活跃 0 · 拦截 3") && view.Metrics.Last() is { Label: "遥测拦截次数", Value: "5" },
+            view.Note.Contains("CLI 活跃 0 · 拦截 3") && view.Blocked?.Total == "5",
             "独立核验分析策略、分端统计和累计拦截");
-        check(TelemetryView.Compose(config, null, current with { Session = Guid.NewGuid() }).Metrics.All(m => m.Value == "—") &&
+        check(view.Blocked is { Rows: [{ Client: "CLI", Service: "Statsig", Target: "statsig.com:443", Count: "1 次" },
+                { Service: "Datadog", Target: "api.datadoghq.com:443" }, { Service: "Segment", Target: "api.segment.io:443" },
+                { Client: "Desktop", Service: "Sentry", Purpose: "崩溃和错误上报", Target: ingest + ":80" }, { Target: ingest + ":443" }] } shown &&
+            !shown.Summary.Contains("另有"), "拦截详情按最近时间列出客户端、服务、域名和次数");
+        var repeated = current with { TelemetryBlocks = [current.TelemetryBlocks![0] with { Count = 3, First = current.At.AddDays(-1) }] };
+        check(TelemetryView.Compose(config, null, repeated).Blocked is { Rows: [{ Count: "3 次" } again] } partial &&
+            again.Time.StartsWith($"首次 {current.At.AddDays(-1).ToLocalTime():MM-dd HH:mm} · 最近 ") && partial.Summary.Contains("另有 2 次"),
+            "合并重复请求，跨天显示日期，并说明未列出的次数");
+        check(TelemetryView.Compose(config, null, current with { TelemetryBlocks = null }).Blocked is
+                { Total: "5", Rows.Length: 0 } legacy && legacy.Summary.Contains("更新并重启管理员助手") &&
+            TelemetryView.Compose(config with { IndependentGatewayEnabled = false }, null, null) is { HasBlocked: false, Metrics.Length: 5 },
+            "旧助手只有总次数时提示更新，普通模式不显示拦截详情");
+        check(TelemetryView.Compose(config, null, current with { Session = Guid.NewGuid() }) is
+                { Blocked: { Total: "—", Rows.Length: 0 } } changed && changed.Metrics.All(m => m.Value == "—") &&
             TelemetryView.Compose(config, null, null).Status == "未核验", "换会话与无样本不能显示旧计数");
         check(LiveRouteAudit.ForGateway(config, current.Health! with { Telemetry = new(false, 0, 0, 0, 0) }, current.At).MustBlock,
             "仅支持 Sentry 的旧助手不能通过分析服务阻断核验");
@@ -269,6 +285,14 @@ internal static class IndependentGatewayTests
                 "网关审计日志应保留长整型计数，不写入域名");
         }
         finally { File.Delete(logger.LogPath); }
+        for (var i = 0; i < IndependentGateway.MaxTelemetryBlocks; i++)
+        {
+            using var rejected = await Connect($"n{i}.segment.io");
+            await rejected.GetStream().ReadExactlyAsync(status, token);
+        }
+        var crowded = gateway.Snapshot();
+        check(crowded.TelemetryBlocks!.Count == IndependentGateway.MaxTelemetryBlocks &&
+            TelemetryView.Compose(config, null, crowded).Blocked!.Summary.Contains("另有 5 次"), "域名过多时限制明细数量，总次数仍完整");
         using var lookalike = await Connect("api.segment.io.invalid");
         using var lookalikePeer = await Accept("api.segment.io.invalid", lookalike);
         using var reopened = await Connect(ingest);
@@ -277,7 +301,13 @@ internal static class IndependentGatewayTests
         healthy = false;
         await gateway.ProbeAsync();
         healthy = true;
-        check((await gateway.ProbeAsync()).Telemetry == new GatewayTelemetry(false, 0, 0, 0, 0) { BlockAnalytics = true, Services = new(0, 0, 0) }, "新会话清除历史计数");
+        check((await gateway.ProbeAsync()).Telemetry == new GatewayTelemetry(false, 0, 0, 0, 0) { BlockAnalytics = true, Services = new(0, 0, 0) } &&
+            gateway.Snapshot().TelemetryBlocks is { Count: 0 }, "新会话清除历史计数和拦截明细");
+        var idle = gateway.Snapshot();
+        var auditOnly = idle with { Health = idle.Health! with { Telemetry = idle.Health.Telemetry! with { BlockAnalytics = false } } };
+        check(TelemetryView.Compose(config, null, idle).Blocked is { Total: "0", Rows.Length: 0 } none && none.Summary.Contains("还没有拦截") &&
+            TelemetryView.Compose(config with { BlockGatewayAnalytics = false }, null, auditOnly).Blocked is { Total: "0" } audited &&
+            audited.Summary.Contains("只审计"), "没有拦截和只审计时给出不同说明");
     }
 
     private static async Task VerifyHeartbeatAsync(Action<bool, string> check)

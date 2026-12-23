@@ -13,8 +13,41 @@ internal sealed record FlowSegment(string Up, string Down, FlowPulse? Pulse, boo
     public string SubLabel => RatesShownBelow ? "" : Down;
 }
 internal sealed record FlowMetric(string Label, string Value, Tone Tone = Tone.Default);
+internal sealed record BlockedRow(string Client, string Service, string Purpose, string Target, string Time, string Count);
+internal sealed record BlockedView(string Total, string Summary, BlockedRow[] Rows)
+{
+    internal static BlockedView Compose(LiveRouteAudit? sample, GatewayFlow? flow)
+    {
+        if (sample?.GatewayBlocked is not { } total || flow == null)
+            return new("—", "暂无有效采样，请复检线路与遥测。", []);
+        if (total == 0)
+            return new("0", sample.BlockingEnabled ? "本次网关会话还没有拦截到遥测请求。"
+                : "当前只审计，不拦截。可在「设置」开启桌面上报或分析服务阻断。", []);
+        if (flow.TelemetryBlocks is not { } blocks)
+            return new(total.ToString(), "当前助手只提供总次数，请更新并重启管理员助手后查看明细。", []);
+        string At(DateTimeOffset at) => at.ToLocalTime().ToString(
+            at.ToLocalTime().Date == flow.At.ToLocalTime().Date ? "HH:mm:ss" : "MM-dd HH:mm");
+        var rows = blocks.Select(b => new BlockedRow(b.Cli ? "CLI" : "Desktop",
+            b.Service == TelemetryTarget.DesktopIngest ? "Sentry" : b.Service.ToString(),
+            b.Service switch
+            {
+                TelemetryTarget.DesktopIngest or TelemetryTarget.Sentry => "崩溃和错误上报",
+                TelemetryTarget.Datadog => "运行日志和性能指标",
+                TelemetryTarget.Segment => "使用行为统计",
+                TelemetryTarget.Statsig => "功能开关和实验统计",
+                _ => ""
+            }, $"{b.Host}:{b.Port}", b.Count == 1 ? At(b.Last) : $"首次 {At(b.First)} · 最近 {At(b.Last)}", $"{b.Count} 次")).ToArray();
+        var rest = total - blocks.Sum(b => b.Count);
+        return new(total.ToString(), "以下请求在连接上游前已被拒绝，没有发往对应服务。网关只收到目标地址，不含上报正文。" +
+            (rest > 0 ? $"另有 {rest} 次发往其他域名，未单独列出。" : ""), rows);
+    }
+}
 internal sealed record TelemetryView(string Status, Tone Tone, string Source, FlowMetric[] Metrics, string Note)
 {
+    // Rule-based proxies don't report what they refused.
+    public BlockedView? Blocked { get; init; }
+    public bool HasBlocked => Blocked != null;
+
     internal static TelemetryView Compose(ClaudeDamnConfig config, ClaudeDamnReport? report, GatewayFlow? flow)
     {
         var gateway = config.IndependentGatewayEnabled;
@@ -35,13 +68,12 @@ internal sealed record TelemetryView(string Status, Tone Tone, string Source, Fl
         var tone = !verified ? audit?.MustBlock == true ? Tone.Error : Tone.Warn :
             sample!.BlockingEnabled ? Tone.Ok : Tone.Neutral;
         string Count(int? value) => value?.ToString() ?? "—";
-        var metrics = new List<FlowMetric>
-        {
+        FlowMetric[] metrics =
+        [
             new("Sentry", Count(sample?.Sentry)), new("其中桌面", Count(sample?.DesktopIngestCount)),
             new("Datadog", Count(sample?.Services?.Datadog)), new("Segment", Count(sample?.Services?.Segment)),
             new("Statsig", Count(sample?.Services?.Statsig))
-        };
-        if (gateway) metrics.Add(new("遥测拦截次数", sample?.GatewayBlocked?.ToString() ?? "—"));
+        ];
         var note = !verified ? audit?.TelemetryState ?? "暂无有效采样，请复检线路与遥测。" :
             gateway ? $"{(config.BlockDesktopTelemetry ? "拦截" : "审计")}桌面上报 · {(config.BlockGatewayAnalytics ? "拦截" : "审计")}分析服务"
             : sample!.TelemetryState;
@@ -49,7 +81,7 @@ internal sealed record TelemetryView(string Status, Tone Tone, string Source, Fl
             note += $"   |   Desktop 活跃 {counts.Sentry + counts.Analytics - counts.CliActive} · 拦截 {counts.Blocked - counts.CliBlocked}" +
                 $"   |   CLI 活跃 {counts.CliActive} · 拦截 {counts.CliBlocked}";
         else if (sample is { Services: null }) note += $" · 分析服务共 {sample.Analytics} 条，助手未提供明细";
-        return new(status, tone, source, metrics.ToArray(), note);
+        return new(status, tone, source, metrics, note) { Blocked = gateway ? BlockedView.Compose(sample, flow) : null };
     }
 }
 
@@ -307,6 +339,16 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         Details.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
         ExpandLabel.Text = expand ? "收起详情" : "展开详情";
         Chevron.Symbol = expand ? Wpf.Ui.Controls.SymbolRegular.ChevronUp24 : Wpf.Ui.Controls.SymbolRegular.ChevronDown24;
+    }
+
+    private void ToggleBlocked(object sender, RoutedEventArgs args)
+    {
+        var expand = BlockedDetails.Visibility != Visibility.Visible;
+        BlockedDetails.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+        BlockedLabel.Text = expand ? "收起详情" : "查看详情";
+        BlockedChevron.Symbol = expand ? Wpf.Ui.Controls.SymbolRegular.ChevronUp24 : Wpf.Ui.Controls.SymbolRegular.ChevronDown24;
+        System.Windows.Automation.AutomationProperties.SetName(BlockedButton, expand ? "收起遥测拦截详情" : "查看遥测拦截详情");
+        if (expand) Dispatcher.InvokeAsync(() => BlockedDetails.BringIntoView(), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private async void ChangeMode(object sender, RoutedEventArgs args)
