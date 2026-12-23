@@ -50,7 +50,7 @@ internal sealed partial class SettingsViewModel
                 !config.WfpStrictEnabled ? "需先开启 WFP" : config.WfpAllowLoopback ? "允许本机服务" : "限制本机服务";
             return new(config.WfpStrictEnabled, config.TcpOnlyEnabled, config.WfpAllowLoopback,
                 reason is null ? wfp : $"{reason} · {wfp}", tcp, loopback,
-                config.IndependentGatewayEnabled ? "额外 UDP 阻断" : "仅限 TCP");
+                config.IndependentGatewayEnabled ? "额外 UDP 防护" : "仅限 TCP");
         }
     }
 

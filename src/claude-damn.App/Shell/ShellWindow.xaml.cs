@@ -130,6 +130,9 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     public bool Confirm(string title, string message, bool warning = true, string action = "继续") =>
         PromptDialog.ShowPrompt(this, title, message, warning, action);
 
+    public bool Choose(string title, string message, string action, string other) =>
+        PromptDialog.ShowPrompt(this, title, message, false, action, other);
+
     // ---------------------------------------------------------------- window
 
     private void ShowFromTray()

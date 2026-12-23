@@ -298,7 +298,8 @@ internal static class ProtectionCoordinatorTests
         Func<IReadOnlyList<ProcessInfo>>? findCliProcesses = null, Action<string>? startT3 = null,
         Func<bool, IReadOnlyList<string>>? missingT3Proxies = null, Func<ProcessInfo, bool>? terminate = null,
         Action<bool, bool>? configureT3 = null, Func<Task>? prepareT3 = null, Func<bool>? usesLocalApi = null,
-        Func<IReadOnlyList<string>>? findCli = null) => new()
+        Func<IReadOnlyList<string>>? findCli = null, Func<IReadOnlyList<T3Account>>? signedOutT3 = null,
+        Func<T3Account, Task>? signInT3 = null) => new()
     {
         GatewayGrace = gatewayGrace ?? TimeSpan.FromSeconds(20),
         Helper = helper,
@@ -317,6 +318,8 @@ internal static class ProtectionCoordinatorTests
         UsesLocalApi = usesLocalApi ?? (() => false),
         PrepareT3Copy = prepareT3 ?? (() => throw new InvalidOperationException("Unexpected T3 copy")),
         ConfigureT3Code = configureT3 ?? ((_, _) => throw new InvalidOperationException("Unexpected T3 setup")),
+        FindSignedOutT3 = (_, _) => Task.FromResult(signedOutT3?.Invoke() ?? []),
+        SignInT3 = (account, _, _) => signInT3?.Invoke(account) ?? throw new InvalidOperationException("Unexpected T3 sign-in"),
         StartT3Code = startT3 ?? (_ => throw new InvalidOperationException("Unexpected T3 launch")),
         TerminateOwned = terminate ?? (_ => false),
         WatchSystem = false,

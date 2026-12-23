@@ -95,6 +95,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var full = _fullCheckPending || DateTimeOffset.UtcNow - _lastFullCheck >=
                        TimeSpan.FromMinutes(_config.FullIntervalMinutes);
             await RunCheckAsync(full);
+            if (full && !State.IsBusy) await RefreshT3SignInAsync(); // A launch asks by itself.
         };
         // The regular interval can be a minute, so the deadline brings its own check.
         _gatewayHold.Interval = services.GatewayGrace;
@@ -184,6 +185,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         StartNetworkEvents();
         _timer.Start();
         await RunCheckAsync(true);
+        await RefreshT3SignInAsync();
     }
 
     public void StartBackgroundUpdateCheck()
@@ -258,7 +260,11 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     /// <summary>Full check started from a button.</summary>
     public Task<bool> FullCheckAsync() =>
-        RunExclusiveAsync("正在执行完整环境检查…", async () => await RunCheckAsync(true, refreshReputation: true));
+        RunExclusiveAsync("正在执行完整环境检查…", async () =>
+        {
+            await RunCheckAsync(true, refreshReputation: true);
+            await RefreshT3SignInAsync();
+        });
 
     public async Task<ClaudeDamnReport?> RunCheckAsync(bool full, bool refreshReputation = false)
     {

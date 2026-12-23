@@ -348,6 +348,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             case nameof(AppState.CliTrip):
             case nameof(AppState.Config):
             case nameof(AppState.GatewayWaiting):
+            case nameof(AppState.T3SignedOut):
             case nameof(AppState.IgnoreWebRtc):
                 View = ComposeNow();
                 break;

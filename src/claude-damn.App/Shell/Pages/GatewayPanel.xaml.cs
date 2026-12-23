@@ -31,7 +31,7 @@ internal sealed record TelemetryView(string Status, Tone Tone, string Source, Fl
         };
         if (time.HasValue && sample != null) source += $" · {time.Value.ToLocalTime():HH:mm:ss}";
         var verified = sample?.MatchesTelemetrySetting(config.BlockDesktopTelemetry) == true;
-        var status = !verified ? "未核验" : sample!.BlockingEnabled ? "阻断已核验" : "仅审计";
+        var status = !verified ? "未核验" : sample!.BlockingEnabled ? "遥测拦截已核验" : "仅审计";
         var tone = !verified ? audit?.MustBlock == true ? Tone.Error : Tone.Warn :
             sample!.BlockingEnabled ? Tone.Ok : Tone.Neutral;
         string Count(int? value) => value?.ToString() ?? "—";
@@ -41,9 +41,9 @@ internal sealed record TelemetryView(string Status, Tone Tone, string Source, Fl
             new("Datadog", Count(sample?.Services?.Datadog)), new("Segment", Count(sample?.Services?.Segment)),
             new("Statsig", Count(sample?.Services?.Statsig))
         };
-        if (gateway) metrics.Add(new("会话拦截", sample?.GatewayBlocked?.ToString() ?? "—"));
+        if (gateway) metrics.Add(new("遥测拦截次数", sample?.GatewayBlocked?.ToString() ?? "—"));
         var note = !verified ? audit?.TelemetryState ?? "暂无有效采样，请复检线路与遥测。" :
-            gateway ? $"桌面上报{(config.BlockDesktopTelemetry ? "阻断" : "审计")} · 分析服务{(config.BlockGatewayAnalytics ? "阻断" : "审计")}"
+            gateway ? $"{(config.BlockDesktopTelemetry ? "拦截" : "审计")}桌面上报 · {(config.BlockGatewayAnalytics ? "拦截" : "审计")}分析服务"
             : sample!.TelemetryState;
         if (sample?.GatewaySample is { Services: not null } counts)
             note += $"   |   Desktop 活跃 {counts.Sentry + counts.Analytics - counts.CliActive} · 拦截 {counts.Blocked - counts.CliBlocked}" +

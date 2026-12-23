@@ -20,6 +20,9 @@ internal sealed partial class AppState : ObservableObject
     [ObservableProperty] private BlockNotice? _cliTrip;
     [ObservableProperty] private bool _gatewayWaiting;
 
+    /// <summary>True when a dedicated Claude account in T3 Code is signed out; null until the CLI was asked.</summary>
+    [ObservableProperty] private bool? _t3SignedOut;
+
     [ObservableProperty] private ProtectionBadgeState _badge = new("检查中", "StatusUnknownBackgroundBrush", "StatusUnknownBrush");
 
     [ObservableProperty] private string _statusLine = "正在初始化…";

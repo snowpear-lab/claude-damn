@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 
 namespace ClaudeDamn.Core;
 
-/// <summary>Prepares the Claude providers of T3 Code. Runs after the user confirmed it. Signing in stays with the user.</summary>
+/// <summary>Prepares the Claude providers of T3 Code. Runs after the user confirmed it. <see cref="T3CodeSignIn"/> handles the account.</summary>
 public static class T3CodeSetup
 {
     private static readonly JsonSerializerOptions Format = new()

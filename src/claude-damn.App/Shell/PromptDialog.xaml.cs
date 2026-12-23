@@ -6,7 +6,7 @@ namespace ClaudeDamn.App.Shell;
 
 internal partial class PromptDialog : Window
 {
-    internal PromptDialog(string title, string message, bool warning, string? action = null)
+    internal PromptDialog(string title, string message, bool warning, string? action = null, string cancel = "取消")
     {
         InitializeComponent();
         Title = title;
@@ -20,6 +20,7 @@ internal partial class PromptDialog : Window
 
         var confirm = action != null;
         Accept.Content = action ?? "关闭";
+        Cancel.Content = cancel;
         Cancel.Visibility = confirm ? Visibility.Visible : Visibility.Collapsed;
         Cancel.IsDefault = confirm;
         Accept.IsDefault = !confirm;
@@ -28,9 +29,10 @@ internal partial class PromptDialog : Window
         Loaded += (_, _) => (confirm ? Cancel : Accept).Focus();
     }
 
-    internal static bool ShowPrompt(Window owner, string title, string message, bool warning, string? action = null)
+    internal static bool ShowPrompt(Window owner, string title, string message, bool warning, string? action = null,
+        string cancel = "取消")
     {
-        var dialog = new PromptDialog(title, message, warning, action);
+        var dialog = new PromptDialog(title, message, warning, action, cancel);
         if (owner.IsVisible && owner.WindowState != WindowState.Minimized)
         {
             dialog.Owner = owner;

@@ -9,6 +9,9 @@ public interface IUserPrompt
     void Alert(string title, string message, bool warning = true);
 
     bool Confirm(string title, string message, bool warning = true, string action = "继续");
+
+    /// <summary>For a question where both answers go on: names the second one instead of "取消".</summary>
+    bool Choose(string title, string message, string action, string other) => Confirm(title, message, false, action);
 }
 
 /// <summary>Desktop notifications (tray balloon).</summary>

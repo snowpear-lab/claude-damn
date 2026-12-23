@@ -103,7 +103,7 @@ internal static class ShellRender
                             state.RenderRevision++;
                             if (state.Monitor.IpQuality is not { QualityScore: 71.4, Blacklist: "未提供" })
                                 throw new InvalidOperationException("独立网关首页应显示有效的四项已核实得分和缺失项");
-                            if (window.Settings.Quick is not { TcpOnly: false, TcpTitle: "额外 UDP 阻断", TcpStatus: "网关已核验" })
+                            if (window.Settings.Quick is not { TcpOnly: false, TcpTitle: "额外 UDP 防护", TcpStatus: "网关已限制 UDP" })
                                 throw new InvalidOperationException("首页应区分网关 UDP 核验结果和额外防火墙开关");
                             panel.ShowSample(FlowView.Compose(state.Config, report, flow,
                                 flow with { At = now.AddSeconds(-1), Upload = 60000, Download = 280000 }, state.Trip, state.CliTrip) with
@@ -185,7 +185,7 @@ internal static class ShellRender
                                         window.Coordinator.State.Presented, sample, null));
                                     panel.UpdateLayout();
                                     panel.TelemetryPanel.BringIntoView();
-                                    if (panel.TelemetryPanel.DataContext is not TelemetryView { Status: "阻断已核验", Metrics.Length: 6 } ||
+                                    if (panel.TelemetryPanel.DataContext is not TelemetryView { Status: "遥测拦截已核验", Metrics.Length: 6 } ||
                                         !panel.CheckTelemetry.IsEnabled) throw new InvalidOperationException("遥测面板未接通");
                                 });
                                 await RenderAsync(Path.Combine(outputFolder, $"telemetry-settings-{theme}.png"), (_, _, _) => Task.FromResult(healthy), false, window =>

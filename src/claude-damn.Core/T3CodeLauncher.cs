@@ -9,7 +9,7 @@ public static class T3CodeLauncher
 {
     public const string NotFound = "未找到 T3 Code，请先安装并运行一次。";
     public const string MissingCopy = "未找到 T3 Code 专用 Claude。请在首页启动 T3 Code 自动准备，或运行 prepare-t3-code.ps1。";
-    public const string DedicatedNotice = "仅保护 T3 Code 专用的 Claude 程序。终端原有 CLI 和本机中转保持原设置。在 claude-damn 中点击「启动 T3 Code」，会自动为 Claude 提供方写入专用程序、独立配置目录和代理变量，并关闭用量访问，之后只需登录账号。";
+    public const string DedicatedNotice = "仅保护 T3 Code 专用的 Claude 程序。终端原有 CLI 和本机中转保持原设置。在 claude-damn 中点击「启动 T3 Code」，会自动为 Claude 提供方写入专用程序、独立配置目录和代理变量，并关闭用量访问。账号未登录时会打开 Claude 官方登录。";
 
     // The privileged helper never takes an executable path from provider settings.
     private static readonly string DedicatedRoot = Path.Combine(
@@ -49,6 +49,27 @@ public static class T3CodeLauncher
     /// <summary>Claude providers in T3 Code whose own environment variables do not point at the gateway.</summary>
     public static IReadOnlyList<string> ProvidersWithoutGateway(bool disableTelemetry = false) =>
         CheckProviders(disableTelemetry, false);
+
+    /// <summary>Enabled Claude providers that already use the dedicated program and a profile of their own.</summary>
+    public static IReadOnlyList<T3Account> DedicatedAccounts()
+    {
+        try { return DedicatedAccounts(File.ReadAllText(SettingsPath)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        { return []; }
+    }
+
+    internal static IReadOnlyList<T3Account> DedicatedAccounts(string settings)
+    {
+        using var doc = JsonDocument.Parse(settings);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+            !doc.RootElement.TryGetProperty("providerInstances", out var instances) ||
+            instances.ValueKind != JsonValueKind.Object) return [];
+        return instances.EnumerateObject()
+            .Where(item => UsesDedicatedAccount(item) &&
+                !(item.Value.TryGetProperty("enabled", out var enabled) && enabled.ValueKind == JsonValueKind.False))
+            .Select(item => new T3Account(item.Name,
+                Text(item.Value, "displayName") is { Length: > 0 } name ? name : item.Name)).ToArray();
+    }
 
     internal static string SettingsPath
     {

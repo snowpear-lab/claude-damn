@@ -27,6 +27,8 @@ internal sealed record ClientStatus(string Label, string Detail, string Action, 
         if (cli && state.Config.GatewayT3Only && report.Network.T3SettingsVerified != true)
             return new("待配置", "启动时自动配置", "配置并启动", Tone.Warn, true);
         var count = report.ProtectedProcesses.Count;
+        if (cli && count == 0 && state.Config.GatewayT3Only && state.T3SignedOut == true)
+            return new("未登录", "启动时打开官方登录", "登录并启动", Tone.Warn, true);
         var connections = report.Network.TcpEndpoints?.Count ?? report.Network.ActiveConnections.Count;
         var detail = count > 0 ? $"{count} 进程 · TCP {connections} 条" : "未运行 · 启动前复检";
         return new(count > 0 ? "运行中" : "就绪", detail, cli ? "启动 T3 Code" : "安全启动", Tone.Ok, true);
@@ -76,7 +78,7 @@ internal sealed record ProtectionOverview(string Title, string Detail, Tone Tone
             }
             else if (desktop.Tone == Tone.Ok)
             {
-                title = report.Cli is null ? "等待 CLI 检查" : "Claude CLI 暂不可用";
+                title = report.Cli is null ? "等待 CLI 检查" : cli.CanLaunch ? "T3 Code " + cli.Label : "Claude CLI 暂不可用";
                 detail = report.Cli?.BlockingFailures.FirstOrDefault()?.Detail ?? cli.Detail;
                 tone = cli.Tone;
             }

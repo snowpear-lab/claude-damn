@@ -63,6 +63,8 @@ internal sealed class CoordinatorServices
     public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
     public Func<Task> PrepareT3Copy { get; init; } = T3CodeSetup.PrepareCopyAsync;
     public Action<bool, bool> ConfigureT3Code { get; init; } = T3CodeSetup.Configure;
+    public Func<bool, CancellationToken, Task<IReadOnlyList<T3Account>>> FindSignedOutT3 { get; init; } = T3CodeSignIn.SignedOutAsync;
+    public Func<T3Account, bool, CancellationToken, Task> SignInT3 { get; init; } = T3CodeSignIn.RunAsync;
     public Action<string> StartT3Code { get; init; } = T3CodeLauncher.Start;
 
     /// <summary>How long a gateway paused by an upstream outage may recover before Claude is closed.</summary>

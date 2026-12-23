@@ -250,7 +250,8 @@ internal static class IndependentGatewayTests
         var view = TelemetryView.Compose(config, null, current);
         check(current.Errors == 0 && current.Health?.Telemetry is
             { BlockAnalytics: true, Blocked: 5, CliBlocked: 3, AnalyticsBlocked: 3, Sentry: 1, Analytics: 0 } &&
-            view.Status == "阻断已核验" && view.Note.Contains("CLI 活跃 0 · 拦截 3") && view.Metrics.Last().Value == "5",
+            view.Status == "遥测拦截已核验" && view.Tone == Tone.Ok && !current.CliBlocked &&
+            view.Note.Contains("CLI 活跃 0 · 拦截 3") && view.Metrics.Last() is { Label: "遥测拦截次数", Value: "5" },
             "独立核验分析策略、分端统计和累计拦截");
         check(TelemetryView.Compose(config, null, current with { Session = Guid.NewGuid() }).Metrics.All(m => m.Value == "—") &&
             TelemetryView.Compose(config, null, null).Status == "未核验", "换会话与无样本不能显示旧计数");
@@ -411,7 +412,7 @@ internal static class IndependentGatewayTests
         var monitor = new MonitorSnapshot(report, config);
         var row = monitor.Rows.Single(r => r.Check.Id == id);
         check(row.Check.Status == CheckStatus.Ok && !row.Check.Blocking && row.Check.ObservedAt == policy.ObservedAt &&
-              monitor.ProtectionStatus(id).Text == "网关已核验" && monitor.UdpCount == 1,
+              monitor.ProtectionStatus(id).Text == "网关已限制 UDP" && monitor.UdpCount == 1,
             "gateway rules can be verified while the extra switch is off and a local UDP endpoint is bound");
         var facts = ChecksComposer.Detail(monitor, report, config, id)!.Facts;
         check(facts.Any(f => f.Value.Contains("WFP")) && facts.Any(f => f.Value.Contains("抓包")),

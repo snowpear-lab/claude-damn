@@ -48,7 +48,7 @@
 
 如果在 T3 Code 用 Claude 账号登录，同时需要保留终端的本机 API 中转，请选[仅保护 T3 Code](docs/Claude独立网关.md#只保护-t3-code-中的-claude-账号)。Desktop 和接入的 CLI 分别检查连接、阻断和恢复。共用的出口异常可能影响两端。升级时请同步更新并重启管理员助手。
 
-首次从首页启动 T3 Code 时，确认后会[自动配置](docs/Claude独立网关.md#自动配置-t3-code) Claude 提供方的代理和相关设置，之后只需在 T3 Code 中登录账号。
+首次从首页启动 T3 Code 时，确认后会[自动配置](docs/Claude独立网关.md#自动配置-t3-code) Claude 提供方的代理和相关设置。使用专用程序且账号未登录时，还会打开 Claude 官方登录，在浏览器中授权后自动打开 T3 Code。
 
 独立网关对本机上游要求 Clash 实时控制器可用。切到直连、代理组指向 DIRECT 或无法核验时，网关暂停转发并关闭旧连接。建议使用 Clash 全局模式并选择代理节点。配置和切换时的限制见[直连防护](docs/Claude独立网关.md#clash-直连防护)。
 

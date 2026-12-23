@@ -249,33 +249,22 @@ internal sealed partial class ProtectionCoordinator
             SyncExternalConfigIfChanged();
             if (!_config.IndependentGatewayEnabled)
                 throw new InvalidOperationException("请先启用独立网关，再启动 T3 Code。");
-            InvalidOperationException Blocked(string reason) => new(State.CliTrip is { } trip
-                ? $"Claude CLI 已阻断。{trip.Summary}\n请在首页点击「检查并恢复 CLI」。" : reason);
             // The block follows the selected scope, so it must be cleared before the setup can change that.
             if (State.CliBlocked || _stateStore.Load().CliBlocked)
-                throw Blocked("Claude CLI 已阻断，请在首页点击「检查并恢复 CLI」。");
+                throw CliBlocked("Claude CLI 已阻断，请在首页点击「检查并恢复 CLI」。");
             var executable = _services.FindT3Code() ?? throw new InvalidOperationException(T3CodeLauncher.NotFound);
             var configured = await ConfigureT3CodeAsync();
             if (configured == null) return;
 
-            // A modal prompt can outlive the gateway proof. Always take the sample after confirmation.
-            var version = _networkChanges.Version;
-            var report = await RunCheckAsync(configured == true || _lastReport?.Cli is null || _fullCheckPending);
-            var cli = report?.Cli;
-            var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(cli, State.CliBlocked, false);
-            if (!gate.Allowed) throw Blocked(gate.Reason);
-            if (!_config.ProtectCli || _fullCheckPending || !NetworkCurrent(version) ||
-                !ReferenceEquals(report, _lastReport) || !_configStore.IsCurrent(_configFingerprint) ||
-                _stateStore.Load().CliBlocked || cli?.Network.CliRelayBlocked == true ||
-                !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, cli, DateTimeOffset.UtcNow))
-                throw new InvalidOperationException("网关、配置或检查结果发生变化，请重新检查后启动。");
-            if (_services.MissingT3Proxies(_config.DisableCliTelemetry, _config.GatewayT3Only).Count > 0 ||
-                _config.GatewayT3Only && cli?.Network.T3SettingsVerified != true)
-                throw new InvalidOperationException("T3 Code 的 Claude 提供方设置未通过复核，请重新检查。");
+            var cli = await VerifyT3LaunchAsync(configured == true);
+            // Sign-in goes through the gateway too, so it waits for the check above.
+            if (_config.GatewayT3Only && await SignInT3Async(configured == true))
+                cli = await VerifyT3LaunchAsync(false);
             _services.StartT3Code(executable);
-            State.StatusLine = configured == true ? "已配置并打开 T3 Code，请在 Claude 提供方登录账号，再新建会话"
+            State.StatusLine = _config.GatewayT3Only && State.T3SignedOut == true
+                ? "已打开 T3 Code，Claude 账号尚未登录。可在首页点击「登录并启动」"
                 : "已打开 T3 Code，在项目中选择 Claude 即可开始会话";
-            _logger.LogAction("launch-t3", "ok", 0, cli!.Checks, _config.LoggingEnabled);
+            _logger.LogAction("launch-t3", "ok", 0, cli.Checks, _config.LoggingEnabled);
         }
         catch (Exception ex)
         {
@@ -285,6 +274,64 @@ internal sealed partial class ProtectionCoordinator
             _prompt.Alert("未启动 T3 Code", ex.Message);
         }
     });
+
+    private InvalidOperationException CliBlocked(string reason) => new(State.CliTrip is { } trip
+        ? $"Claude CLI 已阻断。{trip.Summary}\n请在首页点击「检查并恢复 CLI」。" : reason);
+
+    // A prompt or a sign-in can outlive the gateway proof. Always take the sample after it.
+    private async Task<ClaudeDamnReport> VerifyT3LaunchAsync(bool full)
+    {
+        var version = _networkChanges.Version;
+        var report = await RunCheckAsync(full || _lastReport?.Cli is null || _fullCheckPending);
+        var cli = report?.Cli;
+        var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(cli, State.CliBlocked, false);
+        if (!gate.Allowed) throw CliBlocked(gate.Reason);
+        if (!_config.ProtectCli || _fullCheckPending || !NetworkCurrent(version) ||
+            !ReferenceEquals(report, _lastReport) || !_configStore.IsCurrent(_configFingerprint) ||
+            _stateStore.Load().CliBlocked || cli?.Network.CliRelayBlocked == true ||
+            !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, cli, DateTimeOffset.UtcNow))
+            throw new InvalidOperationException("网关、配置或检查结果发生变化，请重新检查后启动。");
+        if (_services.MissingT3Proxies(_config.DisableCliTelemetry, _config.GatewayT3Only).Count > 0 ||
+            _config.GatewayT3Only && cli?.Network.T3SettingsVerified != true)
+            throw new InvalidOperationException("T3 Code 的 Claude 提供方设置未通过复核，请重新检查。");
+        return cli!;
+    }
+
+    /// <summary>
+    /// Opens the official sign-in for each signed-out account. True when it ran. An account that stays signed out
+    /// does not stop the launch: T3 Code has other providers.
+    /// </summary>
+    private async Task<bool> SignInT3Async(bool confirmed)
+    {
+        var accounts = await ReadT3SignInAsync();
+        if (accounts.Count == 0 || !confirmed && !_prompt.Choose("登录 Claude 账号",
+            $"T3 Code 的 Claude 提供方还没有登录：{string.Join("、", accounts.Select(a => a.Name))}。\n\n" +
+            "点击「登录」会打开 Claude 官方登录窗口和浏览器。在网页中授权后会自动完成，随后打开 T3 Code。\n\n" +
+            "如果网页要求粘贴授权码，请把完整内容粘贴到登录窗口。不使用的提供方可在 T3 Code 中停用。",
+            "登录", "暂不登录")) return false;
+        var sw = Stopwatch.StartNew();
+        foreach (var account in accounts)
+        {
+            State.CurrentOperation = State.StatusLine = $"请在浏览器中完成 {account.Name} 的 Claude 授权，关闭登录窗口可取消…";
+            await _services.SignInT3(account, _config.DisableCliTelemetry, _checkCancellation.Token);
+        }
+        await ReadT3SignInAsync();
+        _logger.LogAction("sign-in-t3", State.T3SignedOut == true ? "incomplete" : "ok", sw.ElapsedMilliseconds,
+            enabled: _config.LoggingEnabled);
+        return true;
+    }
+
+    private async Task<IReadOnlyList<T3Account>> ReadT3SignInAsync()
+    {
+        var accounts = await _services.FindSignedOutT3(_config.DisableCliTelemetry, _checkCancellation.Token);
+        State.T3SignedOut = accounts.Count > 0;
+        return accounts;
+    }
+
+    // Asking starts the CLI. An account known to be signed in is asked again only before a launch.
+    private Task RefreshT3SignInAsync() =>
+        !_exiting && _config.GatewayT3Only && !State.CliBlocked && State.T3SignedOut != false &&
+        _lastReport?.Cli?.Network.T3SettingsVerified == true ? ReadT3SignInAsync() : Task.CompletedTask;
 
     /// <summary>True when something was set up, false when nothing was missing, null when the user declined.</summary>
     private async Task<bool?> ConfigureT3CodeAsync()
@@ -308,8 +355,9 @@ internal sealed partial class ProtectionCoordinator
         if (copy) steps.Add("从本机已安装的 Claude Code 复制一份专用程序，并核验 Anthropic 签名。");
         if (missing.Count > 0)
             steps.Add($"修改 T3 Code 的 Claude 提供方：{string.Join("、", missing)}。" + (dedicated
-                ? "写入专用程序、独立配置目录和网关代理，关闭用量访问，移除会改变账号或接口地址的变量。首次使用独立目录需要登录，旧会话可能无法继续。"
+                ? "写入专用程序、独立配置目录和网关代理，关闭用量访问，移除会改变账号或接口地址的变量。首次使用独立目录时，旧会话可能无法继续。"
                 : "只写入网关代理变量，登录和其他设置不变。"));
+        if (dedicated) steps.Add("账号未登录时，打开 Claude 官方登录窗口和浏览器，在网页中授权后自动完成。");
         if (!_prompt.Confirm("自动配置 T3 Code", string.Join("\n\n", steps) +
             "\n\nT3 Code 原设置会备份在同一目录，其他提供方不变。", warning: relay, action: "配置并启动")) return null;
 

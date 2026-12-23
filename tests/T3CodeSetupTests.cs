@@ -34,6 +34,7 @@ internal static class T3CodeSetupTests
     {
         void Check(bool ok, string message) { if (!ok) failures.Add("T3 Code 自动配置：" + message); }
         VerifySettings(Check);
+        VerifyAccounts(Check);
         await ProtectionCoordinatorTests.OnDispatcherAsync(() => VerifyLaunchAsync(Check));
     }
 
@@ -90,22 +91,93 @@ internal static class T3CodeSetupTests
         finally { folder.Delete(true); }
     }
 
+    private static void VerifyAccounts(Action<bool, string> check)
+    {
+        var folder = Directory.CreateTempSubdirectory("t3-accounts-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "settings.json");
+            File.WriteAllText(path, Settings);
+            check(T3CodeLauncher.DedicatedAccounts(Settings).Count == 0, "未使用专用程序的提供方不检查登录");
+            T3CodeSetup.Configure(path, true, true);
+            check(T3CodeLauncher.DedicatedAccounts(File.ReadAllText(path))
+                .SequenceEqual([new("claudeAgent", "claudeAgent"), new("claudeAgent_2", "Claude")]), "只列出已启用的专用 Claude 提供方");
+        }
+        finally { folder.Delete(true); }
+
+        check(T3CodeSignIn.ReportsSignedOut("""{"loggedIn":false,"authMethod":"none"}""") &&
+            !T3CodeSignIn.ReportsSignedOut("""{"loggedIn":true}""") && !T3CodeSignIn.ReportsSignedOut("{}"), "只有 CLI 明确报告未登录时才要求登录");
+
+        const string relay = "ANTHROPIC_BASE_URL";
+        var previous = Environment.GetEnvironmentVariable(relay);
+        var account = new T3Account("claude-damn-test", "Claude");
+        try
+        {
+            Environment.SetEnvironmentVariable(relay, "http://127.0.0.1:15721");
+            var start = T3CodeSignIn.CreateStartInfo(account, ["auth", "login"], disableTelemetry: true);
+            check(start.FileName == T3CodeLauncher.DedicatedExecutable && !start.Environment.ContainsKey(relay) &&
+                start.Environment["CLAUDE_CONFIG_DIR"] == account.Profile &&
+                ClaudeCliLauncher.Variables(true).All(v => start.Environment[v.Key] == v.Value),
+                "登录使用专用程序、独立目录、网关和遥测设置，不继承本机中转地址");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(relay, previous);
+            if (Directory.Exists(account.Profile)) Directory.Delete(account.Profile);
+        }
+    }
+
     private static async Task VerifyLaunchAsync(Action<bool, string> check)
     {
+        await using (var fx = new Fixture(GatewayCliScope.Off) { SignedOut = true, SignInWorks = true })
+        {
+            await fx.Coordinator.LaunchT3CodeAsync();
+            check(fx.Steps.SequenceEqual(["copy", "configure:True", "sign-in:claudeAgent", "start"]) && fx.Prompt.Asked == 1 &&
+                fx.Prompt.Text.Contains("官方登录") && fx.Coordinator.State.T3SignedOut == false,
+                $"首次配置后直接打开官方登录，完成后启动，只确认一次，实际 {string.Join(",", fx.Steps)}");
+            check(fx.ChecksAfterSignIn > 0, "登录后重新核验网关再启动");
+        }
+        await using (var fx = new Fixture(GatewayCliScope.T3Only) { SignedOut = true })
+        {
+            fx.Configured = fx.Copy = true;
+            await fx.Coordinator.FullCheckAsync();
+            ClientStatus Card() => ClientStatus.Compose(
+                fx.Coordinator.State.Presented!.Cli! with { ProtectedProcesses = [] }, null, true, fx.Coordinator.State);
+            check(Card() is { Label: "未登录", Action: "登录并启动", CanLaunch: true }, $"未登录时首页如实提示，实际 {Card().Label}");
+            await fx.Coordinator.LaunchT3CodeAsync();
+            check(fx.Steps.SequenceEqual(["sign-in:claudeAgent", "start"]) && fx.Prompt.Asked == 1 &&
+                fx.Coordinator.State.StatusLine.Contains("尚未登录") && Card().Label == "未登录",
+                "登录未完成时仍打开 T3 Code，但不能显示为就绪");
+            fx.Steps.Clear();
+            fx.Prompt.Answer = false;
+            await fx.Coordinator.LaunchT3CodeAsync();
+            check(fx.Steps.SequenceEqual(["start"]), "选择暂不登录时直接打开 T3 Code");
+            fx.SignedOut = false;
+            await fx.Coordinator.LaunchT3CodeAsync();
+            check(fx.Prompt.Asked == 2 && Card().Label == "就绪" && !fx.Coordinator.State.StatusLine.Contains("尚未登录"),
+                "在 T3 Code 中登录后，下次启动能识别");
+        }
+        await using (var fx = new Fixture(GatewayCliScope.T3Only) { SignedOut = true, SignInWorks = true })
+        {
+            fx.Configured = fx.Copy = true;
+            fx.UnhealthyAfterSignIn = true;
+            await fx.Coordinator.LaunchT3CodeAsync();
+            check(!fx.Steps.Contains("start"), "登录期间网关失效时不启动 T3 Code");
+        }
         await using (var fx = new Fixture(GatewayCliScope.Off))
         {
             await fx.Coordinator.LaunchT3CodeAsync();
             check(fx.Steps.SequenceEqual(["copy", "configure:True", "start"]) && fx.Coordinator.State.Config.GatewayT3Only &&
                 fx.Services.ConfigStore.Load().GatewayT3Only, $"未接入时一次完成准备、配置和启动，实际 {string.Join(",", fx.Steps)}");
-            check(fx.Prompt.Asked == 1 && fx.Coordinator.State.StatusLine.Contains("登录"), "只确认一次，并提示登录");
+            check(fx.Prompt.Asked == 1, "只确认一次");
             fx.Steps.Clear();
             await fx.Coordinator.LaunchT3CodeAsync();
             check(fx.Steps.SequenceEqual(["start"]) && fx.Prompt.Asked == 1, "配置完成后直接启动，不再询问");
         }
-        await using (var fx = new Fixture(GatewayCliScope.All))
+        await using (var fx = new Fixture(GatewayCliScope.All) { SignedOut = true })
         {
             await fx.Coordinator.LaunchT3CodeAsync();
-            check(fx.Steps.SequenceEqual(["configure:False", "start"]) && fx.Coordinator.State.Config.CliScope == GatewayCliScope.All,
+            check(!fx.Prompt.Text.Contains("登录窗口") && fx.Steps.SequenceEqual(["configure:False", "start"]) && fx.Coordinator.State.Config.CliScope == GatewayCliScope.All,
                 $"共用 CLI 时只写代理变量，保持防护范围，实际 {string.Join(",", fx.Steps)}");
         }
         await using (var fx = new Fixture(GatewayCliScope.All) { LocalApi = true })
@@ -158,8 +230,9 @@ internal static class T3CodeSetupTests
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("t3-launch-");
-        private bool _copy, _configured;
-        internal bool LocalApi;
+        private bool _signedIn;
+        internal bool Copy, Configured, LocalApi, SignedOut, SignInWorks, UnhealthyAfterSignIn;
+        internal int ChecksAfterSignIn;
         internal readonly List<string> Steps = [];
         internal readonly Prompt Prompt = new();
         internal readonly ProtectionCoordinatorTests.FakeHelper Helper = new()
@@ -173,14 +246,26 @@ internal static class T3CodeSetupTests
         {
             var checks = new ProtectionCoordinatorTests.FakeChecks
             {
-                Always = (_, _, _) => Task.FromResult(DualProtectionTests.Healthy(t3Verified: _configured))
+                Always = (_, _, _) =>
+                {
+                    if (_signedIn) ChecksAfterSignIn++;
+                    return Task.FromResult(DualProtectionTests.Healthy(t3Verified: Configured && !(_signedIn && UnhealthyAfterSignIn)));
+                }
             };
             Services = ProtectionCoordinatorTests.FakeServices(_folder.FullName, Helper, checks,
-                startT3: _ => Steps.Add("start"), missingT3Proxies: _ => _configured ? [] : ["Claude"],
-                configureT3: (_, dedicated) => { Steps.Add($"configure:{dedicated}"); _configured = true; },
-                prepareT3: () => { Steps.Add("copy"); _copy = true; return Task.CompletedTask; },
+                startT3: _ => Steps.Add("start"), missingT3Proxies: _ => Configured ? [] : ["Claude"],
+                configureT3: (_, dedicated) => { Steps.Add($"configure:{dedicated}"); Configured = true; },
+                prepareT3: () => { Steps.Add("copy"); Copy = true; return Task.CompletedTask; },
                 usesLocalApi: () => LocalApi,
-                findCli: () => _copy ? [@"C:\Test\bin\claude.exe", T3CodeLauncher.DedicatedExecutable] : [@"C:\Test\bin\claude.exe"]);
+                findCli: () => Copy ? [@"C:\Test\bin\claude.exe", T3CodeLauncher.DedicatedExecutable] : [@"C:\Test\bin\claude.exe"],
+                signedOutT3: () => SignedOut ? [new("claudeAgent", "Claude")] : [],
+                signInT3: account =>
+                {
+                    Steps.Add("sign-in:" + account.Id);
+                    _signedIn = true;
+                    SignedOut = !SignInWorks;
+                    return Task.CompletedTask;
+                });
             Services.ConfigStore.Save(new ClaudeDamnConfig(IndependentGatewayEnabled: true, WfpStrictEnabled: true).WithCliScope(scope));
             Coordinator = new ProtectionCoordinator(Prompt, Dispatcher.CurrentDispatcher, Services);
         }

@@ -292,7 +292,7 @@ internal sealed class MonitorSnapshot
         var label = (id, check.Status) switch
         {
             (ClaudeDamnCheckIds.TcpOnlyPolicy, CheckStatus.Ok) =>
-                ByGateway(check) ? "网关已核验" : "规则已核验",
+                ByGateway(check) ? "网关已限制 UDP" : "规则已核验",
             (ClaudeDamnCheckIds.WebRtc, CheckStatus.Ok) when ByGateway(check) => "已由网关阻断",
             (ClaudeDamnCheckIds.WebRtc, CheckStatus.Fail) => "确认泄露",
             _ => status.Title
@@ -381,7 +381,7 @@ internal sealed class MonitorSnapshot
             ClaudeDamnCheckIds.Dns => $"{_network.DnsServers.Count} 个",
             ClaudeDamnCheckIds.Ipv6 when _network.PublicIpv6Routes is { } adapters => $"旁路 {adapters.Count}",
             ClaudeDamnCheckIds.LiveRoutes when _network.LiveRoutes is { Collected: true } audit =>
-                !audit.MatchesTelemetrySetting(audit.TelemetryEnabled) ? "待核验" : audit.BlockingEnabled ? "阻断已核验" : "仅审计",
+                !audit.MatchesTelemetrySetting(audit.TelemetryEnabled) ? "待核验" : audit.BlockingEnabled ? "遥测拦截已核验" : "仅审计",
             ClaudeDamnCheckIds.ActiveConnections when TcpCount.HasValue => $"TCP {TcpCount}",
             ClaudeDamnCheckIds.HelperService => _network.HelperAlive ? "在线" : "离线",
             ClaudeDamnCheckIds.WfpPolicy => PolicyState(_network.WfpPolicyState),
