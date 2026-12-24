@@ -42,37 +42,37 @@ internal static class Program
         if (instance is null) return 0;
         ProcessPriority.UseNormal();
 
-        // Accept multiple concurrent pipe connections so read-only status polls never stall behind slow mutations
-        while (true)
+        await ListenAsync(PipeName, new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+            dispatcher.HandleLineAsync, CancellationToken.None);
+        return 0;
+    }
+
+    /// <summary>Answers several connections at once, so a slow command never makes the helper look offline.</summary>
+    internal static async Task ListenAsync(string name, SecurityIdentifier server, Func<string?, Task<object>> handle,
+        CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
         {
             NamedPipeServerStream? pipe = null;
             try
             {
-                pipe = CreatePipe();
-                await pipe.WaitForConnectionAsync();
+                pipe = CreatePipe(name, server);
+                await pipe.WaitForConnectionAsync(token);
                 var acceptedPipe = pipe;
-                pipe = null;
-                _ = Task.Run(() => HandleClientAsync(acceptedPipe, dispatcher));
+                _ = Task.Run(() => HandleClientAsync(acceptedPipe, handle));
             }
-            catch (IOException)
+            catch (Exception)
             {
                 pipe?.Dispose();
-            }
-            catch (ObjectDisposedException)
-            {
-                pipe?.Dispose();
-            }
-            catch
-            {
-                pipe?.Dispose();
-                await Task.Delay(100);
+                // No pipe, for example because every instance is busy. Do not spin until one is free.
+                if (pipe is null) await Task.Delay(100);
             }
         }
     }
 
     private static async Task HandleClientAsync(
         NamedPipeServerStream pipe,
-        HelperCommandDispatcher dispatcher)
+        Func<string?, Task<object>> handle)
     {
         using (pipe)
         {
@@ -100,7 +100,7 @@ internal static class Program
                     return;
                 }
 
-                var response = await dispatcher.HandleLineAsync(line);
+                var response = await handle(line);
                 await writer.WriteLineAsync(JsonSerializer.Serialize(response).AsMemory(), ioTimeout.Token);
             }
             catch (IOException)
@@ -115,7 +115,11 @@ internal static class Program
         }
     }
 
-    private static NamedPipeServerStream CreatePipe()
+    /// <param name="server">
+    /// Who may add instances after the first one. In use this is the administrators group, which only the elevated helper
+    /// acts as. Granting it to the user would let any of their programs pose as the helper.
+    /// </param>
+    internal static NamedPipeServerStream CreatePipe(string name, SecurityIdentifier server)
     {
         var security = new PipeSecurity();
         var currentUser = WindowsIdentity.GetCurrent().User;
@@ -126,9 +130,11 @@ internal static class Program
                 PipeAccessRights.ReadWrite,
                 AccessControlType.Allow));
         }
+        security.AddAccessRule(new PipeAccessRule(
+            server, PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance, AccessControlType.Allow));
 
         return NamedPipeServerStreamAcl.Create(
-            PipeName,
+            name,
             PipeDirection.InOut,
             MaxPipeInstances,
             PipeTransmissionMode.Byte,
