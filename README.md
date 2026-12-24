@@ -251,14 +251,18 @@ flowchart TB
 使用**管理员 PowerShell** 执行安装或卸载：
 
 ```powershell
-# 默认安装到 D:\Apps\claude-damn（支持 -InstallDir 自定义磁盘路径）
+# 默认安装到 %ProgramFiles%\claude-damn\App
 .\install.ps1
+
+# 或指定专用目录（目录中有其他文件时会停止安装）
 .\install.ps1 -InstallDir D:\Apps\claude-damn
 
 # 卸载（先通过 Helper --cleanup-all 清理 WFP、防火墙规则并恢复临时时区，保留用户账号存档）
 .\install.ps1 -Uninstall
-.\install.ps1 -Uninstall -InstallDir D:\Apps\claude-damn
 ```
+
+> [!IMPORTANT]
+> 管理员助手登录时以最高权限启动。自定义安装目录应只允许管理员写入，否则其他程序可能替换助手并取得管理员权限。以前装在 `D:\Apps\claude-damn` 的，重新运行 `.\install.ps1` 即可改用新目录；确认正常后手动删除旧目录。
 
 > [!TIP]
 > 点击窗口右上角关闭会隐藏到系统托盘；请从托盘菜单选择 **“退出并恢复时区与网络策略”**，以干净恢复原 Windows 时区、清理 `claude-damn` 防火墙规则并移除 WFP 出站锁。

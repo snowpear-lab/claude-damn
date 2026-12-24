@@ -254,16 +254,18 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
 Run in an **Administrator PowerShell**:
 
 ```powershell
-# Build & install to default directory (D:\Apps\claude-damn)
+# Build & install to the default directory (%ProgramFiles%\claude-damn\App)
 .\install.ps1
 
-# Or specify a custom installation path
+# Or specify a dedicated folder (installation stops if it holds other files)
 .\install.ps1 -InstallDir D:\Apps\claude-damn
 
 # Clean uninstall (invokes Helper --cleanup-all to remove WFP/firewall rules & restore timezone; preserves user accounts)
 .\install.ps1 -Uninstall
-.\install.ps1 -Uninstall -InstallDir D:\Apps\claude-damn
 ```
+
+> [!IMPORTANT]
+> The Helper starts at logon with the highest privileges. Only administrators should be able to write to a custom installation folder; otherwise another program could replace the Helper and gain administrator rights. If you installed to `D:\Apps\claude-damn` before, run `.\install.ps1` again to move to the new location, then delete the old folder once everything works.
 
 > [!TIP]
 > Clicking the window close button (`×`) minimizes **claude-damn** to the system tray. To cleanly restore your original Windows timezone, remove managed firewall rules, and tear down the WFP outbound lock, select **"Exit & Restore Timezone and Network Policy"** from the tray menu.

@@ -254,16 +254,18 @@ flowchart TB
 **管理者 PowerShell** で実行します：
 
 ```powershell
-# デフォルト先 (D:\Apps\claude-damn) へビルド＆インストール
+# デフォルト先 (%ProgramFiles%\claude-damn\App) へビルド＆インストール
 .\install.ps1
 
-# インストール先を指定する場合
+# 専用フォルダーを指定する場合（他のファイルがあると中止します）
 .\install.ps1 -InstallDir D:\Apps\claude-damn
 
 # クリーンアンインストール（Helper --cleanup-all で WFP・FW ルール削除と時刻復元を実施、アカウントデータは保持）
 .\install.ps1 -Uninstall
-.\install.ps1 -Uninstall -InstallDir D:\Apps\claude-damn
 ```
+
+> [!IMPORTANT]
+> Helper はログオン時に最高権限で起動します。インストール先を指定する場合は、管理者だけが書き込めるフォルダーにしてください。そうでないと、他のプログラムが Helper を置き換えて管理者権限を得るおそれがあります。以前 `D:\Apps\claude-damn` にインストールした場合は、`.\install.ps1` を再実行すると新しい場所に切り替わります。動作を確認してから古いフォルダーを削除してください。
 
 > [!TIP]
 > ウィンドウ右上の閉じるボタンはシステムトレイへの格納となります。元の Windows タイムゾーン復元、ファイアウォールルール清掃、WFP ロック解除を確実に行うには、トレイメニューの **「終了してタイムゾーンとネットワークポリシーを復元」** を選択してください。

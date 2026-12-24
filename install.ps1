@@ -1,13 +1,15 @@
 ﻿param(
     [switch]$Uninstall,
     [switch]$SkipBuild,
-    [string]$InstallDir = 'D:\Apps\claude-damn'
+    [string]$InstallDir
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$installRoot = $InstallDir.Trim()
-if ([string]::IsNullOrWhiteSpace($installRoot)) {
+# The gateway profile lives next to it in claude-damn\Gateway. Updates replace the whole App folder.
+$productRoot = Join-Path $env:ProgramW6432 'claude-damn'
+$defaultRoot = Join-Path $productRoot 'App'
+if ($PSBoundParameters.ContainsKey('InstallDir') -and [string]::IsNullOrWhiteSpace($InstallDir)) {
     throw 'InstallDir 不能为空。'
 }
 $userState = Join-Path $env:LOCALAPPDATA 'claude-damn'
@@ -16,6 +18,42 @@ $shortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) 'claude-damn
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw '安装与卸载均需要管理员 PowerShell。'
+}
+
+# The logon task records where the current copy was installed.
+$registeredRoot = $null
+$helperTask = Get-ScheduledTask -TaskName 'claude-damn.Helper' -TaskPath '\' -ErrorAction SilentlyContinue
+if ($helperTask -and $helperTask.Actions.Count -eq 1 -and $helperTask.Actions[0].Execute) {
+    $registeredRoot = Split-Path -Parent $helperTask.Actions[0].Execute.Trim('"')
+}
+$installRoot = if ($InstallDir) { $InstallDir.Trim() }
+    elseif ($Uninstall -and $registeredRoot) { $registeredRoot }
+    else { $defaultRoot }
+$installRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($installRoot)
+if ($installRoot.Length -gt 3) { $installRoot = $installRoot.TrimEnd('\') }
+$publishDir = Join-Path $root 'publish\win-x64'
+
+# Installing mirrors the folder and uninstalling deletes it, so list whatever is not ours first.
+function Get-ForeignItems([string]$Directory, [string]$Previous) {
+    if (-not (Test-Path -LiteralPath $Directory)) { return }
+    $items = @(Get-ChildItem -LiteralPath $Directory -Force)
+    if (-not $items.Count) { return }
+    $id = if ($Previous) { $Previous } else { 'claude-damn' }
+    # Without the app in it, nothing in the folder is known to be ours.
+    if ("$id.App.exe" -notin $items.Name) { return $items.Name }
+    $published = @(Get-ChildItem -LiteralPath $publishDir -Force -ErrorAction SilentlyContinue).Name
+    $folders = 'Assets', 'web', 'runtimes', 'helper'
+    $files = 'VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'createdump.exe', 'apply-update.ps1', 'install-gateway.ps1', 'prepare-t3-code.ps1'
+    foreach ($item in $items) {
+        $known = if ($item.PSIsContainer) {
+            $item.Name -in $folders -or $item.Name -match '^[a-z]{2}(-(BR|Hans|Hant))?$'
+        }
+        else {
+            $item.Name -in $files -or $item.Extension -eq '.dll' -or $item.Name -like 'Microsoft.Web.WebView2.*.xml' -or
+                $item.Name -match ('^(claude-damn|' + [regex]::Escape($id) + ')\.(App|Helper|Cli|Core)\.')
+        }
+        if (-not $known -and $item.Name -notin $published) { $item.Name }
+    }
 }
 
 # Discover the previous product identity only from the selected installation.
@@ -65,16 +103,27 @@ if ($Uninstall) {
     if (Test-Path -LiteralPath $shortcutPath) {
         Remove-Item -LiteralPath $shortcutPath -Force -ErrorAction SilentlyContinue
     }
-    if (Test-Path -LiteralPath $installRoot) {
+    $foreign = @(Get-ForeignItems $installRoot)
+    if ($foreign.Count) {
+        Write-Warning "$installRoot 中有不属于 claude-damn 的内容，已保留整个目录，请自行清理：$(($foreign | Select-Object -First 10) -join '、')"
+    }
+    elseif (Test-Path -LiteralPath $installRoot) {
         Remove-Item -LiteralPath $installRoot -Recurse -Force
     }
     Write-Host '已清理 WFP 策略、本程序防火墙规则、浏览器代理脚本、临时时区、快捷方式与启动任务；用户状态与账号存档保留在：' $userState
     exit 0
 }
 
-$publishDir = Join-Path $root 'publish\win-x64'
+if ($installRoot -eq $productRoot) {
+    throw "$productRoot 用于存放网关配置，请改用 $defaultRoot 或其他专用目录。"
+}
 if (-not $SkipBuild -or -not (Test-Path -LiteralPath (Join-Path $publishDir 'claude-damn.App.exe'))) {
     & (Join-Path $root 'build.ps1')
+}
+
+$foreign = @(Get-ForeignItems $installRoot $previous)
+if ($foreign.Count) {
+    throw "安装会清除目标目录中的其他内容，已停止，未改动任何文件。$installRoot 中有：$(($foreign | Select-Object -First 10) -join '、')。请用 -InstallDir 指定空目录或 claude-damn 的专用目录。"
 }
 
 function Update-ManagedRuleNames([string]$Previous, [string]$Sid, $Rules) {
@@ -174,4 +223,6 @@ $shortcut.Description = 'claude-damn 网络守护'
 $shortcut.Save()
 
 Write-Host "安装完成：claude-damn（$installRoot）" -ForegroundColor Green
-
+if ($registeredRoot -and $registeredRoot -ne $installRoot -and (Test-Path -LiteralPath $registeredRoot)) {
+    Write-Warning "旧安装目录仍在 $registeredRoot，启动任务和快捷方式已改用新目录。确认新版正常后，可手动删除旧目录及同级的 rollback 备份。"
+}
