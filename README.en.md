@@ -388,6 +388,7 @@ claude-damn/
 ├── install-gateway.ps1                 # Gateway upstream setup & managed gateway installer
 ├── prepare-t3-code.ps1                 # Prepares the dedicated Claude copy for T3 Code
 ├── apply-update.ps1                    # Verified OTA swap & rollback script (UTF-8 BOM)
+├── LICENSE                             # Full AGPL-3.0 license text
 └── THIRD_PARTY_NOTICES.md              # Third-party component attributions
 ```
 
@@ -402,3 +403,7 @@ claude-damn/
 ### Reference Projects & Acknowledgments
 - [**YOURSJEYO/claude-switcher**](https://github.com/YOURSJEYO/claude-switcher) — Primary upstream reference and design inspiration for `claude-damn`'s Windows CLI command surface, `A–D` multi-account isolation slots, `keep-in-workspace.txt` shared-path whitelist, Clash pinned-rule conventions, and binary-compatible `.csnap` (`CSNAP001`) encrypted snapshots.
 - [**MyIPScan/leak-check**](https://github.com/MyIPScan/leak-check) (`@myipscan/leak-check` `1.0.4`, MIT) — Browser-side WebRTC ICE candidate collection logic adapted for the embedded WebView2 probe; see [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) for details.
+
+## License
+
+© 2026 claude-damn contributors. Licensed under the [GNU Affero General Public License v3.0 only (AGPL-3.0-only)](./LICENSE). You may use, modify, and distribute this project. If you distribute it or a modified version, or let others use a modified version over a network, you must provide the corresponding source code under the same license. Third-party components keep their own licenses; see [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).

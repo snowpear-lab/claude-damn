@@ -388,6 +388,7 @@ claude-damn/
 ├── install-gateway.ps1                 # ゲートウェイ上流の設定・マネージド版の導入スクリプト
 ├── prepare-t3-code.ps1                 # T3 Code 専用 Claude プログラムの準備スクリプト
 ├── apply-update.ps1                    # SHA-256 検証付き OTA 更新スクリプト (UTF-8 BOM)
+├── LICENSE                             # AGPL-3.0 ライセンス全文
 └── THIRD_PARTY_NOTICES.md              # サードパーティライセンス表記
 ```
 
@@ -402,3 +403,7 @@ claude-damn/
 ### 参考プロジェクト・謝辞
 - [**YOURSJEYO/claude-switcher**](https://github.com/YOURSJEYO/claude-switcher) — 本プロジェクトの設計参考・上流プロジェクト。Windows CLI インターフェース、`A–D` マルチアカウント隔離スロット、`keep-in-workspace.txt` 共有パス、Clash 固定ルール仕様および `.csnap`（`CSNAP001`）暗号化スナップショット互換形式を参照しています。
 - [**MyIPScan/leak-check**](https://github.com/MyIPScan/leak-check)（`@myipscan/leak-check` `1.0.4`, MIT）— 内蔵 WebView2 のブラウザ側 WebRTC ICE 候補収集ロジックに採用しています（詳細は [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) を参照）。
+
+## ライセンス
+
+© 2026 claude-damn contributors。本プロジェクトは [GNU Affero General Public License v3.0 only（AGPL-3.0-only）](./LICENSE) で提供します。使用、改変、配布が可能です。本プログラムや改変版を配布する場合、または改変版をネットワーク経由で他者に使用させる場合は、同じライセンスで対応するソースコードを提供する必要があります。サードパーティのコンポーネントにはそれぞれのライセンスが適用されます（[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) を参照）。

@@ -1,5 +1,14 @@
 # 第三方组件说明
 
+本项目采用 AGPL-3.0-only，全文见 `LICENSE`。以下项目和组件沿用各自的许可证。
+
+## claude-switcher
+
+- 来源项目：YOURSJEYO/claude-switcher
+- 版权：© 2026 Claude Switcher Contributors
+- 许可证：AGPL-3.0-only（2026 年 11 月 2 日前发布的版本为 MIT）
+- 用途：参考并兼容其 Windows 命令行接口、账号槽位、共享路径白名单、Clash 置顶规则约定和 `.csnap` 快照格式。
+
 ## `@myipscan/leak-check`
 
 - 来源项目：MyIPScan/leak-check

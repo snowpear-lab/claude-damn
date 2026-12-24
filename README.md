@@ -415,6 +415,7 @@ claude-damn/
 ├── install-gateway.ps1                 # 网关上游配置与托管网关安装脚本
 ├── prepare-t3-code.ps1                 # T3 Code 专用 Claude 程序准备脚本
 ├── apply-update.ps1                    # SHA-256 校验 OTA 替换与回滚脚本（UTF-8 BOM）
+├── LICENSE                             # AGPL-3.0 许可证全文
 └── THIRD_PARTY_NOTICES.md              # 第三方开源组件说明
 ```
 
@@ -429,3 +430,7 @@ claude-damn/
 ### 参考项目与致谢
 - [**YOURSJEYO/claude-switcher**](https://github.com/YOURSJEYO/claude-switcher) — 本项目的上游灵感与核心设计参考来源，参考并兼容了其 Windows CLI 命令接口、`A–D` 多账号隔离槽位、`keep-in-workspace.txt` 共享白名单、Clash 置顶规则约定以及 `.csnap`（`CSNAP001`）加密快照二进制格式。
 - [**MyIPScan/leak-check**](https://github.com/MyIPScan/leak-check)（`@myipscan/leak-check` `1.0.4`，MIT）— 本项目内置 WebView2 浏览器端 WebRTC 候选地址收集逻辑基于该开源项目调整实现，详情见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+
+## 许可证
+
+© 2026 claude-damn 贡献者。本项目采用 [GNU Affero 通用公共许可证第 3 版（AGPL-3.0-only）](./LICENSE)。你可以使用、修改和分发本项目。分发程序或修改版，或让他人通过网络使用修改版时，须按同一许可证提供对应的源代码。第三方组件沿用各自的许可证，见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。

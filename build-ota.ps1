@@ -46,6 +46,8 @@ foreach ($id in @('claude-damn', $previous)) {
     [IO.File]::WriteAllText((Join-Path $root 'apply-update.ps1'), $script, [Text.UTF8Encoding]::new($true))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-gateway.ps1') -Destination $root
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'prepare-t3-code.ps1') -Destination $root
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $root
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD_PARTY_NOTICES.md') -Destination $root
     Set-Content -LiteralPath (Join-Path $root 'VERSION') -Value $Version -Encoding ascii
     $verifyPackage = Join-Path $PSScriptRoot 'tests\verify-routing-package.ps1'
     if (Test-Path -LiteralPath $verifyPackage) { & $verifyPackage -PublishDir $root -InstallId $id }

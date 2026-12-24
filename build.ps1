@@ -137,6 +137,8 @@ if ($LASTEXITCODE -ne 0) {
 Copy-Item -LiteralPath (Join-Path $root 'apply-update.ps1') -Destination $publish
 Copy-Item -LiteralPath (Join-Path $root 'install-gateway.ps1') -Destination $publish
 Copy-Item -LiteralPath (Join-Path $root 'prepare-t3-code.ps1') -Destination $publish
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $publish
+Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $publish
 Set-Content -LiteralPath (Join-Path $publish 'VERSION') -Value $Version -Encoding ascii
 
 foreach ($rel in @(
@@ -146,6 +148,8 @@ foreach ($rel in @(
     'apply-update.ps1',
     'install-gateway.ps1',
     'prepare-t3-code.ps1',
+    'LICENSE',
+    'THIRD_PARTY_NOTICES.md',
     'VERSION',
     'Microsoft.Web.WebView2.Wpf.dll',
     'Microsoft.Web.WebView2.Core.dll',
