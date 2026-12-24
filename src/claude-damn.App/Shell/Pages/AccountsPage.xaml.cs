@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Input;
 
 namespace ClaudeDamn.App.Shell.Pages;
 
@@ -17,6 +18,11 @@ public partial class AccountsPage : System.Windows.Controls.UserControl
             viewModel.PropertyChanged += ViewModel_PropertyChanged;
             viewModel.RefreshCommand.Execute(null);
         };
+        PreviewMouseDown += (_, _) =>
+        {
+            // An empty spot does not take the focus by itself.
+            if (Keyboard.FocusedElement is System.Windows.Controls.TextBox { DataContext: SlotCard, IsMouseOver: false }) Keyboard.ClearFocus();
+        };
         Unloaded += (_, _) => viewModel.PropertyChanged -= ViewModel_PropertyChanged;
     }
 
@@ -25,6 +31,36 @@ public partial class AccountsPage : System.Windows.Controls.UserControl
     {
         if (_viewModel.Password != PasswordInput.Password) _viewModel.Password = PasswordInput.Password;
     }
+
+    private void NameInput_IsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is not true) return;
+        var input = (System.Windows.Controls.TextBox)sender;
+        // It takes the focus only once it has been laid out.
+        Dispatcher.InvokeAsync(() =>
+        {
+            input.Focus();
+            input.SelectAll();
+        }, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private void NameInput_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        // An input method uses both keys itself while it composes. They arrive as ImeProcessed then.
+        ICommand? command = e.Key switch
+        {
+            Key.Enter => _viewModel.SaveNameCommand,
+            Key.Escape => _viewModel.CancelNameCommand,
+            _ => null
+        };
+        if (command is null) return;
+        e.Handled = true;
+        command.Execute(((FrameworkElement)sender).DataContext);
+    }
+
+    // As in Explorer, clicking elsewhere keeps what was typed.
+    private void NameInput_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) =>
+        _viewModel.SaveNameCommand.Execute(((FrameworkElement)sender).DataContext);
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

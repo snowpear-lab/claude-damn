@@ -1,8 +1,16 @@
 <UserControl x:Class="ClaudeDamn.App.Shell.Pages.AccountsPage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:core="clr-namespace:ClaudeDamn.Core;assembly=claude-damn.Core"
              xmlns:shell="clr-namespace:ClaudeDamn.App.Shell"
              xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <UserControl.Resources>
+        <Style x:Key="SlotIconButton" TargetType="Button" BasedOn="{StaticResource ShellGhostButton}">
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="IsEnabled" Value="{Binding Idle}"/>
+        </Style>
+    </UserControl.Resources>
     <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" Focusable="False" shell:SmoothScroll.IsEnabled="True">
         <StackPanel Margin="32,10,32,32">
             <DockPanel Margin="0,0,0,18">
@@ -43,7 +51,41 @@
                                     <ui:SymbolIcon DockPanel.Dock="Right" Symbol="ShieldCheckmark24" FontSize="21"
                                                    Foreground="{StaticResource ShellOkBrush}" VerticalAlignment="Center"
                                                    Visibility="{Binding IsCurrent, Converter={StaticResource BoolToVisibility}}"/>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource SlotIconButton}" Margin="0,0,-6,0"
+                                            Command="{Binding DataContext.ClearCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding}" ToolTip="清空槽位" AutomationProperties.Name="{Binding Label, StringFormat='清空槽位 {0}'}"
+                                            Visibility="{Binding CanClear, Converter={StaticResource BoolToVisibility}}">
+                                        <ui:SymbolIcon Symbol="Delete20" FontSize="16"/>
+                                    </Button>
                                 </DockPanel>
+                                <Grid DockPanel.Dock="Top" Height="32" Margin="0,10,0,0">
+                                    <DockPanel Visibility="{Binding IsEditing, Converter={StaticResource InverseBoolToVisibility}}">
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource SlotIconButton}" Margin="4,0,-6,0"
+                                                Command="{Binding DataContext.EditNameCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" ToolTip="修改名称" AutomationProperties.Name="{Binding Slot, StringFormat='修改槽位 {0} 的名称'}">
+                                            <ui:SymbolIcon Symbol="Edit20" FontSize="15"/>
+                                        </Button>
+                                        <TextBlock x:Name="NameLabel" Text="{Binding NameText}" ToolTip="{Binding NameText}" FontSize="15" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource ShellTextTertiaryBrush}" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                    <TextBox Text="{Binding DraftName, UpdateSourceTrigger=PropertyChanged}" MaxLength="{x:Static core:AccountSlotManager.MaxNameLength}"
+                                             Style="{StaticResource ShellCodeBox}" IsReadOnly="False" TextWrapping="NoWrap" VerticalScrollBarVisibility="Hidden"
+                                             FontFamily="{StaticResource ShellUiFont}" FontSize="14" CaretBrush="{StaticResource ShellTextBrush}"
+                                             ToolTip="按 Enter 保存，按 Esc 取消，留空则移除名称" AutomationProperties.Name="槽位名称"
+                                             Visibility="{Binding IsEditing, Converter={StaticResource BoolToVisibility}}"
+                                             IsVisibleChanged="NameInput_IsVisibleChanged" PreviewKeyDown="NameInput_PreviewKeyDown"
+                                             LostKeyboardFocus="NameInput_LostKeyboardFocus">
+                                        <TextBox.Template>
+                                            <ControlTemplate TargetType="TextBox">
+                                                <Border CornerRadius="6" Padding="6,0" Background="{TemplateBinding Background}"
+                                                        BorderBrush="{StaticResource ShellPrimaryBrush}" BorderThickness="1">
+                                                    <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center"/>
+                                                </Border>
+                                            </ControlTemplate>
+                                        </TextBox.Template>
+                                    </TextBox>
+                                </Grid>
                                 <Button DockPanel.Dock="Bottom" Style="{StaticResource ShellSecondaryButton}" HorizontalAlignment="Stretch" Margin="0,14,0,0"
                                         Command="{Binding DataContext.SwitchCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                         CommandParameter="{Binding}" IsEnabled="{Binding CanSwitch}" ToolTip="{Binding SwitchBlocked}"
@@ -55,7 +97,7 @@
                                                          Visibility="{Binding IsSwitching, Converter={StaticResource BoolToVisibility}}"/>
                                     </Grid>
                                 </Button>
-                                <StackPanel Margin="0,12,0,0">
+                                <StackPanel Margin="0,6,0,0">
                                     <TextBlock Text="{Binding StatusText}" FontSize="13" Foreground="{Binding StatusTone, Converter={StaticResource ToneBrush}}"
                                                TextWrapping="Wrap"/>
                                     <TextBlock Text="{Binding TimeText}" Style="{StaticResource ShellCaption}" Margin="0,4,0,0" TextWrapping="Wrap"/>
@@ -63,6 +105,9 @@
                             </DockPanel>
                         </Border>
                         <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding HasName}" Value="True">
+                                <Setter TargetName="NameLabel" Property="Foreground" Value="{StaticResource ShellTextBrush}"/>
+                            </DataTrigger>
                             <DataTrigger Binding="{Binding IsCurrent}" Value="True">
                                 <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource ShellOkBrush}"/>
                                 <Setter TargetName="SlotPlate" Property="Background" Value="{StaticResource ShellOkSoftBrush}"/>
@@ -106,7 +151,7 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <RadioButton x:Name="Segment" Style="{StaticResource ShellSegment}" GroupName="SnapshotSlot" MinWidth="44"
-                                                         Content="{Binding Slot}" IsChecked="{Binding IsSnapshotTarget, Mode=OneWay}"
+                                                         Content="{Binding Slot}" ToolTip="{Binding Label}" IsChecked="{Binding IsSnapshotTarget, Mode=OneWay}"
                                                          Command="{Binding DataContext.SelectSnapshotSlotCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                          CommandParameter="{Binding Slot}"/>
                                         </DataTemplate>

@@ -110,6 +110,7 @@
 ### 3. マルチアカウントのトランザクション隔離と暗号化スナップショット
 
 - **`A–D` 独立アカウントスロット**：Fail-Closed 環境ゲート下でのみ切替を許可。プロセス間ミューテックス (`Local\claude-damn.AccountOp`)、`.new`/`.previous` ステージング入替、残存復旧、アトミックポインタ確定と自動ロールバックを採用。データは `%LOCALAPPDATA%\claude-damn\accounts` に独立保存されます。
+- **スロット名と消去**：各スロットに名前を付けられます。名前はこの PC にのみ保存されます。不要になったアーカイブは確認後に消去できます。
 - **アカウント間共有ホワイトリスト**：`keep-in-workspace.txt` に対応（絶対パス、`..` 越境、シンボリックリンクを自動拒否）。
 - **`.csnap` 暗号化スナップショット**：`claude-switcher` の `CSNAP001` 形式と完全互換（**PBKDF2-HMAC-SHA256** 200,000 回 + **AES-256-CBC** + Encrypt-then-MAC **HMAC-SHA256** + Zip-Slip 検証付き展開）。
 

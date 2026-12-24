@@ -13,6 +13,26 @@ internal sealed partial class SlotCard : ObservableObject
 
     public string Slot { get; }
 
+    /// <summary>The state the card shows. Clearing is refused when the slot no longer matches it.</summary>
+    internal AccountSlotInfo? Info { get; private set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasName), nameof(Label), nameof(NameText))]
+    private string _name = string.Empty;
+
+    public bool HasName => Name.Length > 0;
+
+    public string Label => AccountSlotInfo.LabelOf(Slot, Name);
+
+    public string NameText => HasName ? Name : "未命名";
+
+    /// <summary>What is typed while the name is being edited.</summary>
+    [ObservableProperty]
+    private string _draftName = string.Empty;
+
+    [ObservableProperty]
+    private bool _isEditing;
+
     [ObservableProperty]
     private bool _isCurrent;
 
@@ -47,14 +67,19 @@ internal sealed partial class SlotCard : ObservableObject
 
     public Tone StatusTone => IsCurrent ? Tone.Ok : HasArchive ? Tone.Default : Tone.Neutral;
 
+    public bool CanClear => HasArchive && !IsCurrent;
+
     internal void Apply(AccountSlotInfo info)
     {
+        Info = info;
+        Name = info.Name;
         IsCurrent = info.IsCurrent;
         HasArchive = info.HasArchive;
         StatusText = info.StatusText;
         TimeText = info.TimestampText;
         OnPropertyChanged(nameof(SwitchText));
         OnPropertyChanged(nameof(StatusTone));
+        OnPropertyChanged(nameof(CanClear));
     }
 }
 
@@ -64,13 +89,14 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
     internal const int MinimumPasswordLength = 8;
 
     private readonly ProtectionCoordinator _coordinator;
-    private readonly Func<string, string, bool> _confirm;
+    private readonly Func<string, string, string, bool> _confirm;
     private readonly Func<string, string?> _pickExportFile;
     private readonly Func<string, string?> _pickImportFile;
     private string _savedKeepPaths = string.Empty;
     private bool _working;
 
-    public AccountsViewModel(ProtectionCoordinator coordinator, Func<string, string, bool> confirm,
+    /// <param name="confirm">Asks with a title, a text and the label of the button that agrees.</param>
+    public AccountsViewModel(ProtectionCoordinator coordinator, Func<string, string, string, bool> confirm,
         Func<string, string?> pickExportFile, Func<string, string?> pickImportFile)
     {
         _coordinator = coordinator;
@@ -124,14 +150,14 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
         get
         {
             var card = SnapshotCard;
-            if (card.IsCurrent) return $"槽位 {card.Slot} 正在使用中：先切换到其他槽位完成归档，才能导出；导入只能写入空槽位。";
+            if (card.IsCurrent) return $"槽位 {card.Label} 正在使用中。请先切换到其他槽位再导出。导入只能写入空槽位。";
             if (card.HasArchive)
                 return Password.Length >= MinimumPasswordLength
-                    ? $"槽位 {card.Slot} 已归档，可以导出。"
-                    : $"槽位 {card.Slot} 已归档。输入至少 {MinimumPasswordLength} 位密码后可以导出。";
+                    ? $"槽位 {card.Label} 已归档，可以导出。"
+                    : $"槽位 {card.Label} 已归档。输入至少 {MinimumPasswordLength} 位密码后可以导出。";
             return Password.Length > 0
-                ? $"槽位 {card.Slot} 为空，可以从 .csnap 导入。"
-                : $"槽位 {card.Slot} 为空。输入快照的密码后可以导入。";
+                ? $"槽位 {card.Label} 为空，可以从 .csnap 导入。"
+                : $"槽位 {card.Label} 为空。输入快照的密码后可以导入。";
         }
     }
 
@@ -158,7 +184,7 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
         var slots = _coordinator.Accounts.ListSlots();
         foreach (var info in slots)
             Slots.First(card => card.Slot == info.Slot).Apply(info);
-        var current = slots.FirstOrDefault(info => info.IsCurrent)?.Slot;
+        var current = slots.FirstOrDefault(info => info.IsCurrent)?.Label;
         CurrentText = !string.IsNullOrEmpty(current)
             ? $"当前使用槽位 {current}。切换前会先复检环境，未通过就不切换；切换失败会自动回滚。"
             : "还没有绑定槽位。第一次切换时，现在的 Claude 数据会归档到" +
@@ -225,9 +251,9 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
         }
 
         if (card.IsCurrent) return;
-        if (!_confirm($"切换到槽位 {card.Slot}",
+        if (!_confirm($"切换到槽位 {card.Label}",
                 $"会先复检环境，通过后关闭正在运行的 Claude，把当前账号归档，再用槽位 {card.Slot} 的数据重新启动 Claude。\n" +
-                "请先保存 Claude 里正在进行的工作。环境未通过时不会切换。"))
+                "请先保存 Claude 里正在进行的工作。环境未通过时不会切换。", "切换账号"))
             return;
 
         Show($"正在执行切换前环境安全复检（目标槽位 {card.Slot}）…", Tone.Neutral);
@@ -243,6 +269,46 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
         {
             card.IsSwitching = false;
         }
+    }
+
+    [RelayCommand]
+    private void EditName(SlotCard? card)
+    {
+        if (card is null || !Idle) return;
+        card.DraftName = card.Name;
+        card.IsEditing = true;
+    }
+
+    [RelayCommand]
+    private void CancelName(SlotCard? card)
+    {
+        if (card is not null) card.IsEditing = false;
+    }
+
+    [RelayCommand]
+    private async Task SaveNameAsync(SlotCard? card)
+    {
+        if (card is not { IsEditing: true }) return;
+        card.IsEditing = false;
+        if (card.DraftName.Trim() == card.Name) return;
+        AccountOperationResult? result = null;
+        await WorkAsync(async () => result = await _coordinator.RenameSlotAsync(card.Slot, card.DraftName));
+        Show(result ?? new(false, "正在进行其他操作，名称没有保存，请稍后重试"));
+    }
+
+    [RelayCommand]
+    private async Task ClearAsync(SlotCard? card)
+    {
+        if (card is not { CanClear: true, Info: { } info } || !Idle) return;
+        if (!_confirm($"清空槽位 {info.Label}",
+                $"将永久删除这个槽位的存档（{AccountSlotInfo.FormatBytes(info.ArchiveBytes)}，{info.TimestampText}）和名称。其中的登录和本机数据无法恢复。\n" +
+                "如果以后还要用这个账号，请先导出加密快照。正在使用的账号和其他槽位不受影响。", "清空"))
+            return;
+
+        Show($"正在清空槽位 {info.Slot}…", Tone.Neutral);
+        AccountOperationResult? result = null;
+        await WorkAsync(async () => result = await _coordinator.ClearSlotAsync(info));
+        Show(result ?? new(false, "正在进行其他操作，没有清空，请稍后重试"));
     }
 
     [RelayCommand]

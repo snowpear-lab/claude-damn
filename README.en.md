@@ -110,6 +110,7 @@ The app is available in English and Chinese. It follows the Windows display lang
 ### 3. Multi-Account Atomic Isolation & Encrypted Snapshots
 
 - **Isolated `A–D` Account Slots**: Gated by Fail-Closed environment checks (refuses switching while locked or unhealthy). Uses process mutex (`Local\claude-damn.AccountOp`), `.new`/`.previous` staging swaps, residual recovery, and atomic pointer commits with automatic rollback. Account data lives independently under `%LOCALAPPDATA%\claude-damn\accounts`.
+- **Slot Names and Clearing**: Give each slot a name, which stays on this PC. Archives you no longer need can be cleared after a confirmation.
 - **Cross-Account Shared Paths**: Supports a `keep-in-workspace.txt` whitelist that automatically rejects absolute paths, `..` traversal, and symlinks.
 - **`.csnap` Encrypted Snapshot Portability**: Fully compatible with `claude-switcher`'s `CSNAP001` archive format (**PBKDF2-HMAC-SHA256** 200,000 iterations + **AES-256-CBC** + Encrypt-then-MAC **HMAC-SHA256** + per-entry Zip-Slip validation).
 

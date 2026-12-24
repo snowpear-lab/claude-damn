@@ -582,6 +582,8 @@ public sealed record AccountSlotInfo(
     DateTimeOffset? LastArchivedAt,
     string Name = "")
 {
+    public string Label => LabelOf(Slot, Name);
+
     /// <summary>The letter, with the user's name for the slot if it has one.</summary>
     public static string LabelOf(string slot, string name) => name.Length == 0 ? slot : $"{slot}（{name}）";
 

@@ -107,6 +107,7 @@
 ### 3. 多账号事务隔离与加密快照迁移
 
 - **`A–D` 账号槽位隔离切换**：Fail-Closed 环境门禁（阻断锁定或环境检查异常时拒绝切换），采用进程互斥锁（`Local\claude-damn.AccountOp`）、`.new`/`.previous` 暂存换位、残留恢复保护和原子指针提交，失败自动回滚；数据独立存储在 `%LOCALAPPDATA%\claude-damn\accounts`。
+- **槽位名称与清空**：每个槽位可以取名，名称只存在本机。不用的存档可以在确认后清空。
 - **跨账号共享路径**：支持 `keep-in-workspace.txt` 白名单，自动拦截绝对路径、`..` 越界与符号链接。
 - **`.csnap` 加密快照导出/导入**：完整兼容 `claude-switcher` 的 `CSNAP001` 格式（**PBKDF2-HMAC-SHA256** 200,000 次迭代 + **AES-256-CBC** + **HMAC-SHA256** 先加密后认证 + 防 Zip-Slip 逐项校验解压）。
 

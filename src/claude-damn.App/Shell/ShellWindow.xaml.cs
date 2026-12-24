@@ -45,7 +45,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
         _statusViewModel = new StatusViewModel(_coordinator, OpenCheck);
         _checksViewModel = new ChecksViewModel(_coordinator);
         _settingsViewModel = new SettingsViewModel(_coordinator, (title, message) => Confirm(title, message, warning: false, action: "确认更改"));
-        _accountsViewModel = new AccountsViewModel(_coordinator, (title, message) => Confirm(title, message, action: "切换账号"), PickSnapshotExport, PickSnapshotImport);
+        _accountsViewModel = new AccountsViewModel(_coordinator, (title, message, action) => Confirm(title, message, action: action), PickSnapshotExport, PickSnapshotImport);
         _toolsViewModel = new ToolsViewModel(_coordinator, (title, message) => Confirm(title, message), PickProxyConfig, PickExportFile);
         DataContext = _viewModel;
 
@@ -288,7 +288,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     {
         try
         {
-            var current = _coordinator.Accounts.ListSlots().FirstOrDefault(slot => slot.IsCurrent)?.Slot;
+            var current = _coordinator.Accounts.GetCurrentLabel();
             return string.IsNullOrEmpty(current) ? "槽位：未绑定" : $"槽位：{current}";
         }
         catch (Exception)

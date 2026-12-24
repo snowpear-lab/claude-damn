@@ -140,22 +140,21 @@ public sealed class AccountSlotManager
         {
             return ReadNames();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return [];
         }
     }
 
-    // Throws when the file cannot be opened: saving over it would lose the other names.
+    // Throws when the file cannot be opened: saving over it would lose the other names. A damaged one has none left to lose.
     private Dictionary<string, string> ReadNames()
     {
         try
         {
             var names = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(NamesPath, Encoding.UTF8));
-            if (names is null || names.Values.Any(value => value is null)) throw new JsonException("槽位名称文件无效");
-            return names;
+            return names is null || names.Values.Any(value => value is null) ? [] : names;
         }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or JsonException)
         {
             return [];
         }
@@ -533,10 +532,11 @@ public sealed class AccountSlotManager
             return new AccountOperationResult(false, "账号槽位必须是 A、B、C 或 D");
         }
 
+        // Recovery can replace the archive with newer data. Never recover and delete it in one operation.
         var archive = ArchivePath(slot);
-        if (SwitchUnfinished || Directory.Exists(archive + ".previous") || Directory.Exists(archive + ".new"))
+        if (SwitchUnfinished || Directory.Exists(archive + ".previous"))
         {
-            return new AccountOperationResult(false, "上次切换尚未完成，请先恢复账号再清空");
+            return new AccountOperationResult(false, "上次切换账号还没有完成，请再切换一次账号，成功后再清空");
         }
 
         var removed = archive + ".cleared";
@@ -558,18 +558,20 @@ public sealed class AccountSlotManager
                 confirmed.Name != ReadNames().GetValueOrDefault(slot, string.Empty)))
                 return new AccountOperationResult(false, "槽位信息已变化，请核对后重新确认清空");
 
+            // A partial import next to an intact archive must not reappear after it is cleared.
+            DeleteDirectory(archive + ".new");
             TryDeleteDirectory(removed);
             // In one step. A half-deleted archive must never pass for a complete one.
             MoveDirectory(archive, removed);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new AccountOperationResult(false, $"未清空槽位 {slot}（{ex.Message}）");
         }
 
         var note = string.Empty;
         try { SaveName(slot, string.Empty); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             note = "。名称未能移除，请手动改名";
         }

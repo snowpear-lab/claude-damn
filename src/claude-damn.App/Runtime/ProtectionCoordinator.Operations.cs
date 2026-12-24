@@ -1224,6 +1224,40 @@ internal sealed partial class ProtectionCoordinator
         return outcome;
     }
 
+    /// <summary>Names a slot. An empty name removes the old one. Null when not started.</summary>
+    public async Task<AccountOperationResult?> RenameSlotAsync(string slot, string name)
+    {
+        AccountOperationResult? outcome = null;
+        await RunExclusiveAsync($"正在保存槽位 {slot} 的名称…", async () =>
+        {
+            try
+            {
+                var saved = await Task.Run(() => _accountManager.RenameSlot(slot, name));
+                outcome = new(true, saved.Length > 0 ? $"槽位 {slot} 已命名为「{saved}」" : $"已移除槽位 {slot} 的名称");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                outcome = new(false, $"槽位 {slot} 的名称没有保存：{ex.Message}");
+            }
+            // The compact window shows the name and follows this line.
+            State.StatusLine = $"槽位 {slot} 的名称{(outcome.Success ? "已保存" : "没有保存")}";
+        });
+        return outcome;
+    }
+
+    /// <summary>Deletes the archive of a slot as the user saw it when confirming. Null when not started.</summary>
+    public async Task<AccountOperationResult?> ClearSlotAsync(AccountSlotInfo confirmed)
+    {
+        AccountOperationResult? outcome = null;
+        await RunExclusiveAsync($"正在清空槽位 {confirmed.Slot}…", async () =>
+        {
+            outcome = await Task.Run(() => _accountManager.ClearSlot(confirmed.Slot, confirmed));
+            State.StatusLine = outcome.Message;
+            _logger.LogAction("clear-slot", outcome.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+        });
+        return outcome;
+    }
+
     // ---------------------------------------------------------------- updates
 
     /// <summary>The update button: check, or offer to install a found update.</summary>
