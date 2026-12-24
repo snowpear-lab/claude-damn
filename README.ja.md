@@ -244,7 +244,7 @@ flowchart TB
    ```powershell
    Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
-3. 展開して `claude-damn.App.exe` を起動します（ログオン時自動起動タスクを登録する場合は `install.ps1` をご利用ください）。
+3. 専用のフォルダーに展開し、`install.cmd` をダブルクリックして管理者の確認を許可します。`%ProgramFiles%\claude-damn\App` にインストールし、ログオン時の起動タスクとデスクトップのショートカットを作成します。.NET SDK は不要です。試すだけなら `claude-damn.App.exe` を直接起動できます。
 4. [初回の使い方](#初回の使い方)に従ってモードを選び、チェックを完了します。
 
 ### 方法 2：ソースからビルド・インストール

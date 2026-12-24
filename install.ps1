@@ -31,7 +31,9 @@ $installRoot = if ($InstallDir) { $InstallDir.Trim() }
     else { $defaultRoot }
 $installRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($installRoot)
 if ($installRoot.Length -gt 3) { $installRoot = $installRoot.TrimEnd('\') }
-$publishDir = Join-Path $root 'publish\win-x64'
+# In a release package this script sits next to the programs, so there is nothing to build.
+$packaged = Test-Path -LiteralPath (Join-Path $root 'claude-damn.App.exe') -PathType Leaf
+$publishDir = if ($packaged) { $root } else { Join-Path $root 'publish\win-x64' }
 
 # Installing mirrors the folder and uninstalling deletes it, so list whatever is not ours first.
 function Get-ForeignItems([string]$Directory, [string]$Previous) {
@@ -41,9 +43,12 @@ function Get-ForeignItems([string]$Directory, [string]$Previous) {
     $id = if ($Previous) { $Previous } else { 'claude-damn' }
     # Without the app in it, nothing in the folder is known to be ours.
     if ("$id.App.exe" -notin $items.Name) { return $items.Name }
-    $published = @(Get-ChildItem -LiteralPath $publishDir -Force -ErrorAction SilentlyContinue).Name
+    $published = if ($Directory -ne $publishDir) {
+        @(Get-ChildItem -LiteralPath $publishDir -Force -ErrorAction SilentlyContinue).Name
+    }
     $folders = 'Assets', 'web', 'runtimes', 'helper'
-    $files = 'VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'createdump.exe', 'apply-update.ps1', 'install-gateway.ps1', 'prepare-t3-code.ps1'
+    $files = 'VERSION', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'createdump.exe', 'install.cmd', 'install.ps1',
+        'apply-update.ps1', 'install-gateway.ps1', 'prepare-t3-code.ps1'
     foreach ($item in $items) {
         $known = if ($item.PSIsContainer) {
             $item.Name -in $folders -or $item.Name -match '^[a-z]{2}(-(BR|Hans|Hant))?$'
@@ -117,7 +122,25 @@ if ($Uninstall) {
 if ($installRoot -eq $productRoot) {
     throw "$productRoot 用于存放网关配置，请改用 $defaultRoot 或其他专用目录。"
 }
-if (-not $SkipBuild -or -not (Test-Path -LiteralPath (Join-Path $publishDir 'claude-damn.App.exe'))) {
+
+# The helper, its token and the data folder belong to the account that installs. The app of another account cannot reach them.
+$session = (Get-Process -Id $PID).SessionId
+$desktop = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe' AND SessionId = $session" | Select-Object -First 1
+if ($desktop) {
+    $owner = Invoke-CimMethod -InputObject $desktop -MethodName GetOwnerSid
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($owner.Sid -and $owner.Sid -ne $me.User.Value) {
+        throw "当前登录 Windows 的账号与授权用的管理员账号（$($me.Name)）不同，装好后主程序会连不上管理员助手。请先把登录账号设为管理员，或直接登录管理员账号，再安装。"
+    }
+}
+if ($packaged) {
+    # Everything next to the script gets copied. Stop if the package was unpacked into a folder with other files.
+    $foreign = @(Get-ForeignItems $root)
+    if ($foreign.Count) {
+        throw "安装包所在目录混有其他内容：$(($foreign | Select-Object -First 10) -join '、')。请把 ZIP 解压到一个新文件夹后再安装。"
+    }
+}
+elseif (-not $SkipBuild -or -not (Test-Path -LiteralPath (Join-Path $publishDir 'claude-damn.App.exe'))) {
     & (Join-Path $root 'build.ps1')
 }
 
@@ -183,9 +206,11 @@ if ($previous) {
 }
 
 New-Item -ItemType Directory -Force -Path $installRoot | Out-Null
-& robocopy $publishDir $installRoot /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) {
-    throw "复制安装文件到 $installRoot 失败（robocopy 退出码 $LASTEXITCODE），请确认没有其他程序占用该目录。"
+if ($publishDir -ne $installRoot) {
+    & robocopy $publishDir $installRoot /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) {
+        throw "复制安装文件到 $installRoot 失败（robocopy 退出码 $LASTEXITCODE），请确认没有其他程序占用该目录。"
+    }
 }
 
 $app = Join-Path $installRoot 'claude-damn.App.exe'

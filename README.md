@@ -241,7 +241,7 @@ flowchart TB
    ```powershell
    Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
-3. 解压后运行 `claude-damn.App.exe`（如需注册开机计划任务与桌面快捷方式，推荐使用源码中的 `install.ps1`）。
+3. 解压到单独的文件夹，双击 `install.cmd` 并同意管理员授权。它会安装到 `%ProgramFiles%\claude-damn\App`，注册登录启动任务并创建桌面快捷方式，不需要 .NET SDK。只想临时试用，可以直接运行 `claude-damn.App.exe`。
 4. 按[首次使用](#首次使用)选择模式并完成检查。
 
 ### 方式二：从源码构建并安装

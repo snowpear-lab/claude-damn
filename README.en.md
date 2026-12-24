@@ -244,7 +244,7 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
    ```powershell
    Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
-3. Extract to your preferred directory and launch `claude-damn.App.exe` (or run `install.ps1` from source to register auto-start scheduled tasks).
+3. Extract to a folder of its own, double-click `install.cmd`, and approve the administrator prompt. It installs to `%ProgramFiles%\claude-damn\App`, registers the logon tasks, and adds a desktop shortcut. The .NET SDK is not needed. To just try it, run `claude-damn.App.exe` directly.
 4. Pick a mode and finish the checks as described in [First Use](#first-use).
 
 ### Option 2: Build & Install from Source

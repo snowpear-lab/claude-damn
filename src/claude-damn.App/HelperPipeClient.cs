@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.Claims;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using ClaudeDamn.Core;
@@ -103,6 +105,10 @@ internal static class HelperPipeClient
         return candidates.FirstOrDefault(File.Exists);
     }
 
+    // Before elevation Windows lists the administrators group as deny-only, which IsInRole does not report.
+    internal static bool IsAdministratorAccount(IEnumerable<Claim> claims) =>
+        claims.Any(claim => claim.Value == "S-1-5-32-544");
+
     public static async Task<HelperCallResult> EnsureStartedAsync(
         CancellationToken cancellationToken = default)
     {
@@ -118,6 +124,13 @@ internal static class HelperPipeClient
         if (string.IsNullOrWhiteSpace(helperPath))
         {
             return new(false, $"找不到管理员助手程序 {InstallationIdentity.HelperFile}", null);
+        }
+
+        using (var identity = WindowsIdentity.GetCurrent())
+        {
+            // Another account's helper has its own pipe, token and data, so this app could never reach it.
+            if (!IsAdministratorAccount(identity.Claims))
+                return new(false, "当前 Windows 账号不是管理员，借用其他账号授权后仍连不上管理员助手。请把当前账号设为管理员，或登录管理员账号使用", null);
         }
 
         try
