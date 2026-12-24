@@ -1,0 +1,48 @@
+name: claude-damn Release Notes
+
+# Replaces the notes of a published version. The notes are the message of an annotated tag:
+#   git tag -a release-notes-v1.2.3 --cleanup=verbatim -F notes.md
+#   git push origin release-notes-v1.2.3
+# The packages stay as they are. The tag is deleted afterwards.
+on:
+  push:
+    tags:
+      - "release-notes-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: claude-damn-release-notes
+  cancel-in-progress: false
+
+jobs:
+  notes:
+    name: Replace release notes
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Replace notes on both channels
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#release-notes-v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Tag must match release-notes-vMAJOR.MINOR.PATCH."; exit 1; }
+
+          read -r type sha < <(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | .type + " " + .sha')
+          [[ "$type" == tag ]] || { echo "::error::Use an annotated tag with the notes as its message."; exit 1; }
+          notes="$RUNNER_TEMP/release-notes.md"
+          gh api "repos/$GH_REPO/git/tags/$sha" --jq .message > "$notes"
+          grep -q '[^[:space:]]' "$notes" || { echo "::error::The tag message is empty."; exit 1; }
+
+          tags="$(gh release list --limit 100 --json tagName --jq ".[].tagName | select(endswith(\"-v$version\"))")"
+          [[ "$(grep -c . <<< "$tags")" == 2 ]] || { echo "::error::Expected two releases for $version, found: $tags"; exit 1; }
+
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          while read -r tag; do
+            gh release edit "$tag" --notes-file "$notes" < /dev/null
+          done <<< "$tags"
+          [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" == "$latest" ]] || { echo "::error::The latest release changed."; exit 1; }
+
+          gh api --method DELETE "repos/$GH_REPO/git/refs/tags/$GITHUB_REF_NAME"

@@ -44,16 +44,28 @@ jobs:
         run: |
           ./build-ota.ps1 -Version $env:VERSION -OutputDir (Join-Path $env:RUNNER_TEMP 'ota')
 
+      # An annotated version tag carries the notes as its message. Bash keeps the UTF-8 bytes unchanged.
+      - name: Read release notes from the tag
+        shell: bash
+        run: |
+          read -r type sha < <(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | .type + " " + .sha')
+          if [[ "$type" == tag ]]; then
+            gh api "repos/$GH_REPO/git/tags/$sha" --jq .message > "$RUNNER_TEMP/release-notes.md"
+          fi
+
       - name: Publish GitHub Releases
         shell: pwsh
         run: |
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           foreach ($channel in @('compat','standard')) {
             $dir = Join-Path $env:RUNNER_TEMP "ota/$channel"
             $tag = (Get-Content -LiteralPath (Join-Path $dir 'tag.txt') -Raw).Trim()
             $package = (Get-ChildItem -LiteralPath $dir -Filter '*.zip' -File).FullName
             $checksums = Join-Path $dir 'SHA256SUMS-release.txt'
             $title = "claude-damn v$env:VERSION"
-            $options = @('--target', $env:GITHUB_SHA)
+            $options = @('--target', $commit)
             if ($channel -eq 'compat') {
               $title += ' (OTA compatibility)'
               $options += '--latest=false'
@@ -61,13 +73,12 @@ jobs:
               if ($tag -ne $env:GITHUB_REF_NAME) { throw 'Unexpected standard package tag' }
               $options += '--latest'
             }
-            $notes = "docs/releases/$env:GITHUB_REF_NAME.md"
             if (Test-Path -LiteralPath $notes) { $options += @('--notes-file', $notes) }
             else { $options += '--generate-notes' }
             gh release view $tag --repo $env:GH_REPO *> $null
             if ($LASTEXITCODE -eq 0) {
-              $target = gh api "repos/$env:GH_REPO/git/ref/tags/$tag" --jq '.object.sha'
-              if ($target -ne $env:GITHUB_SHA) { throw 'Release tag points to another commit' }
+              $target = gh api "repos/$env:GH_REPO/commits/$tag" --jq '.sha'
+              if ($target -ne $commit) { throw 'Release tag points to another commit' }
               gh release upload $tag $package $checksums --repo $env:GH_REPO --clobber
             } else {
               gh release create $tag $package $checksums --repo $env:GH_REPO --title $title @options
