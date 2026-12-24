@@ -68,7 +68,7 @@ if ($Uninstall) {
     if (Test-Path -LiteralPath $installRoot) {
         Remove-Item -LiteralPath $installRoot -Recurse -Force
     }
-    Write-Host '已清理 WFP 策略、本程序防火墙规则、临时时区、快捷方式与启动任务；用户状态与账号存档保留在：' $userState
+    Write-Host '已清理 WFP 策略、本程序防火墙规则、浏览器代理脚本、临时时区、快捷方式与启动任务；用户状态与账号存档保留在：' $userState
     exit 0
 }
 

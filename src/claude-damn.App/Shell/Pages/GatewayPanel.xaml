@@ -100,6 +100,15 @@
                              FontFamily="{StaticResource ShellMonoFont}" Background="{StaticResource ShellInsetBrush}"
                              AutomationProperties.Name="Claude CLI 代理环境变量"/>
                 </StackPanel>
+                <DockPanel Margin="0,14,0,0">
+                    <ui:ToggleSwitch x:Name="BrowserSwitch" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="18,0,0,0"
+                                     Click="ToggleBrowser" AutomationProperties.Name="浏览器访问 Claude 时走独立网关"/>
+                    <StackPanel>
+                        <TextBlock Text="浏览器访问 Claude" FontWeight="SemiBold"/>
+                        <TextBlock Text="浏览器打开 Claude 网页、登录页和付款页时也走独立网关，其他网站照常访问。通过 Windows 代理脚本接入。"
+                                   Style="{StaticResource ShellCaption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </DockPanel>
             </StackPanel>
             <Grid Margin="22,0,22,14">
                 <Grid.ColumnDefinitions>
@@ -155,6 +164,20 @@
                 </StackPanel>
                 <local:RateGraph Grid.Column="3" Margin="12,2,0,2" Samples="{Binding DownloadHistory}" Foreground="{StaticResource ShellDownloadBrush}"/>
             </Grid>
+            <DockPanel x:Name="WindowLine" Margin="22,0,22,14" Visibility="{Binding ShowWindow, Converter={StaticResource BoolToVisibility}}">
+                <Button x:Name="OpenWindow" DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}" Padding="12,6" Margin="18,0,0,0"
+                        VerticalAlignment="Center" Click="OpenClaudeWindow" Content="打开窗口" AutomationProperties.Name="打开 Claude 专用窗口"/>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Claude 专用窗口" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding Window}" Style="{StaticResource ShellCaption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                               Foreground="{Binding WindowTone, Converter={StaticResource ToneBrush}}"/>
+                </StackPanel>
+            </DockPanel>
+            <DockPanel x:Name="BrowserLine" Margin="22,0,22,14" Visibility="{Binding ShowBrowser, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Text="浏览器" Style="{StaticResource ShellCaption}" FontWeight="SemiBold" Margin="0,0,12,0"/>
+                <TextBlock Text="{Binding Browser}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"
+                           Foreground="{Binding BrowserTone, Converter={StaticResource ToneBrush}}"/>
+            </DockPanel>
             <Border x:Name="TelemetryPanel" BorderThickness="0,1,0,0" BorderBrush="{StaticResource ShellDividerBrush}"
                     Padding="22,12,22,14" DataContext="{Binding Telemetry}">
                 <StackPanel>

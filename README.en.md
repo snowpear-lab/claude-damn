@@ -71,6 +71,10 @@ The app interface and the linked guides are in Chinese.
 
 **T3 Code setup** — When you first start T3 Code from the home page, claude-damn asks for confirmation, backs up the settings, and configures the Claude providers. If the dedicated Claude program is not signed in, it opens the official Claude sign-in. T3 Code opens after you authorize in the browser.
 
+**Claude in your browser** — Turn on 浏览器访问 Claude under Traffic path (流量路径) → 配置上游, and browsers also reach Claude pages, sign-in, and checkout through the independent gateway. Other websites are unaffected, and neither TUN nor the system proxy is needed. It writes a Windows proxy script and is off by default. When the gateway is not running, Claude pages fail to open instead of connecting directly. The system proxy takes priority while Clash has it on.
+
+**Dedicated Claude window** — Click 打开窗口 under Traffic path (流量路径) to open a separate window of your installed Chrome or Edge for signing in to and using Claude. Every website in it goes through the independent gateway, so a new Claude domain cannot connect directly. Its sign-ins are kept apart from your everyday browser. The window has no network access while the gateway is not running. Global mode in Clash is recommended, because some sign-in pages can be refused in rule mode.
+
 **Telemetry blocking** — One switch in Settings covers Desktop crash reports, analytics services, and Claude CLI usage and error reporting. It is off by default and can affect Remote Control, feature flags, and diagnostics. Analytics services are blocked only in independent gateway mode, where the home page also lists each blocked service, domain, time, and count.
 
 **Verified exit** — Optional strict exit verification adds a 25th hard check, `claude-routing`. It needs a controlled gateway attestation service that you deploy yourself. Ordinary proxy rules and IP probes cannot prove the actual public exit on their own.
@@ -112,7 +116,7 @@ The app interface and the linked guides are in Chinese.
 
 - **One-Click Environment Repair**: Executed via the elevated Helper—flushes DNS cache, syncs timezone, disables IPv6 bindings strictly on leaking non-VPN NICs, repairs Clash Verge `Script.js` by mode (auto-detects proxy groups, preserves custom `main`, restarts & verifies `/rules`, rolls back on failure), cleans legacy `Merge.yaml`, and refreshes WFP policy.
 - **Read-Only Audits**: Device fingerprint audit (CJK fonts, GPU, resolution, virtualization markers), Claude Code CLI audit, and standalone proxy transport diagnostics (`diagnose-proxy`, zero client logs or state mutations, exit codes `0` / `1` / `2`).
-- **Ephemeral Isolated Browser**: Launches with extensions disabled and `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, wiping its temporary profile directory immediately upon window close.
+- **Ephemeral Isolated Browser**: Launches with extensions and non-proxied UDP disabled, opens the URL only after confirming that WebRTC exposes no local address, and wipes its temporary profile directory immediately upon window close.
 - **Redacted Logging & Diagnostic Bundle**: Persistent configuration in `%LOCALAPPDATA%\claude-damn\config.json`, 512 KiB rotating redacted logs (`logs\claude-damn.log`), and one-click `.zip` export stripped of IPs, API keys, and account secrets.
 
 ---
@@ -310,6 +314,8 @@ This section applies to normal mode. Independent gateway mode passes `--proxy-se
 | `gateway-status` / `gateway-flow` | Show gateway status or traffic data |
 | `gateway-stop` / `gateway-disable` | Stop forwarding but keep blocking, or turn the gateway off and return to normal mode |
 | `gateway-cli [on\|t3\|off\|status]` | Protect every standalone Claude CLI, protect only the T3 Code copy, turn protection off, or show status |
+| `gateway-browser [on\|off\|status]` | Send browser visits to Claude sites through the independent gateway, turn it off, or show status |
+| `browser [https://url]` | Open the dedicated Claude window, where every website goes through the independent gateway |
 | `claude [args...]` | Start the standalone Claude CLI once the independent gateway is ready, and return its exit code |
 | `live-audit [--t3]` | Audit live routes and telemetry. `--t3` checks only the TCP connections of the T3 Code copy |
 | `privacy-audit` / `domain-audit` | Check local telemetry and privacy settings, or test each Claude domain for reachability and exit |

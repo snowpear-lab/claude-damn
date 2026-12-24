@@ -20,7 +20,7 @@ if ($address.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
 $destination = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'claude-damn\Gateway'
 if (-not $PSCmdlet.ShouldProcess($destination, 'Install pinned sing-box and write gateway.json without changing routes')) { return }
 if ($ClaudeOnly) {
-    if ($Server -eq '127.0.0.1' -and $Port -eq 37429) { throw 'Port 37429 is reserved for the Claude gateway.' }
+    if ($Server -eq '127.0.0.1' -and $Port -in 37429, 37430, 37431) { throw "Port $Port is reserved for the Claude gateway." }
     [IO.Directory]::CreateDirectory($destination) | Out-Null
     $profile = @{ Server = $Server; Port = $Port; ForwardIpv6 = [bool]$ForwardIpv6 } | ConvertTo-Json
     [IO.File]::WriteAllText((Join-Path $destination 'gateway.json'), $profile, [Text.UTF8Encoding]::new($false))

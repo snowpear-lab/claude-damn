@@ -62,9 +62,18 @@ internal sealed class IndependentGateway : IDisposable
     private Guid _session = Guid.NewGuid();
     private readonly SemaphoreSlim _probing = new(1);
     private readonly Func<CancellationToken, Task<GatewayHealth>>? _testProbe;
-    private readonly GatewayRouteCheck? _checkRoute;
+    // Browsers have a check of their own. One refused website makes it look for the controller again, and that must not slow Claude.
+    private readonly GatewayRouteCheck? _checkRoute, _checkBrowser;
     private GatewayHealth _health;
     internal Func<ClaudeDamnConfig>? ReadExitPolicy { get; init; }
+    // Without a port the entrance is left out.
+    internal int BrowserPort
+    {
+        init => _browser = new(value, "浏览器", () => new(_upstream, _checkBrowser,
+            host => BrowserScript.Classify(ReadExitPolicy!(), host), Permit, value));
+    }
+    internal int WindowPort { init => _window = new(value, "专用窗口", () => new(_upstream, _checkBrowser, ClaudeWindow.Classify, Permit, value)); }
+    private readonly Entrance? _browser, _window;
     private CancellationTokenSource? _traffic;
     private bool _statusPending;
     private int _reconnects;
@@ -88,7 +97,9 @@ internal sealed class IndependentGateway : IDisposable
         _authorize = authorize;
         _testProbe = testProbe;
         if (testProbe == null) ReadExitPolicy = new ClaudeDamnConfigStore().Load;
-        _checkRoute = checkRoute ?? (testProbe == null ? ClashInspector.GatewayGuard(upstream) : null);
+        GatewayRouteCheck? Guard() => checkRoute ?? (testProbe == null ? ClashInspector.GatewayGuard(upstream) : null);
+        _checkRoute = Guard();
+        _checkBrowser = Guard();
         _health = new(false, "正在验证上游出口", Session: _session);
         _listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
         _listener.Start(128);
@@ -120,7 +131,8 @@ internal sealed class IndependentGateway : IDisposable
             if (!ClaudeGit.IsHttpsChild(owner, tree, roots)) return ClientKind.Denied;
             return cli ? ClientKind.CliGitHttps : ClientKind.GitHttps;
         }
-        var relay = new IndependentGateway(profile, Authorize, ClaudeDamnConfig.IndependentPort);
+        var relay = new IndependentGateway(profile, Authorize, ClaudeDamnConfig.IndependentPort)
+            { BrowserPort = ClaudeDamnConfig.BrowserPort, WindowPort = ClaudeDamnConfig.WindowPort };
         try
         {
             relay._permit = WfpNetworkPolicy.OpenGatewayPermit(install);
@@ -352,6 +364,7 @@ internal sealed class IndependentGateway : IDisposable
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
             while (await timer.WaitForNextTickAsync(token))
             {
+                FollowEntrances();
                 Guid session;
                 lock (_events)
                 {
@@ -368,6 +381,62 @@ internal sealed class IndependentGateway : IDisposable
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    /// <summary>The running session, or null while forwarding is paused.</summary>
+    private CancellationToken? Permit()
+    {
+        if (!RevalidateExit()) return null;
+        lock (_events) return _traffic?.Token;
+    }
+
+    // Also while forwarding is paused. The ordinary browsers' entrance follows its setting.
+    internal void FollowEntrances()
+    {
+        _browser?.Follow(ReadExitPolicy?.Invoke().GatewayBrowserEnabled == true);
+        _window?.Follow(true);
+    }
+
+    internal int? BrowserListenPort => _browser?.ListenPort;
+    internal int? WindowListenPort => _window?.ListenPort;
+
+    /// <summary>One browser entrance. Its port being taken must not stop the gateway.</summary>
+    private sealed class Entrance(int port, string name, Func<BrowserGateway> open) : IDisposable
+    {
+        private readonly object _gate = new();
+        private BrowserGateway? _current;
+        private string _error = "";
+        private bool _closed;
+
+        public int? ListenPort { get { lock (_gate) return _current?.Port; } }
+
+        public BrowserFlow Snapshot()
+        {
+            lock (_gate) return _current?.Snapshot() ?? new(false, 0, 0, 0, _error);
+        }
+
+        public void Follow(bool enabled)
+        {
+            lock (_gate)
+            {
+                if (enabled && _current?.Online == true) return;
+                _current?.Dispose();
+                _current = null;
+                _error = "";
+                if (!enabled || _closed) return;
+                try { _current = open(); }
+                catch (SocketException) { _error = $"端口 {port} 无法使用，{name}入口未打开。请检查占用该端口的程序。"; }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                _closed = true;
+                _current?.Dispose();
+            }
+        }
     }
 
     private void BlockRoute(Guid session, Exception error, GatewayEvent? failure = null)
@@ -600,7 +669,8 @@ internal sealed class IndependentGateway : IDisposable
                 $"{_upstream.Server}:{_upstream.Port}", HealthSnapshot(), _reconnects, _clientPorts.ToArray(), _lastFailure,
                 _cliPorts.ToArray(), _cliBlocked)
             {
-                TelemetryBlocks = _telemetryBlocks.Values.OrderByDescending(b => b.Last).ToArray()
+                TelemetryBlocks = _telemetryBlocks.Values.OrderByDescending(b => b.Last).ToArray(),
+                Browser = _browser?.Snapshot(), Window = _window?.Snapshot()
             };
     }
 
@@ -666,14 +736,14 @@ internal sealed class IndependentGateway : IDisposable
         finally { if (!token.IsCancellationRequested) Dispose(); }
     }
 
-    private static async Task<byte[]> ReadAsync(Stream stream, int count, CancellationToken token)
+    internal static async Task<byte[]> ReadAsync(Stream stream, int count, CancellationToken token)
     {
         var data = new byte[count];
         await stream.ReadExactlyAsync(data, token);
         return data;
     }
 
-    private static async Task<byte[]> AddressAsync(Stream stream, byte type, CancellationToken token)
+    internal static async Task<byte[]> AddressAsync(Stream stream, byte type, CancellationToken token)
     {
         if (type == 3)
         {
@@ -734,7 +804,7 @@ internal sealed class IndependentGateway : IDisposable
     }
 
     // Never put raw exception text, addresses or hostnames in the event stream.
-    private static string ConnectFailure(byte reply) => reply switch
+    internal static string ConnectFailure(byte reply) => reply switch
     {
         1 => "SOCKS5 上游返回一般错误",
         2 => "上游规则不允许连接该目标",
@@ -1018,6 +1088,8 @@ internal sealed class IndependentGateway : IDisposable
             _permit?.Dispose();
             _permit = null;
         }
+        _browser?.Dispose();
+        _window?.Dispose();
         _listener.Stop();
     }
 }

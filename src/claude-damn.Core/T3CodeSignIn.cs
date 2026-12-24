@@ -57,12 +57,17 @@ public static class T3CodeSignIn
             doc.RootElement.TryGetProperty("loggedIn", out var value) && value.ValueKind == JsonValueKind.False;
     }
 
-    /// <summary>Opens the sign-in in a console and the browser, and returns when it ends, whatever the result.</summary>
-    public static async Task RunAsync(T3Account account, bool disableTelemetry, CancellationToken token)
+    /// <summary>
+    /// Opens the sign-in in a console and the browser, and returns when it ends, whatever the result.
+    /// <paramref name="inWindow"/> asks the CLI to open the page in Claude's own window. One that ignores this uses the default browser.
+    /// </summary>
+    public static async Task RunAsync(T3Account account, bool disableTelemetry, bool inWindow, CancellationToken token)
     {
         // The browser normally hands the result back by itself. Otherwise the code is pasted into this
         // console, which also shows what was wrong with it.
-        using var process = Process.Start(CreateStartInfo(account, ["auth", "login", "--claudeai"], disableTelemetry))
+        var start = CreateStartInfo(account, ["auth", "login", "--claudeai"], disableTelemetry);
+        if (inWindow) start.Environment["BROWSER"] = ClaudeWindow.Opener;
+        using var process = Process.Start(start)
             ?? throw new InvalidOperationException("未能打开 Claude 登录窗口。");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(10));

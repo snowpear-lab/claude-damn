@@ -22,8 +22,8 @@ public record GatewayUpstream(string Server, int Port, bool ForwardIpv6 = false)
     public void ValidateIndependent()
     {
         Validate();
-        if (Server == "127.0.0.1" && Port == ClaudeDamnConfig.IndependentPort)
-            throw new ArgumentException("37429 是独立网关入口，不能作为上游。");
+        if (Server == "127.0.0.1" && ClaudeDamnConfig.IsGatewayPort(Port))
+            throw new ArgumentException($"{Port} 是独立网关入口，不能作为上游。");
     }
 
     // WebProxy can bypass loopback destinations. Every request from this client must
@@ -121,7 +121,7 @@ public sealed partial class ClashInspector
         foreach (var port in ports.Distinct())
         {
             token.ThrowIfCancellationRequested();
-            if (port is < 1 or > 65535 or ClaudeDamnConfig.IndependentPort) continue;
+            if (port is < 1 or > 65535 || ClaudeDamnConfig.IsGatewayPort(port)) continue;
             var candidate = new GatewayUpstream("127.0.0.1", port);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(1));

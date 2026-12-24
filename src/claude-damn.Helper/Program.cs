@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -29,7 +30,11 @@ internal static class Program
                 }
             }
 
-            return await dispatcher.RunCleanupAllAsync(statePath);
+            var result = await dispatcher.RunCleanupAllAsync(statePath);
+            // Without the gateway this script would keep browsers from opening Claude.
+            try { new BrowserRoute(new WindowsSystemProxy()).Remove(); }
+            catch (Win32Exception) { result = 1; }
+            return result;
         }
 
         using var instance = HelperInstance.TryRegister();

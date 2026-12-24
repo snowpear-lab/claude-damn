@@ -32,6 +32,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     private readonly DispatcherTimer _networkTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly DispatcherTimer _proofTimer = new(DispatcherPriority.Send);
     private readonly DispatcherTimer _gatewayHold = new(DispatcherPriority.Send);
+    private readonly DispatcherTimer _browserTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private readonly SemaphoreSlim _browserGate = new(1, 1);
+    private readonly BrowserRoute _browser;
     private long _gatewayHoldStarted;
     private bool _gatewayHoldExpired;
     private readonly Queue<NetworkEvent> _networkEvents = new();
@@ -72,6 +75,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         _logger = services.Logger;
         _accountManager = services.Accounts;
         _processMonitor = services.WatchSystem ? new WindowsClaudeProcessMonitor() : null;
+        _browser = new BrowserRoute(services.SystemProxy);
         State = new AppState();
 
         _config = _configStore.Load(out _configFingerprint);
@@ -104,6 +108,11 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             _gatewayHold.Stop();
             _gatewayHoldExpired = true;
             await RunCheckAsync(false);
+        };
+        // Clash can switch the system proxy on or off at any time.
+        _browserTimer.Tick += async (_, _) =>
+        {
+            if (!_exiting && !OperationInProgress) await SyncBrowserAsync();
         };
     }
 
@@ -184,6 +193,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
         StartNetworkEvents();
         _timer.Start();
+        if (_services.WatchSystem) _browserTimer.Start();
         await RunCheckAsync(true);
         await RefreshT3SignInAsync();
     }
@@ -205,6 +215,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         _networkTimer.Stop();
         _proofTimer.Stop();
         _gatewayHold.Stop();
+        _browserTimer.Stop();
         _networkChanges.Dispose();
         _networkCycle.Dispose();
         _processMonitor?.Dispose();

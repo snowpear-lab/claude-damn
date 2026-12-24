@@ -810,6 +810,7 @@ public static class DiagnosticsExporter
                 independent_gateway_enabled = config.IndependentGatewayEnabled,
                 gateway_cli_enabled = config.GatewayCliEnabled,
                 gateway_t3_only = config.GatewayT3Only,
+                gateway_browser_enabled = config.GatewayBrowserEnabled,
                 claude_routing_enabled = config.ClaudeRoutingEnabled,
                 routing_key_configured = !string.IsNullOrWhiteSpace(config.RoutingGatewayPublicKey),
                 expected_locale = config.ExpectedLocale,

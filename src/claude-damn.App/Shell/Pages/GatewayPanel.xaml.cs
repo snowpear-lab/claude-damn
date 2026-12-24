@@ -100,6 +100,12 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
     public string Upstream { get; init; } = "";
     public string HealthText { get; init; } = "";
     public string PathCheck { get; init; } = "";
+    public string Browser { get; init; } = "";
+    public Tone BrowserTone { get; init; }
+    public bool ShowBrowser => Browser.Length > 0;
+    public string Window { get; init; } = "";
+    public Tone WindowTone { get; init; }
+    public bool ShowWindow => Window.Length > 0;
     public string ClientName { get; init; } = "Claude";
     public bool AllBlocked { get; init; }
     public double? Upload { get; init; }
@@ -144,7 +150,8 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
     }
 
     public static FlowView Compose(ClaudeDamnConfig config, ClaudeDamnReport? report, GatewayFlow? flow,
-        GatewayFlow? previous, BlockNotice? trip = null, BlockNotice? cliTrip = null)
+        GatewayFlow? previous, BlockNotice? trip = null, BlockNotice? cliTrip = null,
+        BrowserRouteState browser = BrowserRouteState.Off)
     {
         var independent = config.IndependentGatewayEnabled;
         var dual = config.ProtectCli;
@@ -253,6 +260,13 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             !config.ManagedGatewayEnabled, independent && flow == null)
         {
             Telemetry = TelemetryView.Compose(config, report, flow),
+            Browser = independent && config.GatewayBrowserEnabled && browser != BrowserRouteState.Off
+                ? BrowserRoute.Describe(browser, flow) : "",
+            BrowserTone = browser == BrowserRouteState.Applied && flow is { Browser: { Listening: true, Error: "" }, Health.Ready: true }
+                ? Tone.Ok : Tone.Warn,
+            Window = independent ? ClaudeWindow.Describe(config, flow) : "",
+            WindowTone = ClaudeWindow.Issue(config, flow) == null && flow!.Window!.Error.Length == 0
+                ? flow.Window.Active > 0 ? Tone.Ok : Tone.Neutral : Tone.Warn,
             Independent = independent,
             AllBlocked = blocked,
             ClientName = dual ? "Desktop + CLI" : "Claude",
@@ -312,7 +326,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
                     catch (Exception) { /* No sample is distinct from an idle relay. */ }
                 }
                 if (poll.IsCancellationRequested) break;
-                var view = FlowView.Compose(state.Config, state.Presented, sample, _previous, state.Trip, state.CliTrip);
+                var view = FlowView.Compose(state.Config, state.Presented, sample, _previous, state.Trip, state.CliTrip, state.BrowserRoute);
                 if (view.Upload is { } up && view.Download is { } down)
                 {
                     _rates.Enqueue((up, down));
@@ -355,6 +369,11 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
     {
         if (DataContext is StatusViewModel vm && Card.DataContext is FlowView view)
             await vm.Coordinator.ChangeIndependentAsync(!vm.Coordinator.State.Config.IndependentGatewayEnabled || view.Retry);
+    }
+
+    private async void OpenClaudeWindow(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is StatusViewModel vm) await vm.Coordinator.OpenClaudeWindowAsync();
     }
 
     private void ToggleSetup(object sender, RoutedEventArgs args)
@@ -411,8 +430,9 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         var idle = !_detecting && !state.IsBusy && !state.Exiting;
         Configure.Content = Setup.IsVisible ? "收起配置" : "配置上游";
         Switch.IsEnabled = idle && !Setup.IsVisible;
-        Disable.IsEnabled = Configure.IsEnabled = CheckTelemetry.IsEnabled = idle;
-        ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = CliSwitch.IsEnabled = idle;
+        Disable.IsEnabled = Configure.IsEnabled = CheckTelemetry.IsEnabled = OpenWindow.IsEnabled = idle;
+        ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = CliSwitch.IsEnabled = BrowserSwitch.IsEnabled = idle;
+        BrowserSwitch.IsChecked = state.Config.GatewayBrowserEnabled;
         var selected = state.Config.CliScope != GatewayCliScope.Off;
         CliSwitch.IsChecked = selected;
         CliScopeTitle.Text = state.Config.CliScope switch
@@ -437,6 +457,16 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         await change;
         UpdateActions(coordinator.State);
         if (CliProxy.IsVisible) RevealCliSetup();
+    }
+
+    private async void ToggleBrowser(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is not StatusViewModel vm) return;
+        var coordinator = vm.Coordinator;
+        var change = coordinator.ChangeGatewayBrowserAsync(!coordinator.State.Config.GatewayBrowserEnabled);
+        UpdateActions(coordinator.State);
+        await change;
+        UpdateActions(coordinator.State);
     }
 
     private async void DetectPort(object sender, RoutedEventArgs args)

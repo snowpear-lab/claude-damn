@@ -113,7 +113,8 @@ internal sealed partial class ProtectionCoordinator
             }
             if (!_prompt.Confirm(enable ? "启用 Claude 独立网关" : "停用 Claude 独立网关",
                 enable ? notice + "只允许 Claude 访问本机专用 TCP 端口。UDP、QUIC、其他回环和直连将被阻断。独立模式采用专用检查，不执行原 TUN 体检。是否继续？"
-                    : "停用会移除 Claude 的 WFP 出站锁。请在恢复原 VPN 后重新绑定 WFP，再启动 Claude。是否继续？",
+                    : "停用会移除 Claude 的 WFP 出站锁。请在恢复原 VPN 后重新绑定 WFP，再启动 Claude。" +
+                        (_config.GatewayBrowserEnabled ? "浏览器会改回原来的代理设置。" : "") + "是否继续？",
                 action: enable ? "启用网关" : "停用网关")) return false;
             void CheckConfig()
             {
@@ -156,6 +157,7 @@ internal sealed partial class ProtectionCoordinator
                 }
             }
             finally { _checkGate.Release(); }
+            await SyncBrowserAsync(waitForEntrance: enable && result.Success);
             await RunCheckAsync(true);
             if (!result.Success) throw new InvalidOperationException(result.Detail);
             return true;
@@ -191,6 +193,83 @@ internal sealed partial class ProtectionCoordinator
         }
         catch (Exception ex) { _prompt.Alert("Claude CLI 设置未更改", ex.Message); }
     });
+
+    public Task<bool> ChangeGatewayBrowserAsync(bool enable) => RunExclusiveAsync("正在检查浏览器接入…", async () =>
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            var before = _configFingerprint;
+            if (enable && _config.IndependentGatewayEnabled)
+            {
+                var helper = await _helper.EnsureStartedAsync();
+                if (!helper.Success) throw new InvalidOperationException(helper.Detail);
+                if (await ReadFlowAsync(_checkCancellation.Token) is { Browser: null })
+                    throw new InvalidOperationException(BrowserRoute.UpdateHelper);
+            }
+            if (!_prompt.Confirm(enable ? "让浏览器访问 Claude 时走独立网关" : "取消浏览器走独立网关",
+                enable ? "将在 Windows 代理设置中写入一个脚本，让浏览器把 Claude 相关域名交给独立网关，其他网站照常访问。\n\n" +
+                    "网关未运行或暂停转发时，浏览器打不开 Claude 网页，不会改走直连。暂停转发期间，Stripe、Cloudflare 验证、Google 登录等共用域名也打不开。\n\n" +
+                    "Clash 的系统代理开启时，浏览器仍走系统代理。Firefox 需要在网络设置中选择「使用系统代理设置」。是否继续？"
+                    : "关闭后，浏览器按原来的代理设置访问 Claude。如果没有开启 TUN 或系统代理，Claude 网站会看到你的真实 IP。是否继续？",
+                action: enable ? "启用" : "关闭")) return;
+            if (!await EnterCheckAsync()) return;
+            try
+            {
+                if (_exiting || _allowExit || before != _configFingerprint || !_configStore.IsCurrent(before))
+                    throw new InvalidOperationException("配置已改变或程序正在退出，已取消切换。");
+                _configStore.Save(_config with { GatewayBrowserEnabled = enable }, true);
+                SyncExternalConfigIfChanged();
+            }
+            finally { _checkGate.Release(); }
+            await SyncBrowserAsync(waitForEntrance: enable);
+            if (_config.IndependentGatewayEnabled) await RunCheckAsync(true);
+            else State.StatusLine = enable ? "已选择浏览器接入，启用独立网关后生效" : "已取消浏览器接入";
+        }
+        catch (Exception ex) { _prompt.Alert("浏览器接入设置未更改", ex.Message); }
+    });
+
+    /// <summary>Opens Claude's own window, and only while the gateway can carry it.</summary>
+    public Task<bool> OpenClaudeWindowAsync() => RunExclusiveAsync("正在检查专用窗口的线路…", async () =>
+    {
+        var status = "专用窗口未打开";
+        try
+        {
+            SyncExternalConfigIfChanged();
+            var flow = await ReadFlowAsync(_checkCancellation.Token);
+            if (ClaudeWindow.Issue(_config, flow) is { } issue) throw new InvalidOperationException(issue);
+            if (await ClaudeWindow.RouteNoticeAsync(_services.GuardWindow(flow!), _checkCancellation.Token) is { } notice &&
+                !_prompt.Confirm("部分登录域名会被拒绝", notice + "\n\n仍要打开专用窗口吗？", action: "仍然打开")) return;
+            _services.OpenWindow(ClaudeWindow.Home, _config, _lastReport?.Network.ExpectedLocale);
+            status = "已打开 Claude 专用窗口";
+        }
+        catch (Exception ex) { _prompt.Alert(status, ex.Message); }
+        finally { State.StatusLine = status; }
+    });
+
+    /// <summary>Brings the Windows proxy script in line with the setting and the gateway.</summary>
+    internal async Task SyncBrowserAsync(bool waitForEntrance = false)
+    {
+        await _browserGate.WaitAsync();
+        try
+        {
+            // The helper opens its entrance within a second of the change.
+            for (var tries = waitForEntrance ? 6 : 0; ; tries--)
+            {
+                GatewayFlow? flow = null;
+                if (_config.GatewayBrowserEnabled)
+                {
+                    try { flow = await ReadFlowAsync(CancellationToken.None); }
+                    catch (Exception) { /* Without an answer the setting stays as it is. */ }
+                }
+                var config = _config;
+                State.BrowserRoute = await Task.Run(() => _browser.Sync(config, flow));
+                if (tries <= 0 || flow == null || State.BrowserRoute != BrowserRouteState.Waiting) return;
+                await Task.Delay(500);
+            }
+        }
+        finally { _browserGate.Release(); }
+    }
 
     private async Task CheckCliSupportAsync(bool t3Only)
     {
@@ -304,21 +383,35 @@ internal sealed partial class ProtectionCoordinator
     private async Task<bool> SignInT3Async(bool confirmed)
     {
         var accounts = await ReadT3SignInAsync();
-        if (accounts.Count == 0 || !confirmed && !_prompt.Choose("登录 Claude 账号",
+        if (accounts.Count == 0) return false;
+        var inWindow = await CanSignInInWindowAsync();
+        if (!confirmed && !_prompt.Choose("登录 Claude 账号",
             $"T3 Code 的 Claude 提供方还没有登录：{string.Join("、", accounts.Select(a => a.Name))}。\n\n" +
             "点击「登录」会打开 Claude 官方登录窗口和浏览器。在网页中授权后会自动完成，随后打开 T3 Code。\n\n" +
+            (inWindow ? "网页会优先在 Claude 专用窗口打开。如果打开的是默认浏览器，可把网址复制到专用窗口继续。\n\n" : "") +
             "如果网页要求粘贴授权码，请把完整内容粘贴到登录窗口。不使用的提供方可在 T3 Code 中停用。",
             "登录", "暂不登录")) return false;
         var sw = Stopwatch.StartNew();
         foreach (var account in accounts)
         {
             State.CurrentOperation = State.StatusLine = $"请在浏览器中完成 {account.Name} 的 Claude 授权，关闭登录窗口可取消…";
-            await _services.SignInT3(account, _config.DisableCliTelemetry, _checkCancellation.Token);
+            await _services.SignInT3(account, _config.DisableCliTelemetry, inWindow, _checkCancellation.Token);
         }
         await ReadT3SignInAsync();
         _logger.LogAction("sign-in-t3", State.T3SignedOut == true ? "incomplete" : "ok", sw.ElapsedMilliseconds,
             enabled: _config.LoggingEnabled);
         return true;
+    }
+
+    // Without it the sign-in opens in the default browser, as it does for the CLI itself.
+    private async Task<bool> CanSignInInWindowAsync()
+    {
+        try
+        {
+            return await ClaudeWindow.CanSignInAsync(_config, await ReadFlowAsync(_checkCancellation.Token),
+                _services.GuardWindow, _checkCancellation.Token);
+        }
+        catch (Exception) { return false; }
     }
 
     private async Task<IReadOnlyList<T3Account>> ReadT3SignInAsync()
@@ -897,7 +990,8 @@ internal sealed partial class ProtectionCoordinator
                     IndependentGatewayEnabled = latestDisk.IndependentGatewayEnabled,
                     ManagedGatewayEnabled = latestDisk.ManagedGatewayEnabled,
                     GatewayCliEnabled = latestDisk.GatewayCliEnabled,
-                    GatewayT3Only = latestDisk.GatewayT3Only
+                    GatewayT3Only = latestDisk.GatewayT3Only,
+                    GatewayBrowserEnabled = latestDisk.GatewayBrowserEnabled
                 }, throwOnError: true)
                 : SettingsService.MergeUiEditsOverLatestConfig(uiBaseline, latestDisk, uiCandidate);
 

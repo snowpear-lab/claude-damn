@@ -22,6 +22,9 @@ public sealed class ClaudeDamnCliContext
     public Func<IReadOnlyList<string>> FindClaudeCli { get; init; } = ClaudeCliLauncher.InstalledPaths;
     public Func<bool, bool, IReadOnlyList<string>> CheckT3Providers { get; init; } = T3CodeLauncher.CheckProviders;
     public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
+    public ISystemProxy SystemProxy { get; init; } = new WindowsSystemProxy();
+    public Func<GatewayFlow, GatewayRouteCheck?> GuardWindow { get; init; } = ClaudeWindow.Guard;
+    public Action<Uri, ClaudeDamnConfig> OpenWindow { get; init; } = (url, config) => ClaudeWindow.Open(url, config);
     internal Func<System.Diagnostics.ProcessStartInfo, CancellationToken, Task<int>> RunClaude { get; init; } = ClaudeCliLauncher.RunAsync;
 }
 
@@ -31,6 +34,14 @@ public sealed class ClaudeDamnCliContext
 /// </summary>
 public static class ClaudeDamnCliRunner
 {
+    private static async Task<GatewayFlow?> ReadFlowAsync(ClaudeDamnCliContext ctx, ClaudeDamnConfig config, CancellationToken token)
+    {
+        if (!config.IndependentGatewayEnabled) return null;
+        var reply = await ctx.SendHelper("gateway-flow", token);
+        return reply.TryGetProperty("flow", out var value) && value.ValueKind == JsonValueKind.Object
+            ? value.Deserialize<GatewayFlow>() : null;
+    }
+
     private static bool CliGatewayReady(JsonElement reply, ClaudeDamnConfig config)
     {
         if (!reply.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True ||
@@ -56,6 +67,8 @@ public static class ClaudeDamnCliRunner
             return 1;
         }
 
+        // Tools that let the user choose a browser start it with nothing but the link.
+        if (args is [var link] && link.Trim().Trim('"').StartsWith("https://", StringComparison.OrdinalIgnoreCase)) args = ["browser", link];
         var command = args[0].Trim().ToLowerInvariant();
         if (command is "-h" or "--help" or "help")
         {
@@ -167,6 +180,7 @@ public static class ClaudeDamnCliRunner
                         if (!ctx.ConfigStore.IsCurrent(configFingerprint))
                             throw new InvalidOperationException("配置已变更，未写回停用状态，请重试");
                         ctx.ConfigStore.Save(config with { ManagedGatewayEnabled = false, IndependentGatewayEnabled = false }, preserveExistingApiKeyIfEmpty: true);
+                        if (config.GatewayBrowserEnabled) new BrowserRoute(ctx.SystemProxy).Remove();
                     }
                     ctx.Out.WriteLine(response.GetRawText());
                     exitCode = ok ? 0 : 1;
@@ -238,6 +252,47 @@ public static class ClaudeDamnCliRunner
                     if (config.GatewayCliEnabled) ctx.Out.WriteLine(ClaudeCliLauncher.EnableNotice(ctx.UsesLocalApi(), config.DisableCliTelemetry));
                     break;
                 }
+                case "gateway-browser":
+                {
+                    var action = args.Length == 1 ? "status" : args[1].Trim().ToLowerInvariant();
+                    if (args.Length > 2 || action is not ("on" or "off" or "status"))
+                        throw new ArgumentException("用法: gateway-browser [on|off|status]");
+                    var route = new BrowserRoute(ctx.SystemProxy);
+                    if (action == "on" && await ReadFlowAsync(ctx, config, cancellationToken) is { Browser: null })
+                        throw new InvalidOperationException(BrowserRoute.UpdateHelper);
+                    if (action != "status")
+                    {
+                        if (!ctx.ConfigStore.IsCurrent(configFingerprint))
+                            throw new InvalidOperationException("配置不可读或已变更，请重试");
+                        config = config with { GatewayBrowserEnabled = action == "on" };
+                        ctx.ConfigStore.Save(config, preserveExistingApiKeyIfEmpty: true);
+                    }
+                    ctx.Out.WriteLine($"浏览器访问 Claude 走网关：{(config.GatewayBrowserEnabled ? "已启用" : "未启用")}" +
+                        (config is { GatewayBrowserEnabled: true, IndependentGatewayEnabled: false } ? "，将在启用独立网关后生效" : ""));
+                    var flow = await ReadFlowAsync(ctx, config, cancellationToken);
+                    var state = route.Sync(config, flow);
+                    // The helper opens the entrance within a second of the change.
+                    for (var tries = 0; action == "on" && flow != null && state == BrowserRouteState.Waiting && tries < 6; tries++)
+                    {
+                        await Task.Delay(500, cancellationToken);
+                        flow = await ReadFlowAsync(ctx, config, cancellationToken);
+                        state = route.Sync(config, flow);
+                    }
+                    if (config.GatewayBrowserEnabled) ctx.Out.WriteLine(BrowserRoute.Describe(state, flow));
+                    if (action == "on" && config.IndependentGatewayEnabled && state != BrowserRouteState.Applied) exitCode = 1;
+                    break;
+                }
+                case "browser":
+                {
+                    if (args.Length > 2) throw new ArgumentException("用法: browser [https://网址]");
+                    var url = args.Length == 2 ? ClaudeWindow.Parse(args[1]) : ClaudeWindow.Home;
+                    var flow = await ReadFlowAsync(ctx, config, cancellationToken);
+                    if (ClaudeWindow.Issue(config, flow) is { } issue) throw new InvalidOperationException(issue);
+                    if (await ClaudeWindow.RouteNoticeAsync(ctx.GuardWindow(flow!), cancellationToken) is { } notice) ctx.Error.WriteLine(notice);
+                    ctx.OpenWindow(url, config);
+                    ctx.Out.WriteLine("已打开 Claude 专用窗口，窗口内的所有网站都走独立网关。");
+                    break;
+                }
                 case "claude":
                 {
                     if (config.GatewayT3Only)
@@ -256,7 +311,11 @@ public static class ClaudeDamnCliRunner
                     if (!CliGatewayReady(gateway, config) ||
                         ctx.StateStore.Load().CliBlocked || !ctx.ConfigStore.IsCurrent(configFingerprint))
                         throw new InvalidOperationException("CLI 已阻断，或网关出口与设置未通过复核。请在首页检查后再启动。");
-                    exitCode = await ctx.RunClaude(ClaudeCliLauncher.CreateStartInfo(executable, args[1..], config.DisableCliTelemetry), cancellationToken);
+                    var start = ClaudeCliLauncher.CreateStartInfo(executable, args[1..], config.DisableCliTelemetry);
+                    if (args is [_, "auth", "login", ..] && await ClaudeWindow.CanSignInAsync(config,
+                        await ReadFlowAsync(ctx, config, cancellationToken), ctx.GuardWindow, cancellationToken))
+                        start.Environment["BROWSER"] = ClaudeWindow.Opener;
+                    exitCode = await ctx.RunClaude(start, cancellationToken);
                     break;
                 }
                 case "wfp-loopback-test":
@@ -657,6 +716,7 @@ public static class ClaudeDamnCliRunner
                         ["independentGatewayEnabled"] = config.IndependentGatewayEnabled,
                         ["gatewayCliEnabled"] = config.GatewayCliEnabled,
                         ["gatewayT3Only"] = config.GatewayT3Only,
+                        ["gatewayBrowserEnabled"] = config.GatewayBrowserEnabled,
                         ["wfpAllowLoopback"] = config.WfpAllowLoopback,
                         ["tcpOnlyEnabled"] = config.TcpOnlyEnabled,
                         ["blockDesktopTelemetry"] = config.BlockDesktopTelemetry,
@@ -1066,6 +1126,8 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  live-audit [--t3] | disconnect-test | wfp-loopback-test");
         sb.AppendLine("  gateway-start --claude-only | gateway-start --system-tun (系统路由与 DNS) | gateway-status | gateway-flow | gateway-stop | gateway-disable");
         sb.AppendLine("  gateway-cli [on|t3|off|status] | claude [参数...]   (on 接入全部独立 CLI，t3 仅保护 T3 Code 专用程序)");
+        sb.AppendLine("  gateway-browser [on|off|status]   (浏览器访问 Claude 相关域名时走独立网关)");
+        sb.AppendLine("  browser [https://网址]   (打开 Claude 专用窗口，窗口内的所有网站都走独立网关)");
         sb.AppendLine("  network-history [1|7|30]");
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");

@@ -19,6 +19,7 @@ internal sealed partial class AppState : ObservableObject
     [ObservableProperty] private BlockNotice? _trip;
     [ObservableProperty] private BlockNotice? _cliTrip;
     [ObservableProperty] private bool _gatewayWaiting;
+    [ObservableProperty] private BrowserRouteState _browserRoute;
 
     /// <summary>True when a dedicated Claude account in T3 Code is signed out; null until the CLI was asked.</summary>
     [ObservableProperty] private bool? _t3SignedOut;

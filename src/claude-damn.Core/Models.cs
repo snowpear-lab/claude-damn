@@ -501,7 +501,8 @@ public sealed record ClaudeDamnConfig(
     IReadOnlyList<string>? ExitIpAllowlist = null,
     bool BlockGatewayAnalytics = false,
     bool DisableCliTelemetry = false,
-    bool GatewayT3Only = false)
+    bool GatewayT3Only = false,
+    bool GatewayBrowserEnabled = false)
 {
     // Keep the legacy all-installations switch off in T3-only mode. An old helper
     // must never mistake that selection for permission to take over the terminal.
@@ -513,6 +514,11 @@ public sealed record ClaudeDamnConfig(
     };
     [JsonIgnore] public bool RequiresGatewayTelemetry => BlockDesktopTelemetry || BlockGatewayAnalytics;
     public const int IndependentPort = 37429;
+    // A port of its own: Claude's processes cannot reach it, and browsers cannot use theirs.
+    public const int BrowserPort = 37430;
+    // The window of its own for Claude. Here every site is forwarded.
+    public const int WindowPort = 37431;
+    public static bool IsGatewayPort(int port) => port is IndependentPort or BrowserPort or WindowPort;
     [JsonIgnore] public bool RefreshReputation { get; init; }
     [JsonIgnore] public bool ProtectCli => IndependentGatewayEnabled && CliScope != GatewayCliScope.Off;
     public const string GatewayAdapter = "claude-damn-tun";

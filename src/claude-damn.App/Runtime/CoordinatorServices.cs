@@ -64,13 +64,17 @@ internal sealed class CoordinatorServices
     public Func<Task> PrepareT3Copy { get; init; } = T3CodeSetup.PrepareCopyAsync;
     public Action<bool, bool> ConfigureT3Code { get; init; } = T3CodeSetup.Configure;
     public Func<bool, CancellationToken, Task<IReadOnlyList<T3Account>>> FindSignedOutT3 { get; init; } = T3CodeSignIn.SignedOutAsync;
-    public Func<T3Account, bool, CancellationToken, Task> SignInT3 { get; init; } = T3CodeSignIn.RunAsync;
+    /// <summary>Account, telemetry off, and whether to use Claude's own window.</summary>
+    public Func<T3Account, bool, bool, CancellationToken, Task> SignInT3 { get; init; } = T3CodeSignIn.RunAsync;
     public Action<string> StartT3Code { get; init; } = T3CodeLauncher.Start;
+    public ISystemProxy SystemProxy { get; init; } = new WindowsSystemProxy();
+    public Func<GatewayFlow, GatewayRouteCheck?> GuardWindow { get; init; } = ClaudeWindow.Guard;
+    public Action<Uri, ClaudeDamnConfig, string?> OpenWindow { get; init; } = ClaudeWindow.Open;
 
     /// <summary>How long a gateway paused by an upstream outage may recover before Claude is closed.</summary>
     public TimeSpan GatewayGrace { get; init; } = TimeSpan.FromSeconds(20);
 
-    /// <summary>Watches Claude processes and network changes. Off in tests.</summary>
+    /// <summary>Watches Claude processes, network changes and the Windows proxy setting. Off in tests.</summary>
     public bool WatchSystem { get; init; } = true;
 
     /// <summary>Checks GitHub for an update once the window is up. Off in tests and previews.</summary>

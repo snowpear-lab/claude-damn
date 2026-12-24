@@ -17,7 +17,16 @@ public sealed record GatewayFlow(Guid Session, DateTimeOffset At, long Attempts,
 
     // Null when the assistant only reports totals.
     public IReadOnlyList<TelemetryBlock>? TelemetryBlocks { get; init; }
+
+    // Null when the assistant predates the browser entrance.
+    public BrowserFlow? Browser { get; init; }
+
+    // Null when the assistant predates the window of its own for Claude.
+    public BrowserFlow? Window { get; init; }
 }
+
+/// <summary>One browser entrance. <c>Error</c> is why it is closed, or why the last site could not be reached.</summary>
+public sealed record BrowserFlow(bool Listening, int Active, long Connected, long Refused, string Error = "");
 
 /// <summary>Refused requests to one known telemetry host during this gateway session. Shown on screen, never logged.</summary>
 public sealed record TelemetryBlock(TelemetryTarget Service, string Host, int Port, bool Cli, long Count,

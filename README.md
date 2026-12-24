@@ -69,6 +69,10 @@
 
 **T3 Code 自动配置**　首次从首页启动 T3 Code 时，确认后会自动配置 Claude 提供方的代理和相关设置。使用专用程序且账号未登录时，还会打开 Claude 官方登录，在浏览器中授权后自动打开 T3 Code。
 
+**浏览器访问 Claude**　在「流量路径 → 配置上游」打开「浏览器访问 Claude」后，浏览器打开 Claude 网页、登录页和付款页时也走独立网关，其他网站照常访问，不需要开启 TUN 或系统代理。此功能会写入一个 Windows 代理脚本，默认关闭。网关未运行时 Claude 网页打不开，不会改走直连。Clash 开启系统代理后，以系统代理为准。
+
+**Claude 专用窗口**　在「流量路径」点击「打开窗口」，会用已安装的 Chrome 或 Edge 打开一个单独的窗口，用来登录和使用 Claude。窗口里的所有网站都走独立网关，Claude 启用新域名也不会直连。登录状态单独保存，不影响平时用的浏览器。网关未运行时窗口无法联网。建议把 Clash 切换到全局模式，规则模式下部分登录页可能被拒绝。
+
 **遥测拦截**　「设置」中的一个开关管理桌面崩溃上报、分析服务和 Claude CLI 上报，默认关闭。独立网关模式下，可在首页查看被拦截的服务、域名、时间和次数。各模式的范围见[线路、遥测与断线验证](#线路遥测与断线验证)。
 
 **指定出口验证**　可选的 Claude 分流与指定出口验证会在原有 24 项检查上增加 `claude-routing` 硬检查。可先在「设置」点击「预检当前设置」只读预检，不需要保存。通过严格检查需要自行部署受控网关证明服务，普通代理规则和通用 IP 探针无法单独证明实际公网出口。
@@ -109,7 +113,7 @@
 
 - **一键修复环境**（普通模式）：经由已提权的管理员助手完成 DNS 缓存刷新、时区同步、仅针对泄漏非 VPN 网卡禁用 IPv6 绑定、按 Clash 模式修复 Clash Verge `Script.js`（自动识别代理组、保留已有 `main`、重启并校验 `/rules`、失败自动回滚）及清理旧 `Merge.yaml`、刷新 WFP 策略。
 - **只读体检工具**：设备指纹体检（中文字体/GPU/分辨率/虚拟化特征）、Claude Code CLI 体检、独立代理传输诊断（`diagnose-proxy`，支持 URL 或私有 JSON `--config`，不写客户端日志、不创账号状态，退出码 `0`/`1`/`2`）。
-- **一次性安全隔离浏览器**：强制禁用扩展与非代理 UDP（`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`），关闭窗口自动销毁临时配置目录。
+- **一次性安全隔离浏览器**：强制禁用扩展与非代理 UDP，确认网页无法通过 WebRTC 看到本机地址后才打开网址，关闭窗口自动销毁临时配置目录。
 - **持久化配置与脱敏诊断包** 结构化网络历史仅含时间和事件类型。诊断 ZIP 包含 `network-events.log`。本机回退快照 `config.json.previous` 去除了 IP 信誉 API Key，仍含目标 IP 和域名，不随诊断包导出。
 
 ---
@@ -337,6 +341,8 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `gateway-status` / `gateway-flow` | 查看网关状态或流量数据 |
 | `gateway-stop` / `gateway-disable` | 停止转发并保留阻断，或停用网关并恢复普通模式 |
 | `gateway-cli [on\|t3\|off\|status]` | 接入全部独立 CLI、只接入 T3 Code 专用程序、关闭或查看状态 |
+| `gateway-browser [on\|off\|status]` | 让浏览器访问 Claude 相关域名时走独立网关、关闭或查看状态 |
+| `browser [https://url]` | 打开 Claude 专用窗口，窗口内的所有网站都走独立网关 |
 | `live-audit [--t3]` | 核对实时线路与遥测。`--t3` 只核对 T3 Code 专用程序的 TCP 连接，仅 Desktop 在线时不通过 |
 | `privacy-audit` / `domain-audit` | 检查本机遥测与隐私设置，或逐个检查 Claude 域名的可达性和出口 |
 | `disconnect-test` / `wfp-loopback-test` | 离线模拟断线决策，或用临时规则自测 WFP 阻断 |

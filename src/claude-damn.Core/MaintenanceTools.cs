@@ -329,17 +329,12 @@ public static class SafeBrowserLauncher
             return new LaunchResult(false, "代理或 TUN 网卡未就绪，已拒绝打开隔离浏览器以防真实 IP 直连");
         }
 
-        var browserPath = FindChromiumBrowser();
+        var browserPath = InstalledBrowsers().FirstOrDefault();
         if (browserPath is null)
         {
             return new LaunchResult(false, "未找到 Chrome / Edge / Brave / Chromium 可执行文件");
         }
 
-        var locale = !string.IsNullOrWhiteSpace(config.ExpectedLocale)
-            ? config.ExpectedLocale
-            : !string.IsNullOrWhiteSpace(latestNetwork?.ExpectedLocale)
-                ? latestNetwork.ExpectedLocale
-                : "en-US";
         var profileDir = Path.Combine(Path.GetTempPath(), "cdg-safe-browser-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -349,14 +344,8 @@ public static class SafeBrowserLauncher
                 FileName = browserPath,
                 UseShellExecute = false
             };
-            psi.ArgumentList.Add($"--user-data-dir={profileDir}");
-            psi.ArgumentList.Add("--no-first-run");
-            psi.ArgumentList.Add("--no-default-browser-check");
-            psi.ArgumentList.Add("--disable-sync");
-            psi.ArgumentList.Add("--disable-extensions");
-            psi.ArgumentList.Add("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
-            psi.ArgumentList.Add($"--lang={locale.Replace('_', '-')}");
-            psi.ArgumentList.Add(parsed.AbsoluteUri);
+            foreach (var argument in Arguments(profileDir, config, latestNetwork?.ExpectedLocale)) psi.ArgumentList.Add(argument);
+            psi.ArgumentList.Add(ClaudeWindow.StartPage(parsed, viaGateway: false));
 
             var process = Process.Start(psi);
             if (process is null)
@@ -394,7 +383,20 @@ public static class SafeBrowserLauncher
         }
     }
 
-    private static string? FindChromiumBrowser()
+    internal static IEnumerable<string> Arguments(string profile, ClaudeDamnConfig config, string? detectedLocale)
+    {
+        var locale = !string.IsNullOrWhiteSpace(config.ExpectedLocale) ? config.ExpectedLocale
+            : !string.IsNullOrWhiteSpace(detectedLocale) ? detectedLocale : "en-US";
+        const string proxiedOnly = "webrtc-ip-handling-policy=disable_non_proxied_udp";
+        return
+        [
+            $"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions",
+            // Current versions know only the first name. The second is for older ones.
+            "--" + proxiedOnly, "--force-" + proxiedOnly, $"--lang={locale.Replace('_', '-')}"
+        ];
+    }
+
+    internal static IReadOnlyList<string> InstalledBrowsers()
     {
         var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
@@ -411,7 +413,7 @@ public static class SafeBrowserLauncher
             Path.Combine(local, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
             Path.Combine(local, "Chromium", "Application", "chrome.exe")
         };
-        return candidates.FirstOrDefault(File.Exists);
+        return candidates.Where(File.Exists).ToArray();
     }
 
     private static void TryDeleteDirectory(string path)
