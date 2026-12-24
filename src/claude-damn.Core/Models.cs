@@ -85,6 +85,7 @@ public static class ClaudeDamnCheckIds
     public const string Timezone = "timezone";
     public const string Locale = "locale";
     public const string Dns = "dns";
+    public const string DnsLeak = "dns-leak";
     public const string Ipv6 = "ipv6";
     public const string WebRtc = "webrtc";
     public const string LiveRoutes = "live-routes";
@@ -113,6 +114,7 @@ public static class ClaudeDamnCheckIds
         Timezone,
         Locale,
         Dns,
+        DnsLeak,
         WebRtc,
         ClashRules,
         ClientLanguage,
@@ -139,6 +141,7 @@ public static class ClaudeDamnCheckIds
             [Timezone] = "时区一致性",
             [Locale] = "系统地区 Locale",
             [Dns] = "DNS 隧道验证",
+            [DnsLeak] = "DNS 泄露（独立网关）",
             [WebRtc] = "WebRTC 泄露（STUN + ICE）",
             [ClashRules] = "Clash 置顶路由",
             [ClientLanguage] = "Claude 客户端语言",

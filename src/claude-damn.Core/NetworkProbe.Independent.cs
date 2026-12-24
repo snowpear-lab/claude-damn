@@ -253,6 +253,8 @@ public sealed partial class WindowsEnvironmentProbe
             : observations[ClaudeDamnCheckIds.WfpPolicy];
         if (!config.IsCheckDisabled(ClaudeDamnCheckIds.Dns) && health is { Ready: true, Domain: { } domain })
             observations[ClaudeDamnCheckIds.Dns] = new(domain.Responded, domain.CheckedAt, domain.Error, IsCached: !full);
+        if (health is { Ready: true, Dns: { } dns })
+            observations[ClaudeDamnCheckIds.DnsLeak] = new(dns.Listening || dns.Lookups.Count > 0, now, dns.Error);
         return new("", "", "127.0.0.1", "", health.Ip, health.Country, "", "", [], [],
             table.Tcp.Select(t => $"{t.RemoteAddress}:{t.RemotePort}").ToArray(), false, new Dictionary<string,string>(),
             ProxyClientName: "Claude 独立网关", ProxyClientAlive: health.Ready, ProxyClientDetail: health.Detail,

@@ -73,7 +73,7 @@ The app interface and the linked guides are in Chinese.
 
 **Claude in your browser** — Turn on 浏览器访问 Claude under Traffic path (流量路径) → 配置上游, and browsers also reach Claude pages, sign-in, and checkout through the independent gateway. Other websites are unaffected, and neither TUN nor the system proxy is needed. It writes a Windows proxy script and is off by default. When the gateway is not running, Claude pages fail to open instead of connecting directly. The system proxy takes priority while Clash has it on.
 
-**Dedicated Claude window** — Click 打开窗口 under Traffic path (流量路径) to open a separate window of your installed Chrome or Edge for signing in to and using Claude. Every website in it goes through the independent gateway, so a new Claude domain cannot connect directly. Its sign-ins are kept apart from your everyday browser. The window has no network access while the gateway is not running. Global mode in Clash is recommended, because some sign-in pages can be refused in rule mode.
+**Dedicated Claude window** — Click 打开窗口 under Traffic path (流量路径), or right-click the tray icon and choose 打开 Claude 专用窗口, to open a separate window of your installed Chrome or Edge for signing in to and using Claude. Every website in it goes through the independent gateway, so a new Claude domain cannot connect directly. Its sign-ins are kept apart from your everyday browser. The window has no network access while the gateway is not running. Global mode in Clash is recommended, because some sign-in pages can be refused in rule mode.
 
 **Telemetry blocking** — One switch in Settings covers Desktop crash reports, analytics services, and Claude CLI usage and error reporting. It is off by default and can affect Remote Control, feature flags, and diagnostics. Analytics services are blocked only in independent gateway mode, where the home page also lists each blocked service, domain, time, and count.
 
@@ -98,6 +98,7 @@ The app interface and the linked guides are in Chinese.
   - Claude process tree & active dual-stack connections (allows TCP `443` and loopback; flags non-443 remote ports)
   - 48-hour egress IP history while Claude is running (`claude-usage-ips.log`)
   - Real `claude.ai` DNS resolution & Fake-IP tunnel verification
+  - In independent gateway mode, listens to Windows DNS events and lists the names Claude looked up outside the gateway, with the DNS servers used (`dns-leak`)
   - Dual-layer WebRTC leak detection: native UDP STUN (`stun.cloudflare.com`, `stun.l.google.com`, `stun.miwifi.com`, `stun.chat.bilibili.com`) + embedded WebView2 browser ICE (`proxy` / `reject` policies; confirmed non-VPN public IP leaks are **never** downgraded)
   - Automatic exit timezone sync & restore on exit + system locale + Claude `config.json` language audit
   - **One-Click Region Re-Adaptation (`set-region`)**: Re-detects egress country, timezone, and expected locale after switching proxy nodes (rejects `CN` exits) and syncs the Windows timezone
@@ -182,7 +183,7 @@ The optional managed gateway is not shown.
 
 ## 24-Point Check Matrix
 
-The table describes normal mode. Independent gateway mode skips check 3 and uses check 4 to verify the gateway and its exit. Timezone, IPv6, exit stability, and IP reputation become advisory and do not affect launch.
+The table describes normal mode. Independent gateway mode skips check 3 and uses check 4 to verify the gateway and its exit. Timezone, IPv6, exit stability, and IP reputation become advisory and do not affect launch. This mode adds `dns-leak`, which records `Warn` when Claude looks names up through Windows. It does not affect launch either.
 
 <details>
 <summary><strong>Click to expand the complete 24-point check matrix</strong></summary>

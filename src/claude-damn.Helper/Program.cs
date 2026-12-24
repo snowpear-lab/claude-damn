@@ -34,6 +34,7 @@ internal static class Program
             // Without the gateway this script would keep browsers from opening Claude.
             try { new BrowserRoute(new WindowsSystemProxy()).Remove(); }
             catch (Win32Exception) { result = 1; }
+            DnsWatcher.RemoveSession();
             return result;
         }
 

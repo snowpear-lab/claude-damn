@@ -46,7 +46,7 @@ public static class EvidenceFreshness
             Checks = previous.Checks.Select(check =>
                 string.Equals(check.Id, id, StringComparison.OrdinalIgnoreCase) ||
                 (reputation && ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id)) ||
-                (gatewayPolicy && (check.Id is ClaudeDamnCheckIds.Dns or ClaudeDamnCheckIds.LiveRoutes ||
+                (gatewayPolicy && (check.Id is ClaudeDamnCheckIds.Dns or ClaudeDamnCheckIds.DnsLeak or ClaudeDamnCheckIds.LiveRoutes ||
                     check.Evidence.GetValueOrDefault("udp_source") == "gateway-wfp"))
                     ? MarkStale(check, timedOut)
                     : check).ToArray(),

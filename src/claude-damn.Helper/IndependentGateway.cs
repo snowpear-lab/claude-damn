@@ -47,6 +47,7 @@ internal sealed class IndependentGateway : IDisposable
         var services = new AnalyticsCounts(Count(TelemetryTarget.Datadog), Count(TelemetryTarget.Segment), Count(TelemetryTarget.Statsig));
         return _health with
         {
+            Dns = Dns?.Snapshot(),
             Telemetry = new(_blockTelemetry, ingest + Count(TelemetryTarget.Sentry), ingest, services.Total, _telemetryBlocked)
             {
                 BlockAnalytics = _blockAnalytics, Services = services, AnalyticsBlocked = _analyticsBlocked,
@@ -74,6 +75,8 @@ internal sealed class IndependentGateway : IDisposable
     }
     internal int WindowPort { init => _window = new(value, "专用窗口", () => new(_upstream, _checkBrowser, ClaudeWindow.Classify, Permit, value)); }
     private readonly Entrance? _browser, _window;
+    // Only reports. Null in tests that do not need it.
+    internal DnsWatcher? Dns { get; init; }
     private CancellationTokenSource? _traffic;
     private bool _statusPending;
     private int _reconnects;
@@ -131,8 +134,18 @@ internal sealed class IndependentGateway : IDisposable
             if (!ClaudeGit.IsHttpsChild(owner, tree, roots)) return ClientKind.Denied;
             return cli ? ClientKind.CliGitHttps : ClientKind.GitHttps;
         }
+        // Programs outside the gateway look names up directly, which is normal for them.
+        static bool? IsCli(int process)
+        {
+            var path = WindowsProcessInspector.PathOf(process);
+            var current = ClaudeInstallDiscovery.Discover();
+            return current.GatewayPaths.Contains(path, StringComparer.OrdinalIgnoreCase)
+                ? current.GatewayCliPaths.Contains(path, StringComparer.OrdinalIgnoreCase) : null;
+        }
         var relay = new IndependentGateway(profile, Authorize, ClaudeDamnConfig.IndependentPort)
-            { BrowserPort = ClaudeDamnConfig.BrowserPort, WindowPort = ClaudeDamnConfig.WindowPort };
+        {
+            BrowserPort = ClaudeDamnConfig.BrowserPort, WindowPort = ClaudeDamnConfig.WindowPort, Dns = DnsWatcher.Start(IsCli)
+        };
         try
         {
             relay._permit = WfpNetworkPolicy.OpenGatewayPermit(install);
@@ -1090,6 +1103,7 @@ internal sealed class IndependentGateway : IDisposable
         }
         _browser?.Dispose();
         _window?.Dispose();
+        Dns?.Dispose();
         _listener.Stop();
     }
 }

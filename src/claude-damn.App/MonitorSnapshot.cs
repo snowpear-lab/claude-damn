@@ -404,6 +404,12 @@ internal sealed class MonitorSnapshot
             ClaudeDamnCheckIds.Dns when check.Evidence.ContainsKey("domain_target") =>
                 check.Status == CheckStatus.Ok ? "已连通" : "未验证",
             ClaudeDamnCheckIds.Dns => $"{_network.DnsServers.Count} 个",
+            ClaudeDamnCheckIds.DnsLeak when _network.IndependentGateway?.Dns is { } dns => check.Status switch
+            {
+                CheckStatus.Warn => $"{dns.Lookups.Count(lookup => !lookup.ByClash)} 个域名",
+                CheckStatus.Ok => dns.Lookups.Count > 0 ? "由 Clash 处理" : "未发现",
+                _ => "未验证"
+            },
             ClaudeDamnCheckIds.Ipv6 when _network.PublicIpv6Routes is { } adapters => $"旁路 {adapters.Count}",
             ClaudeDamnCheckIds.LiveRoutes when _network.LiveRoutes is { Collected: true } audit =>
                 !audit.MatchesTelemetrySetting(audit.TelemetryEnabled) ? "待核验" : audit.BlockingEnabled ? "遥测拦截已核验" : "仅审计",

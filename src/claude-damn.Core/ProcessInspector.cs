@@ -13,6 +13,9 @@ public sealed class WindowsProcessInspector : IProcessInspector
 {
     public IReadOnlyList<ProcessInfo> FindClaudeProcessTree() => FindTree([]);
 
+    /// <summary>Empty when the process has ended or cannot be read.</summary>
+    public static string PathOf(int processId) => ProcessSnapshot.InspectProcess(processId).Path;
+
     // Gateway authorization joins both groups, but only accepts explicitly covered paths. Programs opened
     // from Claude inherit the gateway address for Git, so they stay listed here.
     public IReadOnlyList<ProcessInfo> FindGatewayProcessTree(IReadOnlyList<string> cliPaths) =>

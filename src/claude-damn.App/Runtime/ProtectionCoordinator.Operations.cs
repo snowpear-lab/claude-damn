@@ -238,12 +238,19 @@ internal sealed partial class ProtectionCoordinator
             SyncExternalConfigIfChanged();
             var flow = await ReadFlowAsync(_checkCancellation.Token);
             if (ClaudeWindow.Issue(_config, flow) is { } issue) throw new InvalidOperationException(issue);
-            if (await ClaudeWindow.RouteNoticeAsync(_services.GuardWindow(flow!), _checkCancellation.Token) is { } notice &&
-                !_prompt.Confirm("部分登录域名会被拒绝", notice + "\n\n仍要打开专用窗口吗？", action: "仍然打开")) return;
+            if (await ClaudeWindow.RouteNoticeAsync(_services.GuardWindow(flow!), _checkCancellation.Token) is { } notice)
+            {
+                _prompt.ShowMainWindow();
+                if (!_prompt.Confirm("部分登录域名会被拒绝", notice + "\n\n仍要打开专用窗口吗？", action: "仍然打开")) return;
+            }
             _services.OpenWindow(ClaudeWindow.Home, _config, _lastReport?.Network.ExpectedLocale);
             status = "已打开 Claude 专用窗口";
         }
-        catch (Exception ex) { _prompt.Alert(status, ex.Message); }
+        catch (Exception ex)
+        {
+            _prompt.ShowMainWindow();
+            _prompt.Alert(status, ex.Message);
+        }
         finally { State.StatusLine = status; }
     });
 

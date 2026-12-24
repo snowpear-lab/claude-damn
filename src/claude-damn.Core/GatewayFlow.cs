@@ -32,6 +32,27 @@ public sealed record BrowserFlow(bool Listening, int Active, long Connected, lon
 public sealed record TelemetryBlock(TelemetryTarget Service, string Host, int Port, bool Cli, long Count,
     DateTimeOffset First, DateTimeOffset Last);
 
+/// <summary>
+/// Names Claude asked the system DNS service for since <c>Since</c>. An empty list proves nothing unless <c>Listening</c>
+/// is set. Shown on screen, never logged.
+/// </summary>
+public sealed record DnsWatch(DateTimeOffset Since, bool Listening, IReadOnlyList<DnsLookup> Lookups, string Error = "");
+
+/// <summary><c>Servers</c> are the DNS servers Windows sent the query to. The local cache can answer without one.</summary>
+public sealed record DnsLookup(string Host, bool Cli, long Count, DateTimeOffset First, DateTimeOffset Last,
+    IReadOnlyList<string> Servers)
+{
+    // The TUN adapter of Clash has its DNS server in the Fake-IP range.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ByClash => Servers.Count > 0 && Servers.All(server => server.StartsWith("198.18.", StringComparison.Ordinal));
+
+    public string Name => Cli ? $"{Host}（CLI）" : Host;
+
+    public string Describe() => $"{Count} 次 · 最近 {Last.ToLocalTime():MM-dd HH:mm:ss} · " +
+        (Servers.Count == 0 ? "没有记录到 DNS 服务器，可能由本机缓存答复"
+            : $"{(ByClash ? "由 Clash 处理" : "发往")} {string.Join("、", Servers)}");
+}
+
 public sealed record GatewayDomainProbe(DateTimeOffset CheckedAt, int? HttpStatus, string Error = "")
 {
     public const string Host = "claude.ai";
@@ -71,6 +92,8 @@ public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", st
     // Forwarding is paused only because the upstream dropped or timed out. Policy failures never set this.
     public bool Recoverable { get; init; }
     public GatewayTelemetry? Telemetry { get; init; }
+    // Null when the assistant predates the DNS check.
+    public DnsWatch? Dns { get; init; }
     public bool SupportsExitIpAllowlist { get; init; }
 
     public string ExitPolicyError(ClaudeDamnConfig config) =>

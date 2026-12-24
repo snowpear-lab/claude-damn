@@ -140,11 +140,11 @@ internal static class ChecksComposer
             row.Reading,
             row.Source,
             evidence,
-            Facts(row.Check, config),
+            Facts(row.Check, config, report?.Network.IndependentGateway?.Dns),
             Advice(row.Check));
     }
 
-    private static IReadOnlyList<CheckFact> Facts(CheckResult check, ClaudeDamnConfig config)
+    private static IReadOnlyList<CheckFact> Facts(CheckResult check, ClaudeDamnConfig config, DnsWatch? dns)
     {
         if (check.Status == CheckStatus.Skip || check.Evidence.ContainsKey("stale") ||
             check.Evidence.ContainsKey("blocked_by")) return [];
@@ -194,6 +194,12 @@ internal static class ChecksComposer
             Field("datadog", "Datadog");
             Field("segment", "Segment");
             Field("statsig", "Statsig");
+        }
+        else if (check.Id == ClaudeDamnCheckIds.DnsLeak)
+        {
+            foreach (var lookup in dns?.Lookups ?? []) Add("域名", $"{lookup.Name}\n{lookup.Describe()}");
+            Field("dns_since", "监听开始");
+            Field("dns_scope", "统计范围");
         }
         else if (check.Id == ClaudeDamnCheckIds.TcpOnlyPolicy)
         {

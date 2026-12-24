@@ -598,6 +598,7 @@ public sealed class ClaudeDamnCheckEngine
             checks.Add(EvaluateGatewayWebRtc(config, network, ready));
             checks.Add(EvaluateGatewayConnections(network, processes));
             checks.Add(EvaluateGatewayDomain(config, network, ready));
+            checks.Add(EvaluateDnsLeak(config, network, ready));
             if (network.LiveRoutes is { } telemetry)
                 checks.Add(Result(ClaudeDamnCheckIds.LiveRoutes, "独立网关遥测", telemetry.Status, telemetry.MustBlock, telemetry.Summary));
             if (includeFullChecks)
@@ -1166,7 +1167,7 @@ public sealed class ClaudeDamnCheckEngine
     private CheckResult EvaluateGatewayDomain(ClaudeDamnConfig config, NetworkSnapshot network, bool ready)
     {
         const string id = ClaudeDamnCheckIds.Dns;
-        const string title = "上游域名解析";
+        const string title = "上游域名连接";
         if (config.IsCheckDisabled(id)) return Skipped(id, title);
         var gateway = network.IndependentGateway;
         var now = _clock.UtcNow;
@@ -1181,6 +1182,26 @@ public sealed class ClaudeDamnCheckEngine
                 $"{GatewayDomainProbe.Host} · {(string.IsNullOrWhiteSpace(probe.Error) ? "无法核验域名连接" : probe.Error)}");
         return Result(id, title, CheckStatus.Ok, false,
             $"SOCKS5 上游已按域名连接 {GatewayDomainProbe.Host}，TLS 校验通过");
+    }
+
+    /// <summary>Claude resolves names through the gateway. Any name it asks Windows for went around it.</summary>
+    private static CheckResult EvaluateDnsLeak(ClaudeDamnConfig config, NetworkSnapshot network, bool ready)
+    {
+        const string id = ClaudeDamnCheckIds.DnsLeak;
+        const string title = "DNS 泄露";
+        if (config.IsCheckDisabled(id)) return Skipped(id, title);
+        if (!ready) return Result(id, title, CheckStatus.Unknown, false, "独立网关未就绪，暂时无法监听 Claude 的 DNS 查询");
+        if (network.IndependentGateway?.Dns is not { } watch)
+            return Result(id, title, CheckStatus.Unknown, false, "当前助手不支持 DNS 泄露检测，请更新并重启管理员助手");
+        var leaked = watch.Lookups.Count(lookup => !lookup.ByClash);
+        if (leaked > 0)
+            return Result(id, title, CheckStatus.Warn, false, $"Claude 通过 Windows 查询了 {leaked} 个域名，没有经过独立网关");
+        if (!watch.Listening)
+            return Result(id, title, CheckStatus.Unknown, false,
+                watch.Error.Length > 0 ? watch.Error : "正在启动 DNS 监听，请稍后复检");
+        return Result(id, title, CheckStatus.Ok, false, watch.Lookups.Count > 0
+            ? $"Claude 通过 Windows 查询了 {watch.Lookups.Count} 个域名，全部由 Clash 的 TUN 处理"
+            : $"{watch.Since.ToLocalTime():MM-dd HH:mm} 开始监听，未发现 Claude 通过 Windows 查询域名");
     }
 
     private static CheckResult EvaluateDns(ClaudeDamnConfig config, NetworkSnapshot network)
@@ -1993,11 +2014,20 @@ public sealed class ClaudeDamnCheckEngine
                     case ClaudeDamnCheckIds.Dns when config.IndependentGatewayEnabled:
                         ev["domain_target"] = GatewayDomainProbe.Host;
                         ev["domain_path"] = "独立网关的 SOCKS5 上游";
-                        ev["dns_scope"] = "仅验证域名连接，未核验 Windows DNS 服务代发的查询";
+                        ev["dns_scope"] = "仅验证上游能按域名连接，是否泄露请看「DNS 泄露」";
                         if (check.Status == CheckStatus.Ok && network.IndependentGateway?.Domain?.HttpStatus is int code)
                             ev["domain_response"] = $"HTTP {code}（仅验证连接，不判断登录或访问权限）";
                         else
                             ev["next_step"] = "请先确认独立网关已就绪，再检查上游的域名分流规则并复检。";
+                        break;
+                    case ClaudeDamnCheckIds.DnsLeak:
+                        ev["dns_scope"] = "Claude Desktop、内置 Code 和已纳入网关的 CLI。不含浏览器、专用窗口和 Claude 启动的其他程序";
+                        if (network.IndependentGateway?.Dns is not { } watch) break;
+                        ev["dns_since"] = watch.Since.ToLocalTime().ToString("MM-dd HH:mm:ss");
+                        ev["dns_lookups"] = string.Join("；", watch.Lookups.Select(lookup => $"{lookup.Name} {lookup.Describe()}"));
+                        if (check.Status == CheckStatus.Warn)
+                            ev["next_step"] = "查询由 Windows 的 DNS 服务代发，WFP 规则拦不到。请完全退出 Claude，再从 claude-damn 启动。" +
+                                "如果仍然出现，可以开启 Clash 的 TUN，由它接管系统 DNS。重新启用独立网关会清空记录。";
                         break;
                     case ClaudeDamnCheckIds.Dns:
                         ev["servers"] = string.Join(",", network.DnsServers);

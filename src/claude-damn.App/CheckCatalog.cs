@@ -14,6 +14,7 @@ internal static class CheckCatalog
             (ClaudeDamnCheckIds.DefaultRoute, "默认路由"),
             (ClaudeDamnCheckIds.EgressIp, "出口 IP"),
             (ClaudeDamnCheckIds.Dns, "DNS 隧道"),
+            (ClaudeDamnCheckIds.DnsLeak, "DNS 泄露"),
             (ClaudeDamnCheckIds.Ipv6, "IPv6 出口"),
             (ClaudeDamnCheckIds.WebRtc, "WebRTC 检测"),
             (ClaudeDamnCheckIds.ClaudeDomains, "Claude HTTPS")
