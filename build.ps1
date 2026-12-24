@@ -135,6 +135,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Copy-Item -LiteralPath (Join-Path $root 'apply-update.ps1') -Destination $publish
+Copy-Item -LiteralPath (Join-Path $root 'install.cmd') -Destination $publish
+Copy-Item -LiteralPath (Join-Path $root 'install.ps1') -Destination $publish
 Copy-Item -LiteralPath (Join-Path $root 'install-gateway.ps1') -Destination $publish
 Copy-Item -LiteralPath (Join-Path $root 'prepare-t3-code.ps1') -Destination $publish
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $publish
@@ -146,6 +148,8 @@ foreach ($rel in @(
     'claude-damn.Helper.exe',
     'claude-damn.Cli.exe',
     'apply-update.ps1',
+    'install.cmd',
+    'install.ps1',
     'install-gateway.ps1',
     'prepare-t3-code.ps1',
     'LICENSE',

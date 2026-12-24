@@ -82,13 +82,14 @@ public static class T3CodeSetup
     {
         var script = Path.Combine(AppContext.BaseDirectory, "prepare-t3-code.ps1");
         if (!File.Exists(script)) throw new InvalidOperationException("安装目录缺少 prepare-t3-code.ps1，请重新安装当前版本。");
+        var source = T3Versions.CurrentSource() is { } found ? $" -Source '{found.Replace("'", "''")}'" : "";
         var start = new ProcessStartInfo("powershell.exe")
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, StandardErrorEncoding = Encoding.UTF8
         };
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
                      "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
-                     $"try {{ & '{script.Replace("'", "''")}' }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}" })
+                     $"try {{ & '{script.Replace("'", "''")}'{source} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}" })
             start.ArgumentList.Add(argument);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("无法启动 PowerShell。");
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));

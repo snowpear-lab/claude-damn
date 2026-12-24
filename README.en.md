@@ -55,25 +55,25 @@ Only one mode runs at a time. Normal mode is the default.
 
 | Mode | Best for | Effect on other apps | How to turn it on |
 | :--- | :--- | :--- | :--- |
-| [**Independent gateway**](#first-use) | Sending only Claude through a chosen proxy, or protecting Claude CLI and T3 Code | No TUN. System routes, proxy, and DNS stay unchanged | Network overview (网络概览) → Traffic path (流量路径) → 启用独立网关 |
+| [**Independent gateway**](#first-use) | Sending only Claude through a chosen proxy, or protecting Claude CLI and T3 Code | No TUN. System routes, proxy, and DNS stay unchanged | **Overview** → **Traffic path** → **Turn on gateway** |
 | [**Normal mode**](#tun-only-mode-alongside-system-proxy) | Setups that already use a TUN from Clash or a similar client | System proxy stays unchanged. Timezone sync and Clash rule repair affect other apps | On by default. Turn on WFP strict mode in Settings |
 | **Managed gateway** | Sending Claude's TCP, UDP, and DNS to one SOCKS5 upstream | **Changes the system default route and DNS** | Set the upstream with `install-gateway.ps1`, then run `gateway-start --system-tun` |
 
-The app interface and the linked guides are in Chinese.
+The app is available in English and Chinese. It follows the Windows display language, and you can change it at the top of **Settings**. Tool names and messages below use the English interface. Log files, `claude-damn.Cli.exe` output, and the linked guides are in Chinese.
 
 ## Key Capabilities
 
 **Independent gateway** — WFP allows Claude to reach only the gateway port over TCP. UDP, QUIC, and connections that skip the proxy are blocked. The traffic card shows live upload and download rates, connections, latency, and failures.
 
-**Direct-connection guard** — For a local upstream, the gateway needs a working Clash controller. It pauses forwarding and closes existing connections if Clash switches to direct mode, a proxy group points to DIRECT, or the state cannot be verified. In rule mode, it also pauses at any rule it cannot evaluate.
+**Direct-connection guard** — For a local upstream, the gateway needs a working Clash controller. It pauses forwarding and closes existing connections if Clash switches to direct mode, a proxy group points to DIRECT, or the state cannot be verified. In rule mode, it also pauses at any rule it cannot evaluate. For v2rayN, sing-box, and other local proxies without such a controller, tick **This is v2rayN, sing-box or another proxy. Check the exit only** under **Set upstream**. You must set an expected exit IP or country first. The gateway then keeps checking the actual exit and pauses if it does not match. If the proxy switches exits on its own, it can take about 15 seconds to notice, so this protects less than Clash mode.
 
-**Claude CLI and T3 Code** — A standalone Claude CLI is not protected by default. To add it, click the gear on the T3 Code card in Network overview (网络概览) and turn on 「Claude CLI 防护」. After that, start the CLI in a terminal with `claude-damn.Cli.exe claude`, because plain `claude` loses its connection. If your terminal `claude` must keep using a local API relay, tick 「仅保护 T3 Code 专用程序」 (protect T3 Code only) before you turn protection on. Desktop and the CLI are checked, blocked, and recovered separately. A shared exit fault can affect both. Update and restart the Helper when you upgrade.
+**Claude CLI and T3 Code** — A standalone Claude CLI is not protected by default. To add it, click the gear on the T3 Code card on the **Overview** page and turn on **Claude CLI protection**. After that, start the CLI in a terminal with `claude-damn.Cli.exe claude`, because plain `claude` loses its connection. If your terminal `claude` must keep using a local API relay, tick **Protect only the T3 Code program** before you turn protection on. Desktop and the CLI are checked, blocked, and recovered separately. A shared exit fault can affect both. Update and restart the Helper when you upgrade.
 
-**T3 Code setup** — When you first start T3 Code from the home page, claude-damn asks for confirmation, backs up the settings, and configures the Claude providers. If the dedicated Claude program is not signed in, it opens the official Claude sign-in. T3 Code opens after you authorize in the browser.
+**T3 Code setup** — When you first start T3 Code from the home page, claude-damn asks for confirmation, backs up the settings, and configures the Claude providers. If the dedicated Claude program is not signed in, it opens the official Claude sign-in. T3 Code opens after you authorize in the browser. The dedicated program does not update along with your local Claude Code. When you need a newer version, click **Update** next to **Update Claude for T3 Code** on the **Tools** page.
 
-**Claude in your browser** — Turn on 浏览器访问 Claude under Traffic path (流量路径) → 配置上游, and browsers also reach Claude pages, sign-in, and checkout through the independent gateway. Other websites are unaffected, and neither TUN nor the system proxy is needed. It writes a Windows proxy script and is off by default. When the gateway is not running, Claude pages fail to open instead of connecting directly. The system proxy takes priority while Clash has it on.
+**Claude in your browser** — Turn on **Claude in the browser** under **Traffic path** → **Set upstream**, and browsers also reach Claude pages, sign-in, and checkout through the independent gateway. Other websites are unaffected, and neither TUN nor the system proxy is needed. It writes a Windows proxy script and is off by default. When the gateway is not running, Claude pages fail to open instead of connecting directly. The system proxy takes priority while Clash has it on.
 
-**Dedicated Claude window** — Click 打开窗口 under Traffic path (流量路径), or right-click the tray icon and choose 打开 Claude 专用窗口, to open a separate window of your installed Chrome or Edge for signing in to and using Claude. Every website in it goes through the independent gateway, so a new Claude domain cannot connect directly. Its sign-ins are kept apart from your everyday browser. The window has no network access while the gateway is not running. Global mode in Clash is recommended, because some sign-in pages can be refused in rule mode.
+**Dedicated Claude window** — Click **Open window** under **Traffic path**, or right-click the tray icon and choose **Open Claude window**, to open a separate window of your installed Chrome or Edge for signing in to and using Claude. Every website in it goes through the independent gateway, so a new Claude domain cannot connect directly. Its sign-ins are kept apart from your everyday browser. The window has no network access while the gateway is not running. Global mode in Clash is recommended, because some sign-in pages can be refused in rule mode.
 
 **Telemetry blocking** — One switch in Settings covers Desktop crash reports, analytics services, and Claude CLI usage and error reporting. It is off by default and can affect Remote Control, feature flags, and diagnostics. Analytics services are blocked only in independent gateway mode, where the home page also lists each blocked service, domain, time, and count.
 
@@ -87,7 +87,7 @@ The app interface and the linked guides are in Chinese.
 | **Claude TCP-Only Mode *(Off by Default)*** | Blocks all outbound UDP across all ports, interfaces, and profiles for identified Claude EXE/MSIX binaries under the dedicated `claude-damn.<SID>.TcpOnly` group without touching proxy cores. Activation, startup recovery, and explicit repair verify old-session exit and read back rules. Once enabled, missing/stale rules or insufficient evidence block launch and cannot be downgraded by optional settings. Clean exit and uninstall remove only managed rules while preserving the toggle for next launch. *(May impact voice, video, or real-time features.)* |
 | **Fail-Closed Lock & Safe Launch Gate** | Tripping a blocking fault enters a persistent locked state—neither Claude exiting nor 5-second light checks auto-unlock it, and any relaunched Claude process is forcibly terminated again. **Safe Launch Claude** (window & tray) launches EXE or MSIX only when unlocked and all hard checks pass. |
 | **Dual-Path Consistency & Strict Path Gate** | When a Windows HTTP system proxy is active, probes both the proxy path and a proxy-bypassing TUN path in parallel, keeping dual evidence and blocking on country or egress mismatch. Immediately skips all external probes whenever the proxy client or VPN/TUN adapter goes offline so the real IP is never exposed directly. |
-| **Multi-Client & Multi-Source Fallbacks** | Supports `auto`, `Clash Verge`, `FlClash`, `sing-box`, `ClashX`, `Surge`, `WireGuard`, and `other`, prioritizing `198.18.*` Fake-IP TUN adapters and `0.0.0.0/0` routes. IPv4 egress falls back through Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb`; timezone resolves through `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU/country mapping. |
+| **Multi-Client & Multi-Source Fallbacks** | Supports `auto`, `Clash Verge`, `FlClash`, `Clash Nyanpasu`, `Mihomo Party`, `v2rayN`, `sing-box`, `WireGuard`, and `other`, prioritizing `198.18.*` Fake-IP TUN adapters and `0.0.0.0/0` routes. IPv4 egress falls back through Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb`; timezone resolves through `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU/country mapping. |
 | **Dual Install Discovery & Single-Instance Protection** | Auto-discovers `%LOCALAPPDATA%\AnthropicClaude`, `%LOCALAPPDATA%\Programs\Claude`, and MSIX `WindowsApps\Claude_` + `Claude-Data\<PFN>`. Mutex (`Local\claude-damn.SingleInstance`) prevents duplicate instances; background async enumeration/probes keep WPF responsive with per-check timeouts and orderly tray-exit teardown. |
 
 ### 2. 24-Point Inspection Matrix & Region Auto-Adaptation
@@ -116,8 +116,8 @@ The app interface and the linked guides are in Chinese.
 ### 4. Maintenance Toolbox, CLI & Redacted Diagnostics
 
 - **One-Click Environment Repair**: Executed via the elevated Helper—flushes DNS cache, syncs timezone, disables IPv6 bindings strictly on leaking non-VPN NICs, repairs Clash Verge `Script.js` by mode (auto-detects proxy groups, preserves custom `main`, restarts & verifies `/rules`, rolls back on failure), cleans legacy `Merge.yaml`, and refreshes WFP policy.
-- **Read-Only Audits**: Device fingerprint audit (CJK fonts, GPU, resolution, virtualization markers), Claude Code CLI audit, and standalone proxy transport diagnostics (`diagnose-proxy`, zero client logs or state mutations, exit codes `0` / `1` / `2`).
-- **Ephemeral Isolated Browser**: Launches with extensions and non-proxied UDP disabled, opens the URL only after confirming that WebRTC exposes no local address, and wipes its temporary profile directory immediately upon window close.
+- **Read-Only Audits**: Block history (when, why, and which program), refused direct connections (what Claude tried without the independent gateway), route lookup (the Clash rule and node for a site, and whether the gateway accepts it), T3 Code check (each Claude provider item by item), Claude Code CLI audit, and standalone proxy transport diagnostics (`diagnose-proxy`, zero client logs or state mutations, exit codes `0` / `1` / `2`).
+- **Ephemeral Isolated Browser**: Launches with extensions and non-proxied UDP disabled, opens the URL only after confirming that WebRTC exposes no local address, and wipes its temporary profile directory immediately upon window close. In independent gateway mode every site goes through the gateway. Normal mode first confirms that the route to the internet uses the TUN.
 - **Redacted Logging & Diagnostic Bundle**: Persistent configuration in `%LOCALAPPDATA%\claude-damn\config.json`, 512 KiB rotating redacted logs (`logs\claude-damn.log`), and one-click `.zip` export stripped of IPs, API keys, and account secrets.
 
 ---
@@ -183,7 +183,7 @@ The optional managed gateway is not shown.
 
 ## 24-Point Check Matrix
 
-The table describes normal mode. Independent gateway mode skips check 3 and uses check 4 to verify the gateway and its exit. Timezone, IPv6, exit stability, and IP reputation become advisory and do not affect launch. This mode adds `dns-leak`, which records `Warn` when Claude looks names up through Windows. It does not affect launch either.
+The table describes normal mode. Independent gateway mode skips check 3 and uses check 4 to verify the gateway and its exit. Timezone, IPv6, exit stability, and IP reputation become advisory and do not affect launch. This mode adds `dns-leak`, which records `Warn` when Claude's own domains are looked up through Windows. Other websites opened in Claude Desktop's built-in browser are only listed. It does not affect launch either.
 
 <details>
 <summary><strong>Click to expand the complete 24-point check matrix</strong></summary>
@@ -197,7 +197,7 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
 | 5 | `egress-ip` | Egress IP | ≤ 60 s / Context | **Hard** | Non-`CN`, matches country, fixed IP and optional IPv4 allowlist rules, and agrees between system proxy and direct TUN paths |
 | 6 | `ip-consistency` | IP Stability | While running | Optional | Warns on a change or 3+ exits in 48 hours. Switching between allowed IPs is exempt. |
 | 7 | `timezone` | Timezone Sync | Startup / 30 min | Optional | Windows timezone matches exit IANA mapping; auto-synced & restored on exit/uninstall |
-| 8 | `locale` | System Locale | 30 min / Manual | Optional | `CurrentCulture.Name` matches expected region (`Warn`) |
+| 8 | `locale` | System Locale | 30 min / Manual | Optional | The user's region format matches the expected region (`Warn`). Sync it under **Settings** → **Exit and region** |
 | 9 | `dns` | DNS Resolution | 30 min / Context | Optional | Valid resolution collected; Fake-IP TUN matches `198.18.*` (`Unknown` on empty/error) |
 | 10 | `ipv6` | IPv6 Egress | 30 min / Manual | **Hard** | No `::/0`, `2000::/3`, or `64:ff9b::/96` on non-VPN NICs; public IPv6 matches IPv4 country |
 | 11 | `webrtc` | WebRTC Leak | Startup / 30 min | Toggleable *(Leak = Hard)* | Native STUN + WebView2 ICE show no non-VPN public IP; confirmed leaks **never** downgrade. Independent gateway mode verifies the WFP rules that block UDP instead |
@@ -244,26 +244,28 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
    ```powershell
    Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
-3. Extract to your preferred directory and launch `claude-damn.App.exe` (or run `install.ps1` from source to register auto-start scheduled tasks).
+3. Extract to a folder of its own, double-click `install.cmd`, and approve the administrator prompt. It installs to `%ProgramFiles%\claude-damn\App`, registers the logon tasks, and adds a desktop shortcut. The .NET SDK is not needed. To just try it, run `claude-damn.App.exe` directly.
 4. Pick a mode and finish the checks as described in [First Use](#first-use).
 
 ### Option 2: Build & Install from Source
 
-> **Upgrading from 1.0.6–1.0.9** — Check for Updates selects the compatibility package and keeps the existing executable names, tasks and user data directory. To switch to the standard package, close Claude, exit the old app from the tray and back up the installation and user data. Before starting the new app, run `install.ps1` with `-InstallDir` set to the original dedicated installation directory. The installer mirrors that directory and moves the old data to `%LOCALAPPDATA%\claude-damn`. It stops if both data directories exist. Extracting a ZIP alone does not migrate data.
+> **Upgrading from 1.0.6–1.0.9** — **Update check** selects the compatibility package and keeps the existing executable names, tasks and user data directory. To switch to the standard package, close Claude, exit the old app from the tray and back up the installation and user data. Before starting the new app, run `install.ps1` with `-InstallDir` set to the original dedicated installation directory. The installer mirrors that directory and moves the old data to `%LOCALAPPDATA%\claude-damn`. It stops if both data directories exist. Extracting a ZIP alone does not migrate data.
 
 Run in an **Administrator PowerShell**:
 
 ```powershell
-# Build & install to default directory (D:\Apps\claude-damn)
+# Build & install to the default directory (%ProgramFiles%\claude-damn\App)
 .\install.ps1
 
-# Or specify a custom installation path
+# Or specify a dedicated folder (installation stops if it holds other files)
 .\install.ps1 -InstallDir D:\Apps\claude-damn
 
 # Clean uninstall (invokes Helper --cleanup-all to remove WFP/firewall rules & restore timezone; preserves user accounts)
 .\install.ps1 -Uninstall
-.\install.ps1 -Uninstall -InstallDir D:\Apps\claude-damn
 ```
+
+> [!IMPORTANT]
+> The Helper starts at logon with the highest privileges. Only administrators should be able to write to a custom installation folder; otherwise another program could replace the Helper and gain administrator rights. If you installed to `D:\Apps\claude-damn` before, run `.\install.ps1` again to move to the new location, then delete the old folder once everything works.
 
 > [!TIP]
 > Clicking the window close button (`×`) minimizes **claude-damn** to the system tray. To cleanly restore your original Windows timezone, remove managed firewall rules, and tear down the WFP outbound lock, select **"Exit & Restore Timezone and Network Policy"** from the tray menu.
@@ -273,9 +275,9 @@ Run in an **Administrator PowerShell**:
 To protect only Claude, use the independent gateway:
 
 1. Quit Claude completely and keep Clash Verge or FlClash running.
-2. On the Network overview page (网络概览), find Traffic path (流量路径) and click 启用独立网关. Confirm the upstream address and approve the administrator prompt. If detection fails, click 配置上游 and enter your local SOCKS5 port.
-3. Wait for the full check to pass, then click 安全启动 (Safe Launch) to open Claude Desktop.
-4. To protect T3 Code, click 接入 T3 Code or 启动 T3 Code on the home page and confirm.
+2. On the **Overview** page, find **Traffic path** and click **Turn on gateway**. Confirm the upstream address and approve the administrator prompt. If detection fails, click **Set upstream** and enter your local SOCKS5 port.
+3. Wait for the full check to pass, then click **Safe start** to open Claude Desktop.
+4. To protect T3 Code, click **Connect T3 Code** or **Start T3 Code** on the home page and confirm.
 
 To stay on TUN, see [TUN-Only Mode](#tun-only-mode-alongside-system-proxy).
 
@@ -305,16 +307,19 @@ This section applies to normal mode. Independent gateway mode passes `--proxy-se
 | `check-item <check-id>` | True single-item recheck with minimal dependency refresh |
 | `status` / `switch <A\|B\|C\|D> [--no-launch]` | Show active slot or perform Fail-Closed atomic account switch |
 | `set-region` | Re-detect exit country/timezone/locale after switching proxy nodes |
-| `get-client` / `set-client <mode>` | View or set proxy client mode (`auto`, `clash-verge`, `flclash`, `sing-box`, `clashx`, `surge`, `wireguard`, `other`) |
+| `get-client` / `set-client <mode>` | View or set proxy client mode (`auto`, `clash-verge`, `flclash`, `clash-nyanpasu`, `mihomo-party`, `v2rayn`, `sing-box`, `wireguard`, `other`) |
 | `get-flclash-controller` / `set-flclash-controller <port\|127.0.0.1:port\|auto>` | Configure FlClash local controller discovery |
+| `get-clash-folder` / `set-clash-folder <folder\|auto>` | View or set the Clash config folder. Needed for portable versions |
 | `tcp-only-enable` / `tcp-only-status` / `tcp-only-disable` | Manage and inspect dedicated Claude outbound UDP block rules |
-| `rules-status` / `fingerprint` / `cli-info` | Inspect Clash pinned rules, device fingerprint, and Claude Code CLI environment |
-| `open-safe <http(s)://url>` | Open a URL in an ephemeral WebRTC-hardened browser profile |
+| `rules-status` / `cli-info` | Inspect Clash pinned rules, or list every local Claude Code with its version and the protected processes |
+| `route <domain or URL>` | Show the Clash rule and node for a site, and whether the independent gateway accepts it. Exits with `1` when something is wrong with the route |
+| `open-safe <http(s)://url>` | Open a URL in an ephemeral WebRTC-hardened browser profile, through the gateway in independent gateway mode |
 | `diagnose-proxy [--proxy <url> \| --config <file.json>]` | Zero-side-effect standalone proxy transport test (exit codes `0`/`1`/`2`) |
 | `gateway-start --claude-only` / `gateway-start --system-tun` | Start the independent gateway, or the managed gateway (changes system routes and DNS) |
 | `gateway-status` / `gateway-flow` | Show gateway status or traffic data |
 | `gateway-stop` / `gateway-disable` | Stop forwarding but keep blocking, or turn the gateway off and return to normal mode |
 | `gateway-cli [on\|t3\|off\|status]` | Protect every standalone Claude CLI, protect only the T3 Code copy, turn protection off, or show status |
+| `t3-check` | Check the dedicated program, Claude provider settings, and sign-in of T3 Code item by item. Exits with `1` when something needs attention |
 | `gateway-browser [on\|off\|status]` | Send browser visits to Claude sites through the independent gateway, turn it off, or show status |
 | `browser [https://url]` | Open the dedicated Claude window, where every website goes through the independent gateway |
 | `claude [args...]` | Start the standalone Claude CLI once the independent gateway is ready, and return its exit code |
@@ -324,6 +329,8 @@ This section applies to normal mode. Independent gateway mode passes `--proxy-se
 | `routing-preview [json]` / `routing-scope` | Preview strict exit settings, or show the protected scope and exit proof status |
 | `routing-simulate <current.json> [proposed.json]` / `routing-acceptance <records.json>` | Compare routing rules offline, or check redacted acceptance records |
 | `network-history [1\|7\|30]` | Read structured network event history |
+| `block-history [1\|7\|30]` | List when and why Claude was blocked, by which program, and when the block was lifted. Defaults to 7 days |
+| `direct-attempts` | List the connections Claude tried without the independent gateway in this gateway session. All of them were refused |
 | `snapshot-export <A\|B\|C\|D> <file.csnap>` | Export encrypted `CSNAP001` snapshot *(password via stdin)* |
 | `snapshot-import <file.csnap> <A\|B\|C\|D>` | Import encrypted `CSNAP001` snapshot *(password via stdin)* |
 | `get-check-config` / `set-check-config '<json>'` | Read or patch check configuration (`tcpOnlyEnabled`, `disabled`, `webrtcPolicy`, `ipReputation`, etc.) |
@@ -361,9 +368,9 @@ dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 
 ### GitHub Release OTA Updates
 
-- claude-damn performs a read-only check against GitHub Releases on startup (or manually via **Check for Updates**).
+- claude-damn performs a read-only check against GitHub Releases on startup (or manually via **Update check**).
 - Before installing, it downloads the shared-runtime package, verifies its **SHA-256** checksum against `SHA256SUMS-release.txt`, requests UAC elevation, restores timezone and network policies, and atomically swaps binaries.
-- Failed updates roll back automatically; previous binaries are preserved under `.rollback.<tx>`. User account slots, configuration, and runtime state in `%LOCALAPPDATA%\claude-damn` are untouched by OTA updates.
+- Failed updates roll back automatically; previous binaries are preserved under `.rollback.<tx>`, and a successful update keeps only the latest copy. User account slots, configuration, and runtime state in `%LOCALAPPDATA%\claude-damn` are untouched by OTA updates.
 - Pushing a `claude-damn-vMAJOR.MINOR.PATCH` tag triggers [`.github/workflows/claude-damn-release.yml`](./.github/workflows/claude-damn-release.yml) to build and publish the Windows x64 zip and SHA-256 manifest.
 
 > [!WARNING]

@@ -51,7 +51,7 @@
 
 ## 工作模式
 
-三种模式同一时间只用一种，默认是普通模式。
+三种模式同一时间只用一种，默认是普通模式。界面支持中文和英文，默认跟随 Windows 显示语言，可在「设置」右上角切换。日志和命令行输出为中文。
 
 | 模式 | 适合 | 对其他应用的影响 | 开启方式 |
 | :--- | :--- | :--- | :--- |
@@ -63,11 +63,11 @@
 
 **独立网关**　启用后，WFP 仅放行 Claude 到专用代理端口的 TCP 连接，其他应用保持原有路由和 DNS。UDP、QUIC 及不使用代理的连接会被阻断。流量卡实时显示双向速率、连接、耗时和失败事件。
 
-**直连防护**　独立网关对本机上游要求 Clash 实时控制器可用。切到直连、代理组指向 DIRECT 或无法核验时，网关暂停转发并关闭旧连接。建议使用 Clash 全局模式并选择代理节点。规则模式下遇到无法判定的规则也会暂停。
+**直连防护**　独立网关对本机上游要求 Clash 实时控制器可用。切到直连、代理组指向 DIRECT 或无法核验时，网关暂停转发并关闭旧连接。建议使用 Clash 全局模式并选择代理节点。规则模式下遇到无法判定的规则也会暂停。v2rayN、sing-box 等没有这种控制器的本机代理，可在「配置上游」勾选「这是 v2rayN、sing-box 等其他代理，只核验出口」。此时必须先设置预期出口 IP 或国家，网关持续核对实际出口，不符合就暂停转发。代理自己中途切换出口时，最多约 15 秒后才会发现，防护弱于 Clash。
 
 **Claude CLI 与 T3 Code**　终端或 T3 Code 里另装的 Claude CLI 默认不受保护。在「网络概览」点击 T3 Code 卡片的齿轮，打开「Claude CLI 防护」即可接入。接入后，终端要用 `claude-damn.Cli.exe claude` 启动，直接运行 `claude` 会断网。如果在 T3 Code 用 Claude 账号登录，同时需要保留终端的本机 API 中转，请先勾选「仅保护 T3 Code 专用程序」再打开防护。Desktop 和接入的 CLI 分别检查连接、阻断和恢复。共用的出口异常可能影响两端。升级时请同步更新并重启管理员助手。
 
-**T3 Code 自动配置**　首次从首页启动 T3 Code 时，确认后会自动配置 Claude 提供方的代理和相关设置。使用专用程序且账号未登录时，还会打开 Claude 官方登录，在浏览器中授权后自动打开 T3 Code。
+**T3 Code 自动配置**　首次从首页启动 T3 Code 时，确认后会自动配置 Claude 提供方的代理和相关设置。使用专用程序且账号未登录时，还会打开 Claude 官方登录，在浏览器中授权后自动打开 T3 Code。专用程序不会随本机的 Claude Code 自动更新，需要新版本时在「诊断工具」点击「更新 T3 Code 专用 Claude」。
 
 **浏览器访问 Claude**　在「流量路径 → 配置上游」打开「浏览器访问 Claude」后，浏览器打开 Claude 网页、登录页和付款页时也走独立网关，其他网站照常访问，不需要开启 TUN 或系统代理。此功能会写入一个 Windows 代理脚本，默认关闭。网关未运行时 Claude 网页打不开，不会改走直连。Clash 开启系统代理后，以系统代理为准。
 
@@ -85,7 +85,7 @@
 | **Claude TCP-only *(独立设置，默认关闭)*** | 在专用规则组 `claude-damn.<SID>.TcpOnly` 下阻断已识别 Claude EXE/MSIX 的全部出站 UDP（所有端口、接口与配置），不包含代理内核。启用、启动恢复与显式修复均验证旧会话退出并读回规则；开启后规则缺失、过期或证据不足均阻止启动，不可被可选检查降级。正常退出与卸载仅清理本用户托管规则，保留开关以便下次启动重建。*（可能影响语音、视频或其他实时功能。）* |
 | **Fail-Closed 阻断锁定与安全启动门禁** | 异常触发阻断后持续锁定状态，Claude 退出或 5 秒轻量巡检不会自动解封；阻断期间若 Claude 重新启动会再次强制终止。提供「安全启动 Claude」按钮与托盘入口，仅在未阻断且硬性环境检查全部通过时放行启动（兼容 EXE 与 MSIX）。 |
 | **系统代理与 TUN 双路径一致性 & 严格路径门禁** | 检测到系统 HTTP 代理启用时并行探测代理路径与绕过代理的 TUN 路径，面板保留两类证据并在国家或出口分歧时阻断。代理客户端或 VPN/TUN 网卡离线时立即跳过所有外网探针，杜绝真实 IP 直连暴露。 |
-| **多代理客户端识别与多源出口兜底** | 支持 `auto` / `Clash Verge` / `FlClash` / `sing-box` / `ClashX` / `Surge` / `WireGuard` / `other`，优先识别 `198.18.*` Fake-IP TUN 与 `0.0.0.0/0` 默认路由。IPv4 出口按 Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb` 兜底；时区支持 `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU 国家默认映射兜底。 |
+| **多代理客户端识别与多源出口兜底** | 支持 `auto` / `Clash Verge` / `FlClash` / `Clash Nyanpasu` / `Mihomo Party` / `v2rayN` / `sing-box` / `WireGuard` / `other`，优先识别 `198.18.*` Fake-IP TUN 与 `0.0.0.0/0` 默认路由。IPv4 出口按 Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb` 兜底；时区支持 `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU 国家默认映射兜底。 |
 | **双安装态兼容 & 单实例异步防卡死** | 自动发现 `%LOCALAPPDATA%\AnthropicClaude`、`%LOCALAPPDATA%\Programs\Claude` 与 MSIX `WindowsApps\Claude_` 及其 `Claude-Data\<PFN>` 数据目录。互斥锁（`Local\claude-damn.SingleInstance`）防双开并唤起已有窗口；后台异步巡检 + 超时保护 + 托盘有序退出，避免检查与退出互相干扰。 |
 
 ### 2. 24 项环境体检矩阵与地区自适应
@@ -113,9 +113,9 @@
 ### 4. 诊断工具箱、CLI 入口与脱敏诊断
 
 - **一键修复环境**（普通模式）：经由已提权的管理员助手完成 DNS 缓存刷新、时区同步、仅针对泄漏非 VPN 网卡禁用 IPv6 绑定、按 Clash 模式修复 Clash Verge `Script.js`（自动识别代理组、保留已有 `main`、重启并校验 `/rules`、失败自动回滚）及清理旧 `Merge.yaml`、刷新 WFP 策略。
-- **只读体检工具**：设备指纹体检（中文字体/GPU/分辨率/虚拟化特征）、Claude Code CLI 体检、独立代理传输诊断（`diagnose-proxy`，支持 URL 或私有 JSON `--config`，不写客户端日志、不创账号状态，退出码 `0`/`1`/`2`）。
-- **一次性安全隔离浏览器**：强制禁用扩展与非代理 UDP，确认网页无法通过 WebRTC 看到本机地址后才打开网址，关闭窗口自动销毁临时配置目录。
-- **持久化配置与脱敏诊断包** 结构化网络历史仅含时间和事件类型。诊断 ZIP 包含 `network-events.log`。本机回退快照 `config.json.previous` 去除了 IP 信誉 API Key，仍含目标 IP 和域名，不随诊断包导出。
+- **只读体检工具**：阻断记录（每次阻断的时间、原因和相关程序）、直连拦截记录（Claude 没走独立网关、已被拦下的连接）、线路查询（Clash 命中的规则、节点，以及独立网关会不会拒绝）、T3 Code 体检（逐项核对 Claude 提供方）、Claude Code CLI 体检、独立代理传输诊断（`diagnose-proxy`，支持 URL 或私有 JSON `--config`，不写客户端日志、不创账号状态，退出码 `0`/`1`/`2`）。
+- **一次性安全隔离浏览器**：强制禁用扩展与非代理 UDP，确认网页无法通过 WebRTC 看到本机地址后才打开网址，关闭窗口自动销毁临时配置目录。独立网关模式下所有网站都走网关，普通模式会先确认外网路由经过 TUN。
+- **持久化配置与脱敏诊断包** 结构化网络历史含时间和事件类型，阻断事件另记原因，不含地址、PID 和路径。诊断 ZIP 中的 `network-events.log` 只有时间和事件类型。本机回退快照 `config.json.previous` 去除了 IP 信誉 API Key，仍含目标 IP 和域名，不随诊断包导出。
 
 ---
 
@@ -180,7 +180,7 @@ flowchart TB
 
 ## 24 项环境体检矩阵
 
-下表以普通模式为准。独立网关模式不检查第 3 项，第 4 项改为核验网关和出口证据，时区、IPv6、出口稳定性和 IP 信誉只作提示，不影响启动。该模式另有 `dns-leak`（DNS 泄露），发现 Claude 通过 Windows 查询域名时记 `Warn`，同样不影响启动。
+下表以普通模式为准。独立网关模式不检查第 3 项，第 4 项改为核验网关和出口证据，时区、IPv6、出口稳定性和 IP 信誉只作提示，不影响启动。该模式另有 `dns-leak`（DNS 泄露），发现 Claude 自己的域名由 Windows 查询时记 `Warn`，内置浏览器打开的其他网站只列出，同样不影响启动。
 
 <details>
 <summary><strong>点击展开完整 24 项环境体检矩阵</strong></summary>
@@ -194,7 +194,7 @@ flowchart TB
 | 5 | `egress-ip` | 出口 IP | ≤ 60 秒 / 变化 | **硬检查** | 非 `CN`、匹配目标国家、固定 IP 及已启用的出口 IP 白名单，且系统代理与直连 TUN 路径出口一致 |
 | 6 | `ip-consistency` | 出口 IP 稳定性 | 运行期间采样 | 可选 | 切换出口或 48 小时内出现至少 3 个出口时提醒。启用白名单后，名单内切换免提醒 |
 | 7 | `timezone` | 时区一致性 | 启动 / 30 分钟 | 可选 | Windows 时区匹配出口 IANA 映射，退出/卸载自动恢复原时区 |
-| 8 | `locale` | 系统地区 Locale | 30 分钟 / 手动 | 可选 | `CurrentCulture.Name` 与目标 Locale 一致（不一致记 `Warn`） |
+| 8 | `locale` | 系统地区 Locale | 30 分钟 / 手动 | 可选 | 当前用户的区域格式与目标 Locale 一致（不一致记 `Warn`，可在「设置 → 出口与地区」同步） |
 | 9 | `dns` | DNS 解析 | 30 分钟 / 变化 | 可选 | 成功采集有效解析，Fake-IP TUN 匹配 `198.18.*`（空/失败记 `Unknown`） |
 | 10 | `ipv6` | IPv6 出口 | 30 分钟 / 手动 | **硬检查** | 非 VPN 网卡无 `::/0`、`2000::/3`、`64:ff9b::/96` 路由；公网 IPv6 与 IPv4 同国 |
 | 11 | `webrtc` | WebRTC 泄露 | 启动 / 30 分钟 | 可关闭 *(泄露永硬)* | 原生 STUN 与 WebView2 ICE 无非 VPN 公网候选；确认泄露**永不降级**。独立网关模式核验 WFP 的 UDP 阻断规则 |
@@ -241,7 +241,7 @@ flowchart TB
    ```powershell
    Get-FileHash .\claude-damn-*-windows-x64.zip -Algorithm SHA256
    ```
-3. 解压后运行 `claude-damn.App.exe`（如需注册开机计划任务与桌面快捷方式，推荐使用源码中的 `install.ps1`）。
+3. 解压到单独的文件夹，双击 `install.cmd` 并同意管理员授权。它会安装到 `%ProgramFiles%\claude-damn\App`，注册登录启动任务并创建桌面快捷方式，不需要 .NET SDK。只想临时试用，可以直接运行 `claude-damn.App.exe`。
 4. 按[首次使用](#首次使用)选择模式并完成检查。
 
 ### 方式二：从源码构建并安装
@@ -251,14 +251,18 @@ flowchart TB
 使用**管理员 PowerShell** 执行安装或卸载：
 
 ```powershell
-# 默认安装到 D:\Apps\claude-damn（支持 -InstallDir 自定义磁盘路径）
+# 默认安装到 %ProgramFiles%\claude-damn\App
 .\install.ps1
+
+# 或指定专用目录（目录中有其他文件时会停止安装）
 .\install.ps1 -InstallDir D:\Apps\claude-damn
 
 # 卸载（先通过 Helper --cleanup-all 清理 WFP、防火墙规则并恢复临时时区，保留用户账号存档）
 .\install.ps1 -Uninstall
-.\install.ps1 -Uninstall -InstallDir D:\Apps\claude-damn
 ```
+
+> [!IMPORTANT]
+> 管理员助手登录时以最高权限启动。自定义安装目录应只允许管理员写入，否则其他程序可能替换助手并取得管理员权限。以前装在 `D:\Apps\claude-damn` 的，重新运行 `.\install.ps1` 即可改用新目录；确认正常后手动删除旧目录。
 
 > [!TIP]
 > 点击窗口右上角关闭会隐藏到系统托盘；请从托盘菜单选择 **“退出并恢复时区与网络策略”**，以干净恢复原 Windows 时区、清理 `claude-damn` 防火墙规则并移除 WFP 出站锁。
@@ -305,7 +309,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 - **Clash Verge 全局模式**使用内核 hosts 将 `o1158394.ingest.us.sentry.io` 定向到 IPv6 丢弃地址 `100::c1a:de`，同时让内核解析器拒绝该域名的查询。程序分别检查控制器 A/AAAA 响应和 Windows 实际解析结果，并检查代理中是否仍有该域名未重定向的连接。需要启用全局扩展脚本、Mihomo DNS 和 `use-hosts`，系统 DNS 查询需由该内核接管。不会修改 Windows hosts 文件。
 - **规则模式**要求首条有效规则为 `DOMAIN,o1158394.ingest.us.sentry.io,REJECT`。FlClash 需手动添加或移除该规则。开启后若未通过核验或仍有上报连接，会阻止 Claude 启动或终止已有会话。切换模式后若未核验，请使用「诊断工具 → 修复 Clash 置顶规则」后复检。命令行修改开关只保存配置。
 - 普通模式的规则对同一 Mihomo 实例的所有应用生效，只覆盖该接收域名。服务端可能更换域名，业务域名内的事件也无法按 HTTPS 路径区分。Sentry、Datadog、Segment 和 Statsig 的连接计数不能证明上传了什么。启用日志后，线路审计仅在统计变化时记录分类计数和状态。
-- 「断线模拟与 WFP 自测」包含两项。命令 `disconnect-test` 离线验证六种故障下的启动、急停和保持阻断决策。命令 `wfp-loopback-test` 需要新版管理员助手，通过仅针对助手程序的临时 WFP 规则，验证 IPv4 和 IPv6 回环连接先成功、再被拒绝、最后恢复。两项均不关闭代理，也无法证明真实物理网卡断线时零泄露。
+- 断线验证只有命令行入口。`disconnect-test` 离线验证六种故障下的启动、急停和保持阻断决策。`wfp-loopback-test` 需要新版管理员助手，通过仅针对助手程序的临时 WFP 规则，验证 IPv4 和 IPv6 回环连接先成功、再被拒绝、最后恢复。两项均不关闭代理，也无法证明真实物理网卡断线时零泄露。
 - WebRTC 分别展示原生 STUN 和 WebView2 ICE。探针验证响应来源、事务 ID 和消息格式，核对同一服务器返回的多个映射地址及 ICE 关联地址。超时或结果不完整时保留未验证状态。Claude 的 UDP 防火墙规则单独核验。独立网关模式不运行 STUN 和 ICE 探测，改为按 WFP 规则判断，规则有效时显示「已由网关阻断」。
 
 启用 TCP-only 后，桌面巡检遇到过期规则会请求管理员助手自动刷新。已有桌面会话时暂缓，失败后至少间隔 30 秒再试。刷新须通过回读，原有启动和急停保护仍然生效。
@@ -314,9 +318,9 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 
 可达数统计收到 HTTP 响应的主机，包括 403 和 404。核心检查仍按预期状态码判断。出口优先对比配置的预期 IP，否则使用本轮 IPv4 出口。没有有效回显时显示未验证，不计入出口异常。探测结果不证明 Claude 进程实际使用相同出口。命令行 `claude-damn.Cli.exe domain-audit` 复用完整检查，逐项输出结果，只有所有主机状态正常且出口一致才返回 0。
 
-运行 `claude-damn.Cli.exe privacy-audit` 可查看脱敏的本机检查结果。桌面工具里的 CLI 体检也包含此报告。仅独立的 `privacy-audit` 避免调用外部 CLI。它检查 Desktop 活跃目录的两个 JSON 配置、Crashpad 目录、CLI 用户设置、当前工作目录和进程路径。字段缺失不能证明遥测已关闭。报告不读取对话或转储正文，也不验证转发服务的最终出口。
+运行 `claude-damn.Cli.exe privacy-audit` 可查看脱敏的本机检查结果。桌面工具里的 CLI 体检也包含此报告。CLI 体检遇到其他方式安装的 Claude Code 时会运行一次 `claude --version`，`privacy-audit` 不调用外部 CLI。它检查 Desktop 活跃目录的两个 JSON 配置、Crashpad 目录、CLI 用户设置、当前工作目录和进程路径。字段缺失不能证明遥测已关闭。报告不读取对话或转储正文，也不验证转发服务的最终出口。
 
-升级后请刷新 WFP 和已启用的 TCP-only 规则。除 Desktop 安装目录外，规则还覆盖当前用户常见的原生、npm 和桌面内置版本目录中的 Claude Code EXE。自定义目录、共享 Node 解释器、外部代理和任意工具进程不自动加入。严格模式禁止回环时，本机 API 转发可能无法使用。候选路径数量不代表已生效的规则数量。
+升级后请刷新 WFP 和已启用的 TCP-only 规则。除 Desktop 安装目录外，规则还覆盖桌面内置版本，以及用官方脚本、npm、pnpm、Yarn、Bun、Volta、nvm、fnm、Scoop 或 WinGet 安装的 Claude Code EXE。其他位置的 Claude Code 不受保护，启用 CLI 防护和运行 CLI 体检时会列出它的路径。共享 Node 解释器、外部代理和任意工具进程不自动加入。严格模式禁止回环时，本机 API 转发可能无法使用。候选路径数量不代表已生效的规则数量。
 
 启动 claude-damn 前设置环境变量 `CLAUDE_DAMN_MINIMAL_ENV=1` 可让直接启动的 Desktop EXE 仅继承基本 Windows 环境变量。此选项可能影响依赖自定义环境的工具，默认关闭，不适用于 MSIX 系统激活或独立 CLI。账号切换不会隔离整个 Windows 用户配置。
 
@@ -328,11 +332,13 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `check-item <check-id>` | 真单项复检并按最小依赖刷新关联项 |
 | `status` / `switch <A\|B\|C\|D> [--no-launch]` | 查询当前槽位或执行 Fail-Closed 原子账号切换 |
 | `set-region` | 切换节点后重新探测出口国家、时区与期望 Locale |
-| `get-client` / `set-client <mode>` | 查看或设置代理客户端模式（`auto` / `clash-verge` / `flclash` / `sing-box` / `clashx` / `surge` / `wireguard` / `other`） |
+| `get-client` / `set-client <mode>` | 查看或设置代理客户端模式（`auto` / `clash-verge` / `flclash` / `clash-nyanpasu` / `mihomo-party` / `v2rayn` / `sing-box` / `wireguard` / `other`） |
 | `get-flclash-controller` / `set-flclash-controller <port\|127.0.0.1:port\|auto>` | 查看或配置 FlClash 本机控制端口 |
+| `get-clash-folder` / `set-clash-folder <文件夹\|auto>` | 查看或设置 Clash 配置文件夹，便携版需要设置 |
 | `tcp-only-enable` / `tcp-only-status` / `tcp-only-disable` | 启用、查询或关闭 Claude 专用出站 UDP 阻断规则 |
-| `rules-status` / `fingerprint` / `cli-info` | 审计 Clash 置顶规则、设备指纹特征与 Claude Code CLI 环境 |
-| `open-safe <http(s)://url>` | 启动禁用扩展与非代理 UDP 的一次性安全隔离浏览器 |
+| `rules-status` / `cli-info` | 审计 Clash 置顶规则，或查看本机每份 Claude Code 的版本和受保护的进程 |
+| `route <域名或网址>` | 查询 Clash 命中的规则、所走的节点，以及独立网关会不会拒绝。线路异常时退出码为 `1` |
+| `open-safe <http(s)://url>` | 启动禁用扩展与非代理 UDP 的一次性安全隔离浏览器，独立网关模式下走网关 |
 | `diagnose-proxy [--proxy <url> \| --config <file.json>]` | 独立代理传输诊断（零状态副作用，退出码 `0`/`1`/`2`） |
 | `routing-preview [json]` | 只读预检已保存配置或 JSON 草稿 |
 | `routing-scope` | 输出 Claude 保护范围、进程、规则和出口证明状态 |
@@ -342,6 +348,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `gateway-status` / `gateway-flow` | 查看网关状态或流量数据 |
 | `gateway-stop` / `gateway-disable` | 停止转发并保留阻断，或停用网关并恢复普通模式 |
 | `gateway-cli [on\|t3\|off\|status]` | 接入全部独立 CLI、只接入 T3 Code 专用程序、关闭或查看状态 |
+| `t3-check` | 逐项检查 T3 Code 的专用程序、Claude 提供方设置和登录状态，有问题时退出码为 `1` |
 | `gateway-browser [on\|off\|status]` | 让浏览器访问 Claude 相关域名时走独立网关、关闭或查看状态 |
 | `browser [https://url]` | 打开 Claude 专用窗口，窗口内的所有网站都走独立网关 |
 | `live-audit [--t3]` | 核对实时线路与遥测。`--t3` 只核对 T3 Code 专用程序的 TCP 连接，仅 Desktop 在线时不通过 |
@@ -349,6 +356,8 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `disconnect-test` / `wfp-loopback-test` | 离线模拟断线决策，或用临时规则自测 WFP 阻断 |
 | `claude [参数...]` | 在独立网关就绪时启动独立安装的 Claude CLI，返回它的退出码 |
 | `network-history [1\|7\|30]` | 读取结构化网络事件历史 |
+| `block-history [1\|7\|30]` | 列出每次阻断的时间、原因、相关程序和解除时间，默认 7 天 |
+| `direct-attempts` | 列出本次网关会话中 Claude 没走独立网关、已被拦下的连接 |
 | `snapshot-export <A\|B\|C\|D> <file.csnap>` | 导出 `CSNAP001` 加密快照 *（密码经 stdin 传入）* |
 | `snapshot-import <file.csnap> <A\|B\|C\|D>` | 导入 `CSNAP001` 加密快照 *（密码经 stdin 传入）* |
 | `get-check-config` / `set-check-config '<json>'` | 读取或更新检查策略配置（`tcpOnlyEnabled`、`disabled`、`webrtcPolicy`、`ipReputation` 等） |
@@ -390,7 +399,7 @@ dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 
 - claude-damn 启动后会只读检查 GitHub 正式 Release，也可以在主窗口点击「检查更新」。
 - 安装更新前会下载共享运行目录压缩包、核对 `SHA256SUMS-release.txt` 中的 **SHA-256**，并请求管理员确认；确认后先恢复时区与网络策略，再原子替换程序文件。
-- 更新失败会自动回滚，旧程序目录作为 `.rollback.<事务号>` 保留；账号存档、配置与运行状态位于 `%LOCALAPPDATA%\claude-damn`，不随 OTA 替换。
+- 更新失败会自动回滚，旧程序目录作为 `.rollback.<事务号>` 保留，更新成功后只留最近一份；账号存档、配置与运行状态位于 `%LOCALAPPDATA%\claude-damn`，不随 OTA 替换。
 - 推送 `claude-damn-vMAJOR.MINOR.PATCH` 标签即可触发 [`.github/workflows/claude-damn-release.yml`](./.github/workflows/claude-damn-release.yml)，自动生成 Windows x64 zip 与 SHA-256 清单。
 
 > [!WARNING]

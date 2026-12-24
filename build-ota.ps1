@@ -44,6 +44,11 @@ foreach ($id in @('claude-damn', $previous)) {
     [void][System.Management.Automation.Language.Parser]::ParseInput($script, [ref]$null, [ref]$errorsFound)
     if ($errorsFound) { throw $errorsFound }
     [IO.File]::WriteAllText((Join-Path $root 'apply-update.ps1'), $script, [Text.UTF8Encoding]::new($true))
+    # The compatibility package only updates old installations. New ones start from the standard package.
+    if (-not $legacy) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.cmd') -Destination $root
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install.ps1') -Destination $root
+    }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-gateway.ps1') -Destination $root
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'prepare-t3-code.ps1') -Destination $root
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $root

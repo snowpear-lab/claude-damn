@@ -271,7 +271,7 @@ internal sealed record FlowView(string State, Tone Tone, string Note, string Cli
             AllBlocked = blocked,
             ClientName = dual ? "Desktop + CLI" : "Claude",
             NoticeTone = recent && tone == Tone.Ok ? Tone.Warn : tone,
-            Upstream = string.IsNullOrWhiteSpace(flow?.Upstream) ? "待连接" : flow.Upstream,
+            Upstream = string.IsNullOrWhiteSpace(flow?.Upstream) ? "待连接" : flow.Upstream + (flow.ExitOnly ? "\n只核验出口" : ""),
             HealthText = legacy ? "助手需更新" : starting ? "正在探测" : stale ? "等待出口复核" : flow?.Health is { Ready: true } live
                 ? $"{live.Ip} · {live.Country}  /  {live.ProbeMs} ms" : down ? "暂停转发 · 自动重试" : "等待探测",
             PathCheck = check,
@@ -387,7 +387,8 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         {
             var saved = vm.Coordinator.Gateway.Read();
             Port.Text = saved?.Server == "127.0.0.1" ? saved.Port.ToString() : "";
-            SetupNote.Text = saved == null ? "首次启用会自动识别 Clash Verge 或 FlClash。" :
+            OtherProxy.IsChecked = saved?.ExitOnly == true;
+            SetupNote.Text = saved == null ? "首次启用会自动识别 Clash Verge 或 FlClash，其他代理请填写端口并勾选下方选项。" :
                 $"已配置 {saved.Server}:{saved.Port}。更换上游前请完全退出 Claude。";
         }
         catch (Exception) { SetupNote.Text = "配置文件无法读取，请检查 gateway.json。"; }
@@ -431,7 +432,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         Configure.Content = Setup.IsVisible ? "收起配置" : "配置上游";
         Switch.IsEnabled = idle && !Setup.IsVisible;
         Disable.IsEnabled = Configure.IsEnabled = CheckTelemetry.IsEnabled = OpenWindow.IsEnabled = idle;
-        ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = CliSwitch.IsEnabled = BrowserSwitch.IsEnabled = idle;
+        ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = OtherProxy.IsEnabled = CliSwitch.IsEnabled = BrowserSwitch.IsEnabled = idle;
         BrowserSwitch.IsChecked = state.Config.GatewayBrowserEnabled;
         var selected = state.Config.CliScope != GatewayCliScope.Off;
         CliSwitch.IsChecked = selected;
@@ -484,6 +485,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
             else
             {
                 Port.Text = profile.Port.ToString();
+                OtherProxy.IsChecked = false;
                 SetupNote.Text = $"127.0.0.1:{profile.Port} · SOCKS5 握手通过，尚未保存。";
             }
         }
@@ -495,7 +497,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
     {
         if (DataContext is not StatusViewModel vm) return;
         GatewayUpstream profile;
-        try { profile = GatewaySetup.Local(Port.Text.Trim()); }
+        try { profile = GatewaySetup.Local(Port.Text.Trim(), OtherProxy.IsChecked == true); }
         catch (ArgumentException ex) { SetupNote.Text = ex.Message; Port.Focus(); return; }
         SetupNote.Text = "";
         var apply = vm.Coordinator.ChangeIndependentAsync(true, profile);

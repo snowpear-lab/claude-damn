@@ -53,6 +53,8 @@ internal static class SettingsService
             FlClashController = !string.Equals(candidate.FlClashController, baseline.FlClashController, StringComparison.OrdinalIgnoreCase)
                 ? candidate.FlClashController
                 : disk.FlClashController,
+            ClashFolder = !string.Equals(candidate.ClashFolder, baseline.ClashFolder, StringComparison.OrdinalIgnoreCase)
+                ? candidate.ClashFolder : disk.ClashFolder,
             ClashProxyGroup = !string.Equals(candidate.ClashProxyGroup, baseline.ClashProxyGroup, StringComparison.Ordinal)
                 ? candidate.ClashProxyGroup
                 : disk.ClashProxyGroup,

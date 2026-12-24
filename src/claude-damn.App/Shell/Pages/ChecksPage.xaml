@@ -215,7 +215,7 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <DockPanel Margin="0,6">
-                                                <TextBlock Width="102" Style="{StaticResource ShellCaption}" Text="{Binding Label}"/>
+                                                <TextBlock Width="102" Padding="0,0,8,0" TextWrapping="Wrap" Style="{StaticResource ShellCaption}" Text="{Binding Label}"/>
                                                 <TextBlock Text="{Binding Value}" TextWrapping="Wrap" LineHeight="20"/>
                                             </DockPanel>
                                         </DataTemplate>

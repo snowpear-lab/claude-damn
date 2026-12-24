@@ -159,9 +159,10 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
         foreach (var info in slots)
             Slots.First(card => card.Slot == info.Slot).Apply(info);
         var current = slots.FirstOrDefault(info => info.IsCurrent)?.Slot;
-        CurrentText = string.IsNullOrEmpty(current)
-            ? "还没有绑定槽位。第一次切换时，现在的 Claude 数据会归档到槽位 A。"
-            : $"当前使用槽位 {current}。切换前会先复检环境，未通过就不切换；切换失败会自动回滚。";
+        CurrentText = !string.IsNullOrEmpty(current)
+            ? $"当前使用槽位 {current}。切换前会先复检环境，未通过就不切换；切换失败会自动回滚。"
+            : "还没有绑定槽位。第一次切换时，现在的 Claude 数据会归档到" +
+                (_coordinator.Accounts.FreeSlot() is { } free ? $"槽位 {free}。" : "单独的文件夹，不覆盖已有存档。");
         RefreshAvailability();
     }
 

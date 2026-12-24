@@ -202,7 +202,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
 
         TimeZoneInfo.ClearCachedData();
         var currentWindowsTimezone = TimeZoneInfo.Local.Id;
-        var currentLocale = CultureInfo.CurrentCulture.Name;
+        var currentLocale = UserLocale();
 
         PrepareEvidence(adapter, protectedProcesses, config);
         if (_contextChanged || EgressRefreshDue())
@@ -526,7 +526,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
 
         TimeZoneInfo.ClearCachedData();
         var currentWindowsTimezone = TimeZoneInfo.Local.Id;
-        var currentLocale = CultureInfo.CurrentCulture.Name;
+        var currentLocale = UserLocale();
 
         PrepareEvidence(adapter, protectedProcesses, config, refreshDestinations: full);
         full |= _contextChanged;
@@ -955,14 +955,18 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 return HasAnyProcess("sing-box")
                     ? (display, true, "sing-box 运行中")
                     : (display, false, "sing-box 未运行");
-            case ProxyClientModes.ClashX:
-                return HasAnyProcess("ClashX")
-                    ? (display, true, "ClashX 运行中")
-                    : (display, false, "ClashX 未运行");
-            case ProxyClientModes.Surge:
-                return HasAnyProcess("Surge")
-                    ? (display, true, "Surge 运行中")
-                    : (display, false, "Surge 未运行");
+            case ProxyClientModes.ClashNyanpasu:
+                return HasAnyProcess(ClashSource.NyanpasuPrograms)
+                    ? (display, true, "Clash Nyanpasu 运行中")
+                    : (display, false, "Clash Nyanpasu 未运行");
+            case ProxyClientModes.MihomoParty:
+                return HasAnyProcess(ClashSource.PartyPrograms)
+                    ? (display, true, "Mihomo Party 运行中")
+                    : (display, false, "Mihomo Party 未运行");
+            case ProxyClientModes.V2RayN:
+                return HasAnyProcess("v2rayN")
+                    ? (display, true, "v2rayN 运行中")
+                    : (display, false, "v2rayN 未运行");
             case ProxyClientModes.WireGuard:
                 return HasRunningWireGuardService()
                     ? (display, true, "WireGuardTunnel 服务运行中")
@@ -970,9 +974,10 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             default: // auto
                 if (HasAnyProcess("verge-mihomo")) return ("Clash Verge", true, "自动识别：verge-mihomo 运行中");
                 if (HasAnyProcess("FlClashCore", "FlClash")) return ("FlClash", true, "自动识别：FlClash 运行中");
+                if (HasAnyProcess(ClashSource.PartyPrograms)) return ("Mihomo Party", true, "自动识别：Mihomo Party 运行中");
+                if (HasAnyProcess(ClashSource.NyanpasuPrograms)) return ("Clash Nyanpasu", true, "自动识别：Clash Nyanpasu 运行中");
+                if (HasAnyProcess("v2rayN")) return ("v2rayN", true, "自动识别：v2rayN 运行中");
                 if (HasAnyProcess("sing-box")) return ("sing-box", true, "自动识别：sing-box 运行中");
-                if (HasAnyProcess("ClashX")) return ("ClashX", true, "自动识别：ClashX 运行中");
-                if (HasAnyProcess("Surge")) return ("Surge", true, "自动识别：Surge 运行中");
                 if (HasRunningWireGuardService()) return ("WireGuard", true, "自动识别：WireGuard 服务运行中");
                 // In auto mode, fall back to TUN-only verification so custom VPNs (Tailscale/Astrill/OpenVPN) aren't false-killed
                 return ("自动识别（仅 TUN）", true, "未检测到已知代理内核进程，将按在线 VPN/TUN 网卡校验");
@@ -988,7 +993,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             return (null, false, false, "托管 TUN 未就绪，请检查 gateway-status，禁止切换到其他网卡");
         if (result.Adapter is null)
         {
-            var diagnostic = await ClashInspector.ReadClashVergeTunDiagnosticAsync(config.ProxyClientMode, cancellationToken);
+            var diagnostic = await ClashInspector.ReadClashVergeTunDiagnosticAsync(config, cancellationToken);
             if (!string.IsNullOrEmpty(diagnostic))
             {
                 return (null, false, false, diagnostic);
@@ -1061,6 +1066,17 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
 
         return (chosen, isFakeIp, hasDefaultRoute, isFakeIp ? "198.18 假 IP 段 TUN" : "通用虚拟网卡");
     }
+
+    /// <summary>The region format of the current user as Windows has it now. .NET keeps the one from program start.</summary>
+    internal static string UserLocale()
+    {
+        using var settings = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\International");
+        return settings?.GetValue("LocaleName") is string { Length: > 0 } name ? name : CultureInfo.CurrentCulture.Name;
+    }
+
+    /// <summary>Where Windows sends a public address, against the adapter that should carry it.</summary>
+    internal static DestinationRoute PublicRoute(NetworkInterface adapter) =>
+        new NativeNetworkEvidence().InspectRoute(IPAddress.Parse("1.1.1.1"), GetIpv4InterfaceIndex(adapter));
 
     private static bool HasFakeIpAddress(NetworkInterface item) =>
         item.GetIPProperties().UnicastAddresses.Any(addr =>

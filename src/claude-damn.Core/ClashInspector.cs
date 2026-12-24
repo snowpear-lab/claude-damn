@@ -70,8 +70,10 @@ public sealed partial class ClashInspector
         return Path.Combine(appData, "io.github.clash-verge-rev.clash-verge-rev");
     }
 
-    public static string? FindFlClashConfigPath()
+    public static string? FindFlClashConfigPath(string? folder = null)
     {
+        if (!string.IsNullOrWhiteSpace(folder))
+            return Path.Combine(folder, "config.yaml") is var chosen && File.Exists(chosen) ? chosen : null;
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         foreach (var path in new[]
@@ -90,16 +92,15 @@ public sealed partial class ClashInspector
     }
 
     public static async Task<string> ReadClashVergeTunDiagnosticAsync(
-        string proxyClientMode,
+        ClaudeDamnConfig config,
         CancellationToken cancellationToken)
     {
-        if (!string.Equals(proxyClientMode, ProxyClientModes.ClashVerge, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(proxyClientMode, ProxyClientModes.Auto, StringComparison.OrdinalIgnoreCase))
+        if (ProxyClientModes.Normalize(config.ProxyClientMode) is not (ProxyClientModes.ClashVerge or ProxyClientModes.Auto) ||
+            ClashSource.For(config) is not { IsVerge: true, Folder: var dir })
         {
             return string.Empty;
         }
 
-        var dir = FindClashVergeDir();
         var uiTunEnabled = string.Equals(
             ReadYamlScalar(Path.Combine(dir, "verge.yaml"), "enable_tun_mode"),
             "true",
@@ -340,7 +341,10 @@ public sealed partial class ClashInspector
     {
         if (config.IndependentGatewayEnabled && config.BlockDesktopTelemetry)
             return new(false, false, "独立网关直接阻断桌面上报，未修改共享的 Clash 规则。请在首页点击「复检遥测」核验网关。");
-        var dir = FindClashVergeDir();
+        var source = ClashSource.For(config);
+        if (!source.IsVerge)
+            return new(false, false, $"{ProxyClientModes.DisplayName(source.Mode)} 不支持自动写入规则，请在客户端内添加。规则见「设置」中的域名清单");
+        var dir = source.Folder;
         if (!Directory.Exists(dir))
         {
             return new ClashRuleFixResult(false, false, $"未找到 Clash Verge 配置目录：{dir}");
@@ -349,7 +353,7 @@ public sealed partial class ClashInspector
         var domainRules = ClaudeDomainCatalog.Rules(config);
         var pinnedCount = domainRules.Count + PinnedPorts.Count + (config.BlockDesktopTelemetry ? 1 : 0);
         var endpoint = await ResolveEndpointAsync(config, preferFlClash: false, cancellationToken);
-        var mode = await DetectClashModeAsync(endpoint, isFlClash: false, cancellationToken);
+        var mode = await DetectClashModeAsync(endpoint, isFlClash: false, cancellationToken, config);
         if (expectedMode is not null && expectedMode != mode)
             return new(false, false, "代理模式已变化，未修改扩展脚本，请核对后重试");
         if (mode == "global")
@@ -572,7 +576,7 @@ public sealed partial class ClashInspector
         try
         {
             var modeKey = ProxyClientModes.Normalize(config.ProxyClientMode);
-            if (modeKey is not (ProxyClientModes.ClashVerge or ProxyClientModes.FlClash or ProxyClientModes.Auto))
+            if (modeKey != ProxyClientModes.Auto && !ProxyClientModes.IsClash(modeKey))
                 return ClaudeRouting.Inspect(config, mode, rules, default);
             var endpoint = await ResolveEndpointAsync(config, IsFlClashActive(modeKey), deadline.Token);
             if (endpoint is null || (!endpoint.IsNamedPipe &&
@@ -608,8 +612,12 @@ public sealed partial class ClashInspector
         var modeKey = ProxyClientModes.Normalize(config.ProxyClientMode);
         var webrtcPolicy = WebRtcPolicies.Normalize(config.WebRtcPolicy);
         var isFlClash = IsFlClashActive(modeKey);
-        var isClashFamily = modeKey is ProxyClientModes.ClashVerge or ProxyClientModes.FlClash ||
-                            (modeKey == ProxyClientModes.Auto && (isFlClash || Directory.Exists(FindClashVergeDir())));
+        var source = ClashSource.For(config);
+        var folder = source.Folder;
+        // The other clients have no script this app can write, so the user has to add the rules.
+        var missing = isFlClash || source.IsVerge ? "fail" : "warn";
+        var isClashFamily = ProxyClientModes.IsClash(modeKey) ||
+                            (modeKey == ProxyClientModes.Auto && (isFlClash || Directory.Exists(folder)));
         if (!isClashFamily)
         {
             return new ClashAuditResult(
@@ -623,13 +631,13 @@ public sealed partial class ClashInspector
         }
 
         var endpoint = await ResolveEndpointAsync(config, isFlClash, cancellationToken);
-        var clashMode = await DetectClashModeAsync(endpoint, isFlClash, cancellationToken);
+        var clashMode = await DetectClashModeAsync(endpoint, isFlClash, cancellationToken, config);
 
         if (clashMode == "global")
         {
             if (config.BlockDesktopTelemetry)
             {
-                var verified = !isFlClash && endpoint is not null && HasGlobalTelemetry(FindClashVergeDir()) &&
+                var verified = !isFlClash && endpoint is not null && HasGlobalTelemetry(folder) &&
                     await VerifyGlobalDnsAsync(endpoint, cancellationToken);
                 return new("global", verified ? "ok" : "fail", verified
                     ? "全局模式，桌面遥测 DNS 已核验。连接状态见实时线路与遥测"
@@ -688,7 +696,7 @@ public sealed partial class ClashInspector
                     headPreview)
                 : new ClashAuditResult(
                     "rule",
-                    "fail",
+                    missing,
                     $"规则模式：内核前 {pinnedCount} 条未加载完整 Claude 置顶规则或端口目标不符合策略（{webrtcPolicy}）",
                     false,
                     endpoint?.Source ?? string.Empty,
@@ -697,7 +705,7 @@ public sealed partial class ClashInspector
         }
 
         var hint = FormatApiHint(reason, isFlClash);
-        if (!isFlClash && HasManagedScriptRules())
+        if (!isFlClash && source.IsVerge && HasManagedScriptRules(source.Folder))
         {
             return new ClashAuditResult(
                 "rule",
@@ -711,7 +719,7 @@ public sealed partial class ClashInspector
 
         return new ClashAuditResult(
             "rule",
-            "fail",
+            missing,
             $"未验证到置顶规则（{hint}）",
             null,
             endpoint?.Source ?? string.Empty,
@@ -1059,10 +1067,12 @@ public sealed partial class ClashInspector
     {
         if (preferFlClash)
         {
-            return await ResolveFlClashEndpointAsync(config.FlClashController, cancellationToken);
+            return await ResolveFlClashEndpointAsync(config, cancellationToken);
         }
 
-        var dir = FindClashVergeDir();
+        var source = ClashSource.For(config);
+        if (!source.IsVerge) return await ResolveEndpointAsync(source, cancellationToken);
+        var dir = source.Folder;
         ClashEndpoint? firstConfiguredTcp = null;
 
         // 1. If clash-verge.yaml explicitly declares a TCP external-controller, prefer it when reachable
@@ -1120,10 +1130,29 @@ public sealed partial class ClashInspector
 
         if (ProxyClientModes.Normalize(config.ProxyClientMode) == ProxyClientModes.Auto)
         {
-            return await ResolveFlClashEndpointAsync(config.FlClashController, cancellationToken);
+            return await ResolveFlClashEndpointAsync(config, cancellationToken);
         }
 
         return null;
+    }
+
+    private static async Task<ClashEndpoint?> ResolveEndpointAsync(ClashSource source, CancellationToken cancellationToken)
+    {
+        var secret = source.Paths.Select(path => ReadYamlScalar(path, "secret")).FirstOrDefault(text => !string.IsNullOrEmpty(text)) ?? "";
+        ClashEndpoint? configured = null;
+        IEnumerable<string> pipes = [];
+        // The name holds a folder and changes with every start, so only the live list tells it.
+        if (source.Pipes != null)
+            try { pipes = Directory.GetFiles(@"\\.\pipe\").Select(path => path[9..]).Where(name => name.StartsWith(source.Pipes, StringComparison.OrdinalIgnoreCase)).ToArray(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        foreach (var candidate in pipes.Select(name => new ClashEndpoint(@"\\.\pipe\" + name, secret, source.Mode + "-pipe", name))
+                     .Concat(source.Paths.Select(path => ClashEndpointValidator.NormalizeLoopbackEndpoint(ReadYamlScalar(path, "external-controller")))
+                         .OfType<string>().Distinct().Select(address => new ClashEndpoint("http://" + address, secret, source.Mode))))
+        {
+            if (await TestVersionEndpointAsync(candidate, cancellationToken)) return candidate;
+            configured ??= candidate;
+        }
+        return configured;
     }
 
     internal static string? NormalizePipeName(string? rawPipePath)
@@ -1193,10 +1222,11 @@ public sealed partial class ClashInspector
     }
 
     private static async Task<ClashEndpoint?> ResolveFlClashEndpointAsync(
-        string? controllerOverride,
+        ClaudeDamnConfig config,
         CancellationToken cancellationToken)
     {
-        var yaml = FindFlClashConfigPath();
+        var controllerOverride = config.FlClashController;
+        var yaml = FindFlClashConfigPath(config.ClashFolder);
         var secret = yaml is not null ? ReadYamlScalar(yaml, "secret") ?? string.Empty : string.Empty;
 
         var normalizedOverride = ClashEndpointValidator.NormalizeLoopbackEndpoint(controllerOverride);
@@ -1410,8 +1440,10 @@ public sealed partial class ClashInspector
     internal static async Task<string> DetectClashModeAsync(
         ClashEndpoint? endpoint,
         bool isFlClash,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ClaudeDamnConfig? config = null)
     {
+        config ??= ClaudeDamnConfig.CreateDefault();
         if (endpoint is not null)
         {
             try
@@ -1437,10 +1469,10 @@ public sealed partial class ClashInspector
 
         if (!isFlClash)
         {
-            var dir = FindClashVergeDir();
-            foreach (var fileName in new[] { "clash-verge.yaml", "config.yaml", "verge.yaml" })
+            var source = ClashSource.For(config);
+            foreach (var path in source.IsVerge ? source.Paths.Append(Path.Combine(source.Folder, "verge.yaml")) : source.Paths)
             {
-                var mode = ReadYamlScalar(Path.Combine(dir, fileName), "mode")?.ToLowerInvariant();
+                var mode = ReadYamlScalar(path, "mode")?.ToLowerInvariant();
                 if (mode is "global" or "rule" or "direct")
                 {
                     return mode;
@@ -1448,7 +1480,7 @@ public sealed partial class ClashInspector
             }
         }
 
-        var flPath = FindFlClashConfigPath();
+        var flPath = FindFlClashConfigPath(config.ClashFolder);
         if (flPath is not null)
         {
             var mode = ReadYamlScalar(flPath, "mode")?.ToLowerInvariant();

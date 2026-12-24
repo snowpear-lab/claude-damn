@@ -107,9 +107,25 @@
                 </ItemsControl>
 
                 <!-- Tools that take input -->
-                <TextBlock Text="隔离测试" Style="{StaticResource ShellSectionHeader}" Margin="2,0,0,10"/>
+                <TextBlock Text="线路测试" Style="{StaticResource ShellSectionHeader}" Margin="2,0,0,10"/>
                 <Border Style="{StaticResource ShellCard}" Padding="20,18">
                     <StackPanel>
+                        <DockPanel DataContext="{Binding RouteTool}">
+                            <ContentPresenter DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource ToolIcon}"/>
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource ShellTextBrush}" VerticalAlignment="Center"/>
+                                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource RiskChip}"/>
+                                </StackPanel>
+                                <TextBlock Text="{Binding Description}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap" LineHeight="18" Margin="0,4,0,10"/>
+                                <DockPanel>
+                                    <ContentPresenter DockPanel.Dock="Right" Content="{Binding}" ContentTemplate="{StaticResource RunButton}" Margin="8,0,0,0"/>
+                                    <ui:TextBox Text="{Binding DataContext.RouteHost, RelativeSource={RelativeSource AncestorType=UserControl}, UpdateSourceTrigger=PropertyChanged}"
+                                                FontFamily="{StaticResource ShellMonoFont}" AutomationProperties.Name="要查询线路的域名"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </DockPanel>
+                        <Border Height="1" Background="{StaticResource ShellDividerBrush}" Margin="0,18"/>
                         <DockPanel DataContext="{Binding BrowserTool}">
                             <ContentPresenter DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource ToolIcon}"/>
                             <StackPanel>

@@ -172,6 +172,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     /// <summary>Startup sequence, run once the main window has loaded.</summary>
     public async Task StartAsync()
     {
+        await RecoverAccountSwitchAsync();
         var helperReady = await EnsureHelperAvailableAsync();
         if (_exiting || _allowExit)
         {
@@ -680,7 +681,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             : original with { Unconfirmed = !result.Success };
         SaveCliState();
         SetBlockedBadge();
-        if (original is null) RecordNetworkEvent(NetworkEventKind.CliBlocked);
+        if (original is null) RecordNetworkEvent(NetworkEventKind.CliBlocked, BlockReason.Of(failures, trigger, gateway: true));
         if (!result.Success) RecordNetworkEvent(NetworkEventKind.CliBlockUnconfirmed);
         _logger.LogAction(original is null ? "cli-trip-block" : "cli-enforce-block",
             result.Success ? "blocked" : "unconfirmed", 0, report.Checks, _config.LoggingEnabled);
@@ -704,7 +705,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         SetBlockedBadge();
 
         SaveClaudeDamnState(report.ObservedAt);
-        if (!enforcing) RecordNetworkEvent(NetworkEventKind.Blocked);
+        if (!enforcing) RecordNetworkEvent(NetworkEventKind.Blocked, BlockReason.Of(failures, trigger, _config.IndependentGatewayEnabled));
         if (!firewall.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
         _logger.LogAction(enforcing ? "enforce-block" : "trip-block", firewall.Success ? "blocked" : "block-failed-terminated",
             0, report.Checks, _config.LoggingEnabled);
@@ -998,6 +999,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                     !_configStore.IsCurrent(_configFingerprint) ||
                     !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow))
                     throw new InvalidOperationException("网络、配置或检查结果发生变化，或出口证明过期，请重新执行安全启动");
+                // While its data is still moved aside, Claude would start as if it had never been used.
+                if (_accountManager.RecoverInterrupted() is { Success: false } missing)
+                    throw new InvalidOperationException(missing.Message);
                 ClaudeLauncher.Launch(target);
             });
             _logger.LogAction("safe-launch", "ok", started.ElapsedMilliseconds, report?.Checks, _config.LoggingEnabled);
@@ -1473,11 +1477,11 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     private bool NetworkCurrent(long version) => _networkChanges.Current(version, Interlocked.Read(ref _handledVersion));
 
-    private void RecordNetworkEvent(NetworkEventKind kind)
+    private void RecordNetworkEvent(NetworkEventKind kind, BlockReason? reason = null)
     {
         if (_networkEvents.Count >= 30) _networkEvents.Dequeue();
-        _networkEvents.Enqueue(new(DateTimeOffset.UtcNow, kind));
-        _networkHistory.Record(kind, _config.LoggingEnabled);
+        _networkEvents.Enqueue(new(DateTimeOffset.UtcNow, kind, reason));
+        _networkHistory.Record(kind, _config.LoggingEnabled, reason);
         State.NetworkEventRevision++;
     }
 
@@ -1488,6 +1492,23 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         var prefix = !_config.LoggingEnabled ? "本次运行 · 未写入磁盘" :
             _networkHistory.StorageUnavailable ? "历史文件不可用" : $"近 {days} 天";
         return (events, $"{prefix} · {events.Count} 条 · 阻断 {events.Count(item => item.Kind is NetworkEventKind.Blocked or NetworkEventKind.CliBlocked)} 次");
+    }
+
+    /// <summary>Past blocks with their cause, for the tools page. Read-only, so not exclusive.</summary>
+    public async Task ShowBlockHistoryAsync()
+    {
+        const int days = 7;
+        try
+        {
+            var (events, _) = NetworkHistoryFor(days);
+            var period = !_config.LoggingEnabled ? "本次运行（日志已关闭）" :
+                _networkHistory.StorageUnavailable ? "历史文件不可用，本次运行" : $"近 {days} 天";
+            EmitTool(await Task.Run(() => BlockHistory.Report(BlockHistory.Read(events, _logger.ReadBlocks()), period, limit: 20)), append: false);
+        }
+        catch (Exception ex)
+        {
+            EmitTool($"[失败] 读取阻断记录失败：{ex.Message}", append: false);
+        }
     }
 
     private void TrackNetworkStatus(ClaudeDamnReport report)

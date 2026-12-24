@@ -8,7 +8,7 @@ public static class RoutingPresentation
     public static async Task<string> PreviewAsync(ClaudeDamnConfig config, CancellationToken cancellationToken,
         bool draft = false)
     {
-        var rows = config.ProxyClientMode is ProxyClientModes.WireGuard or ProxyClientModes.Other or ProxyClientModes.SingBox
+        var rows = ProxyClientModes.IsTunnel(config.ProxyClientMode)
             ? ClaudeRouting.TunnelRoutes(config)
             : await ClashInspector.InspectRoutingAsync(config, cancellationToken);
         var text = new StringBuilder(draft ? "只读预检 · 当前草稿" : "只读预检 · 已保存设置");

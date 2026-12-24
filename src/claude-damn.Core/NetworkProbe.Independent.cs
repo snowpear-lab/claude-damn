@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 
 namespace ClaudeDamn.Core;
@@ -153,7 +152,7 @@ public sealed partial class WindowsEnvironmentProbe
         ActiveProbeRoute.Value = null;
         TimeZoneInfo.ClearCachedData();
         var currentWindowsTimezone = TimeZoneInfo.Local.Id;
-        var currentLocale = CultureInfo.CurrentCulture.Name;
+        var currentLocale = UserLocale();
         var (clientLang, clientLangSource) = ReadClaudeClientLanguage();
         var helper = _helperStatusProvider is null
             ? await ClaudeDamnHelperClient.QueryStatusAsync("", false, token)

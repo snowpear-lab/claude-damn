@@ -210,8 +210,13 @@ internal static class ClaudeRouting
 
     // The relay needs every possible exit to be a proxy, but a load balancer
     // need not pick the same proxy every time.
-    internal static CheckStatus GatewayPolicyStatus(string name, JsonElement proxies) =>
-        Resolve(name, proxies, new(StringComparer.Ordinal), new(StringComparer.Ordinal), gateway: true).Status;
+    internal static CheckStatus GatewayPolicyStatus(string name, JsonElement proxies) => GatewayPolicy(name, proxies).Status;
+
+    internal static (CheckStatus Status, string Reason) GatewayPolicy(string name, JsonElement proxies)
+    {
+        var result = Resolve(name, proxies, new(StringComparer.Ordinal), new(StringComparer.Ordinal), gateway: true);
+        return (result.Status, result.Reason);
+    }
 
     private sealed record Resolution(CheckStatus Status, string Node, string Reason);
 

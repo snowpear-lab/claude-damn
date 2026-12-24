@@ -18,11 +18,17 @@ public sealed record GatewayFlow(Guid Session, DateTimeOffset At, long Attempts,
     // Null when the assistant only reports totals.
     public IReadOnlyList<TelemetryBlock>? TelemetryBlocks { get; init; }
 
+    /// <summary>The upstream is a local proxy whose rules cannot be read.</summary>
+    public bool ExitOnly { get; init; }
+
     // Null when the assistant predates the browser entrance.
     public BrowserFlow? Browser { get; init; }
 
     // Null when the assistant predates the window of its own for Claude.
     public BrowserFlow? Window { get; init; }
+
+    // Null when the assistant predates the record of refused direct connections.
+    public DirectWatch? Direct { get; init; }
 }
 
 /// <summary>One browser entrance. <c>Error</c> is why it is closed, or why the last site could not be reached.</summary>
@@ -36,15 +42,27 @@ public sealed record TelemetryBlock(TelemetryTarget Service, string Host, int Po
 /// Names Claude asked the system DNS service for since <c>Since</c>. An empty list proves nothing unless <c>Listening</c>
 /// is set. Shown on screen, never logged.
 /// </summary>
-public sealed record DnsWatch(DateTimeOffset Since, bool Listening, IReadOnlyList<DnsLookup> Lookups, string Error = "");
+public sealed record DnsWatch(DateTimeOffset Since, bool Listening, IReadOnlyList<DnsLookup> Lookups, string Error = "")
+{
+    /// <summary>Claude's own domains and the user's additions. Everything else mostly comes from the browser inside Claude Desktop.</summary>
+    public static bool IsClaude(ClaudeDamnConfig config, string host) => BrowserScript.Classify(config, host) == BrowserHost.Claude;
+
+    public IReadOnlyList<DnsLookup> OfClaude(ClaudeDamnConfig config) => Lookups.Where(lookup => IsClaude(config, lookup.Host)).ToArray();
+}
 
 /// <summary><c>Servers</c> are the DNS servers Windows sent the query to. The local cache can answer without one.</summary>
 public sealed record DnsLookup(string Host, bool Cli, long Count, DateTimeOffset First, DateTimeOffset Last,
     IReadOnlyList<string> Servers)
 {
     // The TUN adapter of Clash has its DNS server in the Fake-IP range.
+    private static bool IsClash(string server) => server.StartsWith("198.18.", StringComparison.Ordinal);
+
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool ByClash => Servers.Count > 0 && Servers.All(server => server.StartsWith("198.18.", StringComparison.Ordinal));
+    public bool ByClash => Servers.Count > 0 && Servers.All(IsClash);
+
+    /// <summary>The TUN was on, but Windows asked the DNS server of another adapter as well.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool BesidesClash => Servers.Any(IsClash) && !ByClash;
 
     public string Name => Cli ? $"{Host}（CLI）" : Host;
 

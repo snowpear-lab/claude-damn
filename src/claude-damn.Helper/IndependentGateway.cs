@@ -39,7 +39,7 @@ internal sealed class IndependentGateway : IDisposable
     private readonly HashSet<CancellationTokenSource> _revoked = new();
 
     // Called with _events held, so the session and its counts always agree.
-    private GatewayHealth HealthSnapshot()
+    internal GatewayHealth HealthSnapshot()
     {
         if (!_health.Ready) return _health;
         int Count(TelemetryTarget category) => _telemetry.Values.Count(t => t.Target == category);
@@ -65,6 +65,8 @@ internal sealed class IndependentGateway : IDisposable
     private readonly Func<CancellationToken, Task<GatewayHealth>>? _testProbe;
     // Browsers have a check of their own. One refused website makes it look for the controller again, and that must not slow Claude.
     private readonly GatewayRouteCheck? _checkRoute, _checkBrowser;
+    // Set when the upstream is not Clash. It then takes the place of both checks.
+    private readonly LocalProxyGuard? _local;
     private GatewayHealth _health;
     internal Func<ClaudeDamnConfig>? ReadExitPolicy { get; init; }
     // Without a port the entrance is left out.
@@ -75,8 +77,9 @@ internal sealed class IndependentGateway : IDisposable
     }
     internal int WindowPort { init => _window = new(value, "专用窗口", () => new(_upstream, _checkBrowser, ClaudeWindow.Classify, Permit, value)); }
     private readonly Entrance? _browser, _window;
-    // Only reports. Null in tests that do not need it.
+    // Only report. Null in tests that do not need them.
     internal DnsWatcher? Dns { get; init; }
+    internal DirectWatcher? Direct { get; init; }
     private CancellationTokenSource? _traffic;
     private bool _statusPending;
     private int _reconnects;
@@ -94,18 +97,23 @@ internal sealed class IndependentGateway : IDisposable
         : this(upstream, peer => authorize(peer) ? ClientKind.Claude : ClientKind.Denied, port, testProbe, checkRoute) { }
 
     internal IndependentGateway(GatewayProfile upstream, Func<IPEndPoint, ClientKind> authorize, int port,
-        Func<CancellationToken, Task<GatewayHealth>>? testProbe = null, GatewayRouteCheck? checkRoute = null)
+        Func<CancellationToken, Task<GatewayHealth>>? testProbe = null, GatewayRouteCheck? checkRoute = null,
+        LocalProxyGuard? local = null)
     {
         _upstream = upstream;
         _authorize = authorize;
         _testProbe = testProbe;
         if (testProbe == null) ReadExitPolicy = new ClaudeDamnConfigStore().Load;
+        _local = upstream.ExitOnly ? local ?? new(upstream.Port) : null;
+        if (_local != null) checkRoute ??= _local.CheckAsync;
         GatewayRouteCheck? Guard() => checkRoute ?? (testProbe == null ? ClashInspector.GatewayGuard(upstream) : null);
         _checkRoute = Guard();
         _checkBrowser = Guard();
         _health = new(false, "正在验证上游出口", Session: _session);
         _listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
-        _listener.Start(128);
+        try { _listener.Start(128); }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+        { throw new InvalidOperationException($"{NativeNetworkEvidence.DescribePortOwner(port)}，独立网关无法启动。请先退出该程序。", ex); }
         _accept = AcceptAsync(_stop.Token);
     }
 
@@ -142,9 +150,17 @@ internal sealed class IndependentGateway : IDisposable
             return current.GatewayPaths.Contains(path, StringComparer.OrdinalIgnoreCase)
                 ? current.GatewayCliPaths.Contains(path, StringComparer.OrdinalIgnoreCase) : null;
         }
+        static bool? IsCliProgram(string device)
+        {
+            var current = ClaudeInstallDiscovery.Discover();
+            return current.GatewayPaths.Any(path => DirectWatcher.SameFile(device, path))
+                ? current.GatewayCliPaths.Any(path => DirectWatcher.SameFile(device, path)) : null;
+        }
         var relay = new IndependentGateway(profile, Authorize, ClaudeDamnConfig.IndependentPort)
         {
-            BrowserPort = ClaudeDamnConfig.BrowserPort, WindowPort = ClaudeDamnConfig.WindowPort, Dns = DnsWatcher.Start(IsCli)
+            BrowserPort = ClaudeDamnConfig.BrowserPort, WindowPort = ClaudeDamnConfig.WindowPort,
+            Dns = DnsWatcher.Start(IsCli, host => DnsWatch.IsClaude(new ClaudeDamnConfigStore().Load(), host)),
+            Direct = DirectWatcher.Start(IsCliProgram)
         };
         try
         {
@@ -290,17 +306,19 @@ internal sealed class IndependentGateway : IDisposable
         if (!Verified()) return new(false, "独立网关的 WFP 绑定未通过复核");
         lock (_events) if (current.Session != _session) return HealthSnapshot();
         using var proxy = _upstream.CreateProbeClient(_checkRoute);
-        var trace = await proxy.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace", token);
+        var (ip, country) = await ReadExitAsync(proxy, _local == null ? "www.cloudflare.com" : GatewayDomainProbe.Host, token);
+        // Unreadable rules may send Claude's domains to different exits.
+        var other = _local != null && !(heartbeat && current.Ready)
+            ? await ReadExitAsync(proxy, "api.anthropic.com", token) : (ip, country);
         var checkedAt = DateTimeOffset.UtcNow;
-        string Value(string name) => trace.Split('\n').FirstOrDefault(s => s.StartsWith(name + "="))?.Split('=')[1].Trim() ?? "";
-        var ip = Value("ip");
-        var country = Value("loc");
         var config = ReadExitPolicy!();
         var result = new GatewayHealth(true, "仅允许 Claude 访问本机专用 TCP 端口", ip, country, CheckedAt: checkedAt);
         if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
             config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || !Verified())
             return new(false, "独立网关配置或 WFP 绑定未通过复核");
         if (!result.MatchesPolicy(config)) return new(false, result.ExitPolicyError(config), ip, country);
+        var second = result with { Ip = other.Item1, Country = other.Item2 };
+        if (!second.MatchesPolicy(config)) return new(false, second.ExitPolicyError(config), second.Ip, second.Country);
         if (config.IsCheckDisabled(ClaudeDamnCheckIds.Dns)) return result;
         // Heartbeats must not cause repeated requests to Claude or refresh old evidence.
         if (heartbeat)
@@ -313,6 +331,13 @@ internal sealed class IndependentGateway : IDisposable
         domainTimeout.CancelAfter(remaining);
         var domain = await ProbeDomainAsync(proxy, domainTimeout.Token);
         return Verified() ? result with { Domain = domain } : new(false, "独立网关的 WFP 绑定未通过复核");
+    }
+
+    internal static async Task<(string Ip, string Country)> ReadExitAsync(HttpClient proxy, string host, CancellationToken token)
+    {
+        var trace = await proxy.GetStringAsync($"https://{host}/cdn-cgi/trace", token);
+        string Value(string name) => trace.Split('\n').FirstOrDefault(s => s.StartsWith(name + "="))?.Split('=')[1].Trim() ?? "";
+        return (Value("ip"), Value("loc"));
     }
 
     internal void StartMonitoring(TimeSpan interval)
@@ -350,6 +375,7 @@ internal sealed class IndependentGateway : IDisposable
         if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
             config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled)
             return new(false, "独立网关配置未通过复核，已暂停转发");
+        if (_upstream.ExitIssue(config) is { } issue) return new(false, issue);
         if (!health.MatchesPolicy(config))
             return new(false, health.ExitPolicyError(config), health.Ip, health.Country);
         if (config.ExitIpAllowlistEnabled && !health.IsFresh(DateTimeOffset.UtcNow))
@@ -438,7 +464,7 @@ internal sealed class IndependentGateway : IDisposable
                 _error = "";
                 if (!enabled || _closed) return;
                 try { _current = open(); }
-                catch (SocketException) { _error = $"端口 {port} 无法使用，{name}入口未打开。请检查占用该端口的程序。"; }
+                catch (SocketException) { _error = $"{NativeNetworkEvidence.DescribePortOwner(port)}，{name}入口未打开。请先退出该程序。"; }
             }
         }
 
@@ -454,7 +480,8 @@ internal sealed class IndependentGateway : IDisposable
 
     private void BlockRoute(Guid session, Exception error, GatewayEvent? failure = null)
     {
-        var detail = error is GatewayRouteException ? error.Message : "无法确认 Clash 代理路径，已暂停转发";
+        var detail = error is GatewayRouteException ? error.Message
+            : _local == null ? "无法确认 Clash 代理路径，已暂停转发" : "无法确认本机代理程序，已暂停转发";
         UpdateHealth(session, new(false, detail, CheckedAt: DateTimeOffset.UtcNow), failure);
     }
 
@@ -528,11 +555,14 @@ internal sealed class IndependentGateway : IDisposable
         var stage = ProbeStage.Route;
         try
         {
+            // While forwarding, a new listener must first pause it.
+            if (!current.Ready) _local?.Trust();
             if (_checkRoute != null) await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
             // Leave time for the next heartbeat and HTTPS timeout before evidence expires at 45s.
+            // Without readable rules the exit is the only evidence, so read it more often.
             var now = DateTimeOffset.UtcNow;
             if (heartbeat && current is { Ready: true, CheckedAt: { } at } &&
-                now >= at && now - at < TimeSpan.FromSeconds(30))
+                now >= at && now - at < TimeSpan.FromSeconds(_local == null ? 30 : 10))
             {
                 stage = ProbeStage.Handshake;
                 timeout.CancelAfter(TimeSpan.FromSeconds(2));
@@ -577,7 +607,7 @@ internal sealed class IndependentGateway : IDisposable
                 HttpRequestException { StatusCode: { } code } => $"收到 HTTP {(int)code}",
                 _ => "失败"
             };
-            var label = stage switch { ProbeStage.Exit => "出口 IP 探测", ProbeStage.Handshake => "SOCKS5 上游握手", _ => "Clash 路径核验" };
+            var label = stage switch { ProbeStage.Exit => "出口 IP 探测", ProbeStage.Handshake => "SOCKS5 上游握手", _ => _local == null ? "Clash 路径核验" : "本机代理核验" };
             result = new(false, $"{label}{reason}，已暂停转发" + (recheck ? "并重新核验" : ""))
                 { Rechecking = recheck, Recoverable = transient };
         }
@@ -682,8 +712,9 @@ internal sealed class IndependentGateway : IDisposable
                 $"{_upstream.Server}:{_upstream.Port}", HealthSnapshot(), _reconnects, _clientPorts.ToArray(), _lastFailure,
                 _cliPorts.ToArray(), _cliBlocked)
             {
+                ExitOnly = _upstream.ExitOnly,
                 TelemetryBlocks = _telemetryBlocks.Values.OrderByDescending(b => b.Last).ToArray(),
-                Browser = _browser?.Snapshot(), Window = _window?.Snapshot()
+                Browser = _browser?.Snapshot(), Window = _window?.Snapshot(), Direct = Direct?.Snapshot()
             };
     }
 
@@ -1104,6 +1135,7 @@ internal sealed class IndependentGateway : IDisposable
         _browser?.Dispose();
         _window?.Dispose();
         Dns?.Dispose();
+        Direct?.Dispose();
         _listener.Stop();
     }
 }

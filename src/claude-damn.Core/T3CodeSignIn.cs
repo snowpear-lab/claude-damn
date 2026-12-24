@@ -22,11 +22,12 @@ public static class T3CodeSignIn
         {
             var signedOut = new List<T3Account>();
             foreach (var account in T3CodeLauncher.DedicatedAccounts())
-                if (await IsSignedOutAsync(account, disableTelemetry, token)) signedOut.Add(account);
+                if (await IsSignedInAsync(account, disableTelemetry, token) == false) signedOut.Add(account);
             return (IReadOnlyList<T3Account>)signedOut;
         });
 
-    private static async Task<bool> IsSignedOutAsync(T3Account account, bool disableTelemetry, CancellationToken token)
+    /// <summary>Null when the CLI gave no clear answer.</summary>
+    internal static async Task<bool?> IsSignedInAsync(T3Account account, bool disableTelemetry, CancellationToken token)
     {
         // The credentials may be in a file or in the Windows Credential Manager, so only the CLI can tell.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -41,20 +42,20 @@ public static class T3CodeSignIn
             {
                 var status = await process.StandardOutput.ReadToEndAsync(timeout.Token);
                 await process.WaitForExitAsync(timeout.Token);
-                return ReportsSignedOut(status);
+                return ReportsSignedIn(status);
             }
-            catch (OperationCanceledException) { process.Kill(); return false; }
+            catch (OperationCanceledException) { process.Kill(); return null; }
         }
         catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException
             or InvalidOperationException or JsonException)
-        { return false; }
+        { return null; }
     }
 
-    internal static bool ReportsSignedOut(string status)
+    internal static bool? ReportsSignedIn(string status)
     {
         using var doc = JsonDocument.Parse(status);
-        return doc.RootElement.ValueKind == JsonValueKind.Object &&
-            doc.RootElement.TryGetProperty("loggedIn", out var value) && value.ValueKind == JsonValueKind.False;
+        return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("loggedIn", out var value)
+            ? value.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } : null;
     }
 
     /// <summary>

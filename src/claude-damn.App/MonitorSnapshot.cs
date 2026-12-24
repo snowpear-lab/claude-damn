@@ -61,6 +61,7 @@ internal sealed record IpQualityScorePoint(DateTimeOffset ObservedAt, string Add
 internal sealed class MonitorSnapshot
 {
     private readonly NetworkSnapshot _network;
+    private readonly IReadOnlyList<DnsLookup> _dnsOfClaude;
     private readonly IReadOnlyDictionary<string, CheckResult> _checks;
     public IReadOnlyList<MonitorRow> Rows { get; }
     public int Passed { get; }
@@ -100,6 +101,7 @@ internal sealed class MonitorSnapshot
     public MonitorSnapshot(ClaudeDamnReport report, ClaudeDamnConfig config)
     {
         _network = report.Network;
+        _dnsOfClaude = _network.IndependentGateway?.Dns?.OfClaude(config) ?? [];
         var all = report.AllChecks;
         _checks = all.ToDictionary(check => check.Id, StringComparer.OrdinalIgnoreCase);
         Passed = all.Count(check => check.Status == CheckStatus.Ok);
@@ -404,10 +406,10 @@ internal sealed class MonitorSnapshot
             ClaudeDamnCheckIds.Dns when check.Evidence.ContainsKey("domain_target") =>
                 check.Status == CheckStatus.Ok ? "已连通" : "未验证",
             ClaudeDamnCheckIds.Dns => $"{_network.DnsServers.Count} 个",
-            ClaudeDamnCheckIds.DnsLeak when _network.IndependentGateway?.Dns is { } dns => check.Status switch
+            ClaudeDamnCheckIds.DnsLeak when _network.IndependentGateway?.Dns != null => check.Status switch
             {
-                CheckStatus.Warn => $"{dns.Lookups.Count(lookup => !lookup.ByClash)} 个域名",
-                CheckStatus.Ok => dns.Lookups.Count > 0 ? "由 Clash 处理" : "未发现",
+                CheckStatus.Warn => $"{_dnsOfClaude.Count(lookup => !lookup.ByClash)} 个域名",
+                CheckStatus.Ok => _dnsOfClaude.Count > 0 ? "由 Clash 处理" : "未发现",
                 _ => "未验证"
             },
             ClaudeDamnCheckIds.Ipv6 when _network.PublicIpv6Routes is { } adapters => $"旁路 {adapters.Count}",

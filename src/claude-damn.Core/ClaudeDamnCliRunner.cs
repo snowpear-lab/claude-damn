@@ -21,9 +21,12 @@ public sealed class ClaudeDamnCliContext
     public Func<string, string?> GetEnvironmentVariable { get; init; } = Environment.GetEnvironmentVariable;
     public Func<IReadOnlyList<string>> FindClaudeCli { get; init; } = ClaudeCliLauncher.InstalledPaths;
     public Func<bool, bool, IReadOnlyList<string>> CheckT3Providers { get; init; } = T3CodeLauncher.CheckProviders;
+    public Func<ClaudeDamnConfig, string?, bool, CancellationToken, Task<(bool Success, string Text)>> CheckT3 { get; init; } = T3CodeCheck.RunAsync;
     public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
     public ISystemProxy SystemProxy { get; init; } = new WindowsSystemProxy();
     public Func<GatewayFlow, GatewayRouteCheck?> GuardWindow { get; init; } = ClaudeWindow.Guard;
+    public Func<string, ClaudeDamnConfig, GatewayFlow?, Func<GatewayFlow, GatewayRouteCheck?>, CancellationToken, Task<(bool Success, string Text)>>
+        QueryRoute { get; init; } = RouteQuery.RunAsync;
     public Action<Uri, ClaudeDamnConfig> OpenWindow { get; init; } = (url, config) => ClaudeWindow.Open(url, config);
     internal Func<System.Diagnostics.ProcessStartInfo, CancellationToken, Task<int>> RunClaude { get; init; } = ClaudeCliLauncher.RunAsync;
 }
@@ -82,18 +85,23 @@ public static class ClaudeDamnCliRunner
             return await RunDiagnoseProxyAsync(args[1..], ctx, cancellationToken);
         }
 
-        if (command == "network-history")
+        if (command is "network-history" or "block-history")
         {
-            if (args.Length > 2 || !int.TryParse(args.ElementAtOrDefault(1) ?? "1", out var days) ||
+            var blocks = command == "block-history";
+            if (args.Length > 2 || !int.TryParse(args.ElementAtOrDefault(1) ?? (blocks ? "7" : "1"), out var days) ||
                 days is not (1 or 7 or 30))
             {
-                ctx.Error.WriteLine("network-history [1|7|30]");
+                ctx.Error.WriteLine($"{command} [1|7|30]");
                 return 2;
             }
             var history = new NetworkHistory(ctx.Logger);
             var recent = history.Recent(days);
-            ctx.Out.WriteLine($"过去 {days} 天 · {recent.Count} 条事件");
-            foreach (var item in recent) ctx.Out.WriteLine(item);
+            if (blocks) ctx.Out.WriteLine(BlockHistory.Report(BlockHistory.Read(recent, ctx.Logger.ReadBlocks()), $"近 {days} 天"));
+            else
+            {
+                ctx.Out.WriteLine($"过去 {days} 天 · {recent.Count} 条事件");
+                foreach (var item in recent) ctx.Out.WriteLine(item);
+            }
             if (history.StorageUnavailable) ctx.Error.WriteLine("历史文件不可读");
             return history.StorageUnavailable ? 2 : 0;
         }
@@ -239,7 +247,8 @@ public static class ClaudeDamnCliRunner
                                 !ctx.StateStore.Load().CliBlocked && ctx.ConfigStore.IsCurrent(configFingerprint) &&
                                 installed.Contains(T3CodeLauncher.DedicatedExecutable, StringComparer.OrdinalIgnoreCase);
                             ctx.Out.WriteLine(ready ? "专用程序 WFP 已核验，网关就绪" : "专用程序未就绪、已阻断或 WFP 未核验");
-                            ctx.Out.WriteLine(missing.Count == 0 ? "T3 Code 提供方设置已核对" : $"请检查以下 Claude 提供方的设置：{string.Join("、", missing)}");
+                            ctx.Out.WriteLine(missing.Count == 0 ? "T3 Code 提供方设置已核对"
+                                : $"请检查以下 Claude 提供方的设置：{string.Join("、", missing)}。运行 t3-check 可查看是哪一项");
                             exitCode = ready && missing.Count == 0 ? 0 : 1;
                         }
                         break;
@@ -250,6 +259,34 @@ public static class ClaudeDamnCliRunner
                     foreach (var path in installed) ctx.Out.WriteLine(path);
                     if (installed.Count == 0) ctx.Out.WriteLine(ClaudeCliLauncher.NotFound);
                     if (config.GatewayCliEnabled) ctx.Out.WriteLine(ClaudeCliLauncher.EnableNotice(ctx.UsesLocalApi(), config.DisableCliTelemetry));
+                    break;
+                }
+                case "t3-check":
+                {
+                    if (args.Length != 1) throw new ArgumentException("用法: t3-check");
+                    if (!config.ProtectCli) throw new InvalidOperationException("请先启用独立网关和 Claude CLI 防护。");
+                    var blocked = ctx.StateStore.Load().CliBlocked;
+                    var issue = blocked ? "Claude CLI 已阻断，请在首页检查并恢复"
+                        : CliGatewayReady(await ctx.SendHelper("gateway-status", cancellationToken), config) ? null : "未就绪，或 WFP 规则未通过核验";
+                    var (healthy, text) = await ctx.CheckT3(config, issue, blocked, cancellationToken);
+                    ctx.Out.WriteLine(text);
+                    exitCode = healthy ? 0 : 1;
+                    break;
+                }
+                case "direct-attempts":
+                {
+                    if (args.Length != 1) throw new ArgumentException("用法: direct-attempts");
+                    if (!config.IndependentGatewayEnabled) throw new InvalidOperationException("请先启用独立网关，直连拦截记录由它保存。");
+                    ctx.Out.WriteLine(DirectWatch.RunReport(await ReadFlowAsync(ctx, config, cancellationToken)));
+                    break;
+                }
+                case "route":
+                {
+                    if (args.Length != 2) throw new ArgumentException("用法: route <域名或网址>");
+                    var (healthy, text) = await ctx.QueryRoute(args[1], config, await ReadFlowAsync(ctx, config, cancellationToken),
+                        ctx.GuardWindow, cancellationToken);
+                    ctx.Out.WriteLine(text);
+                    exitCode = healthy ? 0 : 1;
                     break;
                 }
                 case "gateway-browser":
@@ -575,6 +612,21 @@ public static class ClaudeDamnCliRunner
                     ctx.Out.WriteLine($"OK:flclash_controller={(string.IsNullOrWhiteSpace(updated.FlClashController) ? "auto" : updated.FlClashController)}");
                     break;
                 }
+                case "get-clash-folder":
+                    ctx.Out.WriteLine(config.ClashFolder ?? "auto");
+                    break;
+                case "set-clash-folder":
+                {
+                    var folder = string.Join(' ', args.Skip(1)).Trim();
+                    if (folder.Length == 0 || folder != "auto" && !Directory.Exists(folder))
+                    {
+                        ctx.Error.WriteLine("请指定存在的 Clash 配置文件夹，或用 auto 恢复自动查找。");
+                        return 1;
+                    }
+                    var updated = ctx.ConfigStore.Save(config with { ClashFolder = folder == "auto" ? null : folder }, preserveExistingApiKeyIfEmpty: true);
+                    ctx.Out.WriteLine($"OK:clash_folder={updated.ClashFolder ?? "auto"}");
+                    break;
+                }
                 case "set-region":
                 {
                     if (ctx.Probe is not WindowsEnvironmentProbe winProbe)
@@ -622,17 +674,12 @@ public static class ClaudeDamnCliRunner
                     exitCode = string.Equals(audit.Status, "fail", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
                     break;
                 }
-                case "fingerprint":
-                {
-                    ctx.Out.WriteLine(FingerprintInspector.RunReport());
-                    break;
-                }
                 case "privacy-audit":
-                    ctx.Out.WriteLine(IsolationAudit.Report(ClaudeInstallDiscovery.Discover(forceRefresh: true)));
+                    ctx.Out.WriteLine(IsolationAudit.Report(ClaudeInstallDiscovery.Discover(forceRefresh: true), config));
                     break;
                 case "cli-info":
                 {
-                    ctx.Out.WriteLine(CliInspector.RunReport());
+                    ctx.Out.WriteLine(CliInspector.RunReport(config));
                     break;
                 }
                 case "open-safe":
@@ -643,7 +690,9 @@ public static class ClaudeDamnCliRunner
                         return 1;
                     }
 
-                    var launched = SafeBrowserLauncher.Launch(args[1], config, null);
+                    var flow = await ReadFlowAsync(ctx, config, cancellationToken);
+                    var refusal = flow == null ? null : await ClaudeWindow.RefusalAsync(ctx.GuardWindow(flow), args[1], cancellationToken);
+                    var launched = refusal != null ? new(false, refusal) : SafeBrowserLauncher.Launch(args[1], config, null, flow);
                     if (launched.Success)
                     {
                         ctx.Out.WriteLine($"OK:{launched.Message}");
@@ -1126,13 +1175,17 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  live-audit [--t3] | disconnect-test | wfp-loopback-test");
         sb.AppendLine("  gateway-start --claude-only | gateway-start --system-tun (系统路由与 DNS) | gateway-status | gateway-flow | gateway-stop | gateway-disable");
         sb.AppendLine("  gateway-cli [on|t3|off|status] | claude [参数...]   (on 接入全部独立 CLI，t3 仅保护 T3 Code 专用程序)");
+        sb.AppendLine("  t3-check   (逐项检查 T3 Code 的 Claude 提供方)");
         sb.AppendLine("  gateway-browser [on|off|status]   (浏览器访问 Claude 相关域名时走独立网关)");
         sb.AppendLine("  browser [https://网址]   (打开 Claude 专用窗口，窗口内的所有网站都走独立网关)");
-        sb.AppendLine("  network-history [1|7|30]");
+        sb.AppendLine("  network-history [1|7|30] | block-history [1|7|30]   (block-history 列出每次阻断的原因)");
+        sb.AppendLine("  route <域名或网址>   (查询 Clash 命中的规则、节点，以及独立网关会不会拒绝)");
+        sb.AppendLine("  direct-attempts   (列出 Claude 没走独立网关、已被拦下的连接)");
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");
         sb.AppendLine("  get-flclash-controller | set-flclash-controller <port|127.0.0.1:port|auto>");
-        sb.AppendLine("  rules-status | fingerprint | cli-info | privacy-audit | domain-audit | open-safe <http(s)://url>");
+        sb.AppendLine("  get-clash-folder | set-clash-folder <文件夹|auto>   (便携版 Clash 的配置文件夹)");
+        sb.AppendLine("  rules-status | cli-info | privacy-audit | domain-audit | open-safe <http(s)://url>");
         sb.AppendLine("  diagnose-proxy [--proxy <url> | --config <file.json>]");
         sb.AppendLine("  snapshot-export <A|B|C|D> <file.csnap>   (密码经 stdin 传入)");
         sb.AppendLine("  snapshot-import <file.csnap> <A|B|C|D>   (密码经 stdin 传入)");

@@ -33,6 +33,10 @@ internal sealed partial class ProtectionCoordinator
 
                 await ApplySavedTcpOnlyAsync();
                 AppendToolOutput("[通过] 管理员助手受限命名管道已连接就绪。");
+                // The gateway lived in the old assistant, and the new one does not start it by itself.
+                if (_config.IndependentGatewayEnabled &&
+                    await _helper.SendAsync("gateway-flow", null, timeoutMs: 5000) is { TransportFailure: false, Flow: null })
+                    AppendToolOutput("[提示] 独立网关没有随助手恢复，Claude 现在不能联网。请回首页点击「重启独立网关」。");
                 _logger.LogAction("reconnect-helper", "ok", 0, enabled: _config.LoggingEnabled);
                 var report = await RunCheckAsync(runFullCheck);
                 if (ProtectionPolicyEvaluator.ShouldSyncTimezoneAfterReconnect(_timezoneRecoveryReady, _config, report))
@@ -98,14 +102,21 @@ internal sealed partial class ProtectionCoordinator
                 profile = local ?? saved;
                 if (profile == null)
                     profile = await Gateway.DetectAsync(_config, timeout.Token)
-                        ?? throw new InvalidOperationException("未识别可用的 SOCKS5 上游。请启动 Clash Verge 或 FlClash，或点击「配置上游」填写本机端口。");
+                        ?? throw new InvalidOperationException("未识别可用的 SOCKS5 上游。请启动 Clash Verge 或 FlClash，或点击「配置上游」填写本机端口。使用 v2rayN、sing-box 等代理时，也在那里选择。");
                 else
                 {
-                    if (saved?.Server == profile.Server && saved.Port == profile.Port) profile = saved;
+                    if (saved?.Server == profile.Server && saved.Port == profile.Port && saved.ExitOnly == profile.ExitOnly) profile = saved;
+                    if (profile.ExitIssue(_config) is { } issue) throw new InvalidOperationException(issue);
                     await profile.CheckUpstreamAsync(timeout.Token);
                 }
                 notice = $"SOCKS5 上游 {profile.Server}:{profile.Port} · 握手通过。\n" +
-                    (profile.Server == "127.0.0.1"
+                    (profile.ExitOnly
+                        ? "只核验出口：网关读不到这个代理的分流规则，保护弱于 Clash 模式。\n" +
+                            "· 代理程序重启，或出口不符合预期时，会断开连接并暂停转发。出口约每 15 秒核验一次，两次核验之间切到直连可能来不及发现。\n" +
+                            "· 请在代理中关闭对 Claude 域名的直连规则。\n" +
+                            (string.IsNullOrWhiteSpace(_config.ExpectedExitIp) && !_config.ExitIpAllowlistEnabled
+                                ? $"· 目前只核对国家（{_config.ExpectedExitCountry}）。如果你就在这个国家，直连不会被发现，请改填出口 IP。\n" : "")
+                        : profile.Server == "127.0.0.1"
                         ? "网关会持续核验本机 Clash。切到直连、无法确认代理路径或控制器失联时会断开连接并暂停转发。\n"
                         : "私网 SOCKS5 上游无法通过本机 Clash 核验，请确认它不会回退到直连。\n") +
                     (profile == saved ? "" : "将请求管理员授权，写入独立网关与系统 TUN 共用的上游配置。\n") +
@@ -592,11 +603,8 @@ internal sealed partial class ProtectionCoordinator
                 log.AppendLine($"[通过] 系统时区已是 {probeRes.WindowsTimezone}");
             }
 
-            var script = $"$ErrorActionPreference='Stop'; Set-Culture '{probeRes.Locale.Replace("'", "''")}'";
-            var localeOk = await Task.Run(() => RunPowerShellUserScript(script, out var err)
-                ? (true, $"当前用户区域格式已设为 {probeRes.Locale}")
-                : (false, $"区域格式同步失败：{err}"));
-            log.AppendLine(localeOk.Item1 ? $"[通过] {localeOk.Item2}" : $"[警告] {localeOk.Item2}");
+            var localeError = await Task.Run(() => _services.SetUserLocale(probeRes.Locale));
+            log.AppendLine(localeError == null ? $"[通过] 当前用户区域格式已设为 {probeRes.Locale}" : $"[警告] 区域格式同步失败：{localeError}");
 
             EmitTool(log.ToString(), append: false);
             await RunCheckAsync(true);
@@ -661,7 +669,7 @@ internal sealed partial class ProtectionCoordinator
                 log.AppendLine("[未验证] IPv6 路由采集失败，未修改网卡绑定，等待重新采集");
             }
 
-            if (Directory.Exists(ClashInspector.FindClashVergeDir()))
+            if (ClashSource.For(_config) is { IsVerge: true } clash && Directory.Exists(clash.Folder))
             {
                 var ruleFix = await _clashInspector.RepairClashVergeRulesAsync(_config, CancellationToken.None);
                 log.AppendLine(ruleFix.Success
@@ -704,73 +712,63 @@ internal sealed partial class ProtectionCoordinator
         }
     });
 
-    public Task<bool> SyncLocaleAsync() => RunExclusiveAsync("正在同步当前用户区域格式…", async () =>
+    /// <summary>The region format Windows should use: the saved one, or the one that fits the exit. Null when unknown.</summary>
+    public string? TargetLocale
     {
-        try
+        get
         {
-            SyncExternalConfigIfChanged();
-            var target = !string.IsNullOrWhiteSpace(_config.ExpectedLocale)
-                ? _config.ExpectedLocale!
-                : !string.IsNullOrWhiteSpace(_lastReport?.Network.ExpectedLocale)
-                    ? _lastReport!.Network.ExpectedLocale
-                    : CountryDefaults.GetExpectedLocale(_config.ExpectedExitCountry ?? _lastReport?.Network.ExitCountry);
-
-            if (string.IsNullOrWhiteSpace(target) ||
-                !Regex.IsMatch(target, "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"))
-            {
-                AppendToolOutput("[失败] 无法确定合法的目标地区 Locale，请先在「检查与防护设置」填写或等待出口识别。");
-                return;
-            }
-
-            var script = $"$ErrorActionPreference='Stop'; Set-Culture '{target.Replace("'", "''")}'";
-            var ok = await Task.Run(() => RunPowerShellUserScript(script, out var error)
-                ? (true, $"已同步当前用户系统区域格式为 {target}（部分应用重启后生效）")
-                : (false, $"同步地区 Locale 失败：{error}"));
-
-            AppendToolOutput(ok.Item1 ? $"[通过] {ok.Item2}" : $"[失败] {ok.Item2}");
-            _logger.LogAction("sync-locale", ok.Item1 ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
-            await RunCheckAsync(true);
+            var target = !string.IsNullOrWhiteSpace(_config.ExpectedLocale) ? _config.ExpectedLocale
+                : !string.IsNullOrWhiteSpace(_lastReport?.Network.ExpectedLocale) ? _lastReport.Network.ExpectedLocale
+                : CountryDefaults.GetExpectedLocale(_config.ExpectedExitCountry ?? _lastReport?.Network.ExitCountry);
+            return Regex.IsMatch(target, "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$") ? target : null;
         }
-        catch (Exception ex)
-        {
-            AppendToolOutput($"[失败] 同步 Locale 异常：{ex.Message}");
-        }
+    }
+
+    /// <summary>Sets the region format of the current Windows user. The outcome goes to <paramref name="report"/>.</summary>
+    public Task<bool> SyncLocaleAsync(string target, Action<SettingsMessage> report) => RunExclusiveAsync("正在同步当前用户区域格式…", async () =>
+    {
+        var error = await Task.Run(() => _services.SetUserLocale(target));
+        report(error == null
+            ? new($"✓ Windows 区域格式已改为 {target}，部分应用重启后生效。", "StatusOkBrush", SettingsMessageTarget.Settings)
+            : new($"✕ 区域格式未更改：{error}", "StatusErrorBrush", SettingsMessageTarget.Settings));
+        _logger.LogAction("sync-locale", error == null ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+        await RunCheckAsync(true);
     });
 
-    /// <summary>Read-only Clash audit; not exclusive.</summary>
-    public async Task ClashStatusAsync()
+    /// <summary>Read-only: the line Clash uses for one site, and whether the gateway accepts it; not exclusive.</summary>
+    public async Task QueryRouteAsync(string input)
     {
         try
         {
             SyncExternalConfigIfChanged();
-            EmitTool("正在查询 Clash / FlClash 运行模式与内核置顶规则…", append: false);
-            var audit = await _clashInspector.InspectAsync(_config, CancellationToken.None);
-            var sb = new StringBuilder();
-            sb.AppendLine($"# Clash 路由规则审计 {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-            sb.AppendLine($"运行模式：{audit.Mode}");
-            sb.AppendLine($"审计结果：{audit.Status}");
-            sb.AppendLine($"WebRTC 策略：{WebRtcPolicies.DisplayName(_config.WebRtcPolicy)}");
-            sb.AppendLine($"详情：{audit.Detail}");
-            if (!string.IsNullOrWhiteSpace(audit.EndpointBaseUrl))
-            {
-                sb.AppendLine($"控制接口：{audit.EndpointBaseUrl}（来源：{audit.EndpointSource}）");
-            }
-
-            if (audit.HeadRules.Count > 0)
-            {
-                sb.AppendLine();
-                sb.AppendLine("前 18 条内核规则：");
-                foreach (var rule in audit.HeadRules)
-                {
-                    sb.AppendLine("  " + rule);
-                }
-            }
-
-            EmitTool(sb.ToString(), append: false);
+            EmitTool("正在读取 Clash 的规则和当前节点…", append: false);
+            GatewayFlow? flow = null;
+            try { flow = await ReadFlowAsync(_checkCancellation.Token); }
+            catch (Exception) when (!_checkCancellation.IsCancellationRequested) { /* Reported as not running. */ }
+            var (success, text) = await _services.QueryRoute(input, _config, flow, _services.GuardWindow, _checkCancellation.Token);
+            EmitTool(text, append: false);
+            _logger.LogAction("route-query", success ? "ok" : "warn", 0, enabled: _config.LoggingEnabled);
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            EmitTool($"[失败] 查询 Clash 状态失败：{ex.Message}", append: false);
+            EmitTool($"[失败] 线路查询失败：{ex.Message}", append: false);
+        }
+    }
+
+    /// <summary>Read-only: what Claude tried to reach without the gateway; not exclusive.</summary>
+    public async Task ShowDirectAttemptsAsync()
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            var flow = await ReadFlowAsync(_checkCancellation.Token);
+            EmitTool(await Task.Run(() => DirectWatch.RunReport(flow)), append: false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            EmitTool($"[失败] 读取直连拦截记录失败：{ex.Message}", append: false);
         }
     }
 
@@ -797,37 +795,68 @@ internal sealed partial class ProtectionCoordinator
         }
     });
 
-    public Task<bool> DisconnectTestAsync() => RunExclusiveAsync("正在模拟网络故障…", async () =>
+    /// <summary>Read-only: where Claude Code is installed and which processes run; not exclusive.</summary>
+    public async Task CliInfoAsync()
     {
         try
         {
-            var result = await DisconnectTest.RunAsync(_checkCancellation.Token);
-            var kernel = await SendHelperAsync("wfp-loopback-test", null);
-            EmitTool(result.Text + Environment.NewLine +
-                (kernel.Success ? "WFP 回环实测通过 · " : "WFP 回环未通过或助手需要更新 · ") + kernel.Detail, append: false);
-            _logger.LogAction("disconnect-test", result.Success && kernel.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { EmitTool($"模拟失败（{ex.GetType().Name}）", append: false); }
-    });
-
-    public Task FingerprintAsync() => RunInspectionAsync("设备指纹", "fingerprint-check", FingerprintInspector.RunReport);
-
-    public Task CliInfoAsync() => RunInspectionAsync("Claude Code CLI", "cli-check", CliInspector.RunReport);
-
-    private async Task RunInspectionAsync(string title, string action, Func<string> inspect)
-    {
-        try
-        {
-            EmitTool($"正在执行只读{title}体检…", append: false);
-            EmitTool(await Task.Run(inspect), append: false);
-            _logger.LogAction(action, "ok", 0, enabled: _config.LoggingEnabled);
+            SyncExternalConfigIfChanged();
+            EmitTool("正在检查本机的 Claude Code…", append: false);
+            var config = _config;
+            EmitTool(await Task.Run(() => CliInspector.RunReport(config)), append: false);
+            _logger.LogAction("cli-info", "ok", 0, enabled: _config.LoggingEnabled);
         }
         catch (Exception ex)
         {
-            EmitTool($"[失败] {title}体检失败：{ex.Message}", append: false);
+            EmitTool($"[失败] CLI 体检失败：{ex.Message}", append: false);
         }
     }
+
+    /// <summary>Read-only: what the Claude providers of T3 Code still need; not exclusive.</summary>
+    public async Task CheckT3Async()
+    {
+        try
+        {
+            SyncExternalConfigIfChanged();
+            EmitTool("正在检查 T3 Code 的设置和登录状态…", append: false);
+            var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(_lastReport?.Cli, false, false);
+            var issue = State.CliTrip is { } trip ? $"Claude CLI 已阻断，请在首页检查并恢复。{trip.Summary}"
+                : _lastReport?.Cli is null ? "还没有检查结果，请先运行完整检查"
+                : gate.Allowed ? null : (gate.BlockingFailures.FirstOrDefault()?.Detail ?? gate.Reason).Split('\n')[0];
+            var (healthy, text) = await _services.CheckT3(_config, issue, State.CliBlocked, _checkCancellation.Token);
+            EmitTool(text, append: false);
+            _logger.LogAction("t3-check", healthy ? "ok" : "warn", 0, enabled: _config.LoggingEnabled);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            EmitTool($"[失败] T3 Code 体检失败：{ex.Message}", append: false);
+        }
+    }
+
+    /// <summary>Copies the installed Claude Code over the dedicated program. Nothing else updates that copy.</summary>
+    public Task<bool> UpdateT3CopyAsync() => RunExclusiveAsync("正在更新 T3 Code 专用 Claude…", async () =>
+    {
+        try
+        {
+            var before = _services.ReadT3Versions().Dedicated;
+            if ((await Task.Run(_services.FindCliProcesses)).Any(process =>
+                    process.Path.Equals(T3CodeLauncher.DedicatedExecutable, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("专用程序正在运行。请先退出 T3 Code，再运行一次。");
+            EmitTool("正在复制并核验 Anthropic 签名…", append: false);
+            await _services.PrepareT3Copy();
+            var after = _services.ReadT3Versions().Dedicated;
+            EmitTool(before == after ? $"[通过] 专用程序已和本机的 Claude Code 一致，版本 {after}"
+                : $"[通过] 专用程序已更新到 {after}{(before == null ? "" : $"，原版本 {before}")}", append: false);
+            _logger.LogAction("update-t3", "ok", 0, enabled: _config.LoggingEnabled);
+            await RunCheckAsync(true);
+        }
+        catch (Exception ex)
+        {
+            EmitTool($"[失败] 未更新专用程序：{ex.Message}", append: false);
+            _logger.LogAction("update-t3", "fail", 0, enabled: _config.LoggingEnabled);
+        }
+    });
 
     public async Task ExportDiagnosticsAsync(string fileName)
     {
@@ -850,10 +879,19 @@ internal sealed partial class ProtectionCoordinator
         }
     }
 
-    public void OpenSafeBrowser(string url)
+    public async Task OpenSafeBrowserAsync(string url)
     {
         SyncExternalConfigIfChanged();
-        var result = SafeBrowserLauncher.Launch(url.Trim(), _config, _lastReport?.Network);
+        GatewayFlow? flow = null;
+        string? refusal = null;
+        try
+        {
+            flow = await ReadFlowAsync(_checkCancellation.Token);
+            if (flow != null) refusal = await ClaudeWindow.RefusalAsync(_services.GuardWindow(flow), url, _checkCancellation.Token);
+        }
+        catch (Exception) { flow = null; /* Without an answer the browser stays closed. */ }
+        var result = refusal != null ? new(false, refusal)
+            : _services.OpenSafeBrowser(url.Trim(), _config, _lastReport?.Network.ExpectedLocale, flow);
         AppendToolOutput(result.Success ? $"[通过] {result.Message}" : $"[拦截] {result.Message}");
         _logger.LogAction("safe-browser", result.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
     }
@@ -868,7 +906,7 @@ internal sealed partial class ProtectionCoordinator
             var report = isConfigFile
                 ? await ProxyDiagnosticsRunner.RunFromSourcesAsync(null, input, null, CancellationToken.None)
                 : await ProxyDiagnosticsRunner.RunAsync(input, CancellationToken.None);
-            EmitTool(ProxyDiagnosticsRunner.FormatReportJson(report), append: false);
+            EmitTool(ProxyDiagnosticsRunner.Describe(report), append: false);
         }
         catch (Exception ex)
         {
@@ -911,9 +949,10 @@ internal sealed partial class ProtectionCoordinator
         return output;
     }
 
-    private static bool RunPowerShellUserScript(string script, out string error)
+    /// <summary>Changes the date and number formats of the current Windows user. Returns what went wrong, or null.</summary>
+    internal static string? SetUserLocale(string locale)
     {
-        error = string.Empty;
+        var script = $"$ErrorActionPreference='Stop'; Set-Culture '{locale.Replace("'", "''")}'";
         try
         {
             var psi = new ProcessStartInfo
@@ -931,33 +970,17 @@ internal sealed partial class ProtectionCoordinator
             psi.ArgumentList.Add("-EncodedCommand");
             psi.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
             using var proc = Process.Start(psi);
-            if (proc is null)
-            {
-                error = "无法启动 PowerShell";
-                return false;
-            }
+            if (proc is null) return "无法启动 PowerShell";
 
             var stderr = proc.StandardError.ReadToEnd();
             if (!proc.WaitForExit(10000))
             {
                 try { proc.Kill(true); } catch { }
-                error = "PowerShell 执行超时";
-                return false;
+                return "PowerShell 执行超时";
             }
-
-            if (proc.ExitCode != 0)
-            {
-                error = string.IsNullOrWhiteSpace(stderr) ? $"退出码 {proc.ExitCode}" : stderr.Trim();
-                return false;
-            }
-
-            return true;
+            return proc.ExitCode == 0 ? null : string.IsNullOrWhiteSpace(stderr) ? $"退出码 {proc.ExitCode}" : stderr.Trim();
         }
-        catch (Exception ex)
-        {
-            error = ex.Message;
-            return false;
-        }
+        catch (Exception ex) { return ex.Message; }
     }
 
     // ---------------------------------------------------------------- settings
@@ -1123,6 +1146,18 @@ internal sealed partial class ProtectionCoordinator
     public string? AccountSwitchBlockReason => _blocked
         ? "当前处于防火墙阻断状态，请先点击「检查并解除阻断」确认恢复后再切换账号。"
         : null;
+
+    /// <summary>Puts back the data of an account switch that was cut short, before Claude starts without it.</summary>
+    private async Task RecoverAccountSwitchAsync()
+    {
+        AccountOperationResult result;
+        try { result = await Task.Run(_accountManager.RecoverInterrupted); }
+        catch (Exception ex) { result = new(false, $"检查上次的账号切换时出错：{ex.Message}"); }
+        if (result.Message.Length == 0) return;
+        AppendToolOutput($"[{(result.Success ? "通过" : "失败")}] {result.Message}");
+        Notifier?.Notify("账号切换", result.Message, warning: !result.Success, timeoutMs: 8000);
+        _logger.LogAction("recover-account", result.Success ? "ok" : "fail", 0, enabled: _config.LoggingEnabled);
+    }
 
     /// <summary>Re-checks the environment, then switches slot and launches Claude. Null when not started.</summary>
     public async Task<AccountOperationResult?> SwitchAccountAsync(string targetSlot)

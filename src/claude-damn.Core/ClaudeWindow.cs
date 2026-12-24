@@ -51,7 +51,7 @@ public static class ClaudeWindow
 
     public static GatewayRouteCheck? Guard(GatewayFlow flow) =>
         IPEndPoint.TryParse(flow.Upstream, out var upstream)
-            ? ClashInspector.GatewayGuard(new GatewayUpstream(upstream.Address.ToString(), upstream.Port)) : null;
+            ? ClashInspector.GatewayGuard(new GatewayUpstream(upstream.Address.ToString(), upstream.Port) { ExitOnly = flow.ExitOnly }) : null;
 
     /// <summary>What the user should know when the window would refuse a host the sign-in needs, or null.</summary>
     public static async Task<string?> RouteNoticeAsync(GatewayRouteCheck? check, CancellationToken token)
@@ -63,6 +63,17 @@ public static class ClaudeWindow
             catch (GatewayRouteException) { refused.Add(host); }
         return refused.Count == 0 ? null : $"无法确认 Clash 会让这些登录域名走代理节点：{string.Join("、", refused)}。" +
             "专用窗口会拒绝连接它们，登录可能无法完成。\n\n请把 Clash 切换到全局模式并选择代理节点。TUN 和系统代理都关闭时，这不会改变其他应用的连接。";
+    }
+
+    /// <summary>Why the entrance would refuse this site, or null. The browser itself would only show a failed connection.</summary>
+    public static async Task<string?> RefusalAsync(GatewayRouteCheck? check, string url, CancellationToken token)
+    {
+        if (check == null || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var site)) return null;
+        try { await check(site.IdnHost, token); return null; }
+        catch (GatewayRouteException)
+        {
+            return $"无法确认 Clash 会让 {site.IdnHost} 走代理节点，网关会拒绝连接。请把 Clash 切换到全局模式并选择代理节点";
+        }
     }
 
     /// <summary>Whether a sign-in can be finished in the window now.</summary>
@@ -87,9 +98,8 @@ public static class ClaudeWindow
     {
         // Through the shell, so the browser does not keep the handles of a tool that waits for the opener to finish.
         var start = new ProcessStartInfo(browser) { UseShellExecute = true };
-        foreach (var argument in SafeBrowserLauncher.Arguments(profile, config, detectedLocale)) start.ArgumentList.Add(argument);
-        start.ArgumentList.Add($"--proxy-server=http://127.0.0.1:{ClaudeDamnConfig.WindowPort}");
-        start.ArgumentList.Add(StartPage(url, viaGateway: true));
+        foreach (var argument in SafeBrowserLauncher.CommandLine(profile, url, config, detectedLocale, viaGateway: true))
+            start.ArgumentList.Add(argument);
         return start;
     }
 

@@ -105,6 +105,15 @@
                     <shell:HudCard Style="{StaticResource ShellPageIcon}">
                         <ui:SymbolIcon Symbol="Settings24" FontSize="24" Foreground="{StaticResource ShellPrimaryBrush}"/>
                     </shell:HudCard>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                        <TextBlock Text="Language" Style="{StaticResource FieldLabel}" Margin="0,0,10,0"/>
+                        <ComboBox x:Name="LanguageBox" SelectedValuePath="Tag" MinWidth="150" AutomationProperties.Name="Language"
+                                  SelectionChanged="Language_Changed">
+                            <ComboBoxItem Tag="auto" Content="跟随系统"/>
+                            <ComboBoxItem Tag="zh" Content="中文"/>
+                            <ComboBoxItem Tag="en" Content="English"/>
+                        </ComboBox>
+                    </StackPanel>
                     <StackPanel>
                         <TextBlock Text="设置" Style="{StaticResource ShellPageTitle}"/>
                         <TextBlock Text="保存后立即复检。核心检查未通过时，仍会阻止启动和联网。" Style="{StaticResource ShellCaption}"
@@ -242,6 +251,15 @@
                         </Grid>
                         <Border Style="{StaticResource RowDivider}"/>
                         <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}" Content="同步" Margin="24,0,0,0"
+                                    VerticalAlignment="Center" Command="{Binding SyncLocaleCommand}" AutomationProperties.Name="同步 Windows 区域格式"/>
+                            <StackPanel>
+                                <TextBlock Text="Windows 区域格式" Style="{StaticResource RowTitle}"/>
+                                <TextBlock Text="{Binding LocaleHint}" Style="{StaticResource RowHint}"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <Border Style="{StaticResource RowDivider}"/>
+                        <DockPanel>
                             <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.ExitIpAllowlistEnabled}"
                                              AutomationProperties.Name="启用出口 IP 白名单"/>
                             <StackPanel>
@@ -317,9 +335,9 @@
                     <Expander.Header>
                         <StackPanel>
                             <TextBlock Text="代理客户端与检查周期" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock Text="客户端模式、VPN 网卡、Clash 代理组、WebRTC 规则、检查间隔" Style="{StaticResource RowHint}"
+                            <TextBlock Text="客户端模式、VPN 网卡、Clash 配置文件夹和代理组、WebRTC 规则、检查间隔" Style="{StaticResource RowHint}"
                                        Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
-                            <TextBlock Text="客户端模式、FlClash 控制端口、检查间隔" Style="{StaticResource RowHint}"
+                            <TextBlock Text="客户端模式、FlClash 控制端口、Clash 配置文件夹、检查间隔" Style="{StaticResource RowHint}"
                                        Visibility="{Binding GatewayMode, Converter={StaticResource BoolToVisibility}}"/>
                         </StackPanel>
                     </Expander.Header>
@@ -329,6 +347,7 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -347,22 +366,29 @@
                         <TextBlock Grid.Row="2" Text="FlClash 控制端口" Style="{StaticResource FieldLabel}"/>
                         <ui:TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Form.FlClashController, UpdateSourceTrigger=PropertyChanged}" FontFamily="{StaticResource ShellMonoFont}"
                                     PlaceholderText="留空或 auto 自动探测，仅允许 127.0.0.1:端口" Margin="0,0,0,10" AutomationProperties.Name="FlClash 控制端口"/>
-                        <TextBlock Grid.Row="3" Text="Clash 置顶代理组" Style="{StaticResource FieldLabel}"
+                        <TextBlock Grid.Row="3" Text="Clash 配置文件夹" Style="{StaticResource FieldLabel}"/>
+                        <DockPanel Grid.Row="3" Grid.Column="1" Margin="0,0,0,10">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}" Content="选择" Margin="8,0,0,0"
+                                    Click="ClashFolder_Click" ToolTip="选择便携版 Clash 的配置文件夹"/>
+                            <ui:TextBox Text="{Binding Form.ClashFolder, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Clash 配置文件夹"
+                                        PlaceholderText="留空自动查找。便携版请选择含 clash-verge.yaml 等文件的文件夹"/>
+                        </DockPanel>
+                        <TextBlock Grid.Row="4" Text="Clash 置顶代理组" Style="{StaticResource FieldLabel}"
                                    Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
-                        <DockPanel Grid.Row="3" Grid.Column="1" Margin="0,0,0,10"
+                        <DockPanel Grid.Row="4" Grid.Column="1" Margin="0,0,0,10"
                                    Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}">
                             <Button DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}" Content="自动识别" Margin="8,0,0,0"
                                     Command="{Binding DetectProxyGroupCommand}" ToolTip="从 clash-verge.yaml / config.yaml 读取首个 select 代理组"/>
                             <ui:TextBox Text="{Binding Form.ClashProxyGroup, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Clash 置顶代理组"/>
                         </DockPanel>
-                        <TextBlock Grid.Row="4" Text="WebRTC 规则策略" Style="{StaticResource FieldLabel}"
+                        <TextBlock Grid.Row="5" Text="WebRTC 规则策略" Style="{StaticResource FieldLabel}"
                                    Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
-                        <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{Binding WebRtcModes}" DisplayMemberPath="Label" SelectedValuePath="Key"
+                        <ComboBox Grid.Row="5" Grid.Column="1" ItemsSource="{Binding WebRtcModes}" DisplayMemberPath="Label" SelectedValuePath="Key"
                                   SelectedValue="{Binding Form.WebRtcPolicy}" Margin="0,0,0,10" AutomationProperties.Name="WebRTC 规则策略"
                                   ToolTip="proxy：STUN UDP 走代理组；reject：拒绝 UDP 3478/5349/19302"
                                   Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
-                        <TextBlock Grid.Row="5" Text="检查间隔" Style="{StaticResource FieldLabel}"/>
-                        <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal">
+                        <TextBlock Grid.Row="6" Text="检查间隔" Style="{StaticResource FieldLabel}"/>
+                        <StackPanel Grid.Row="6" Grid.Column="1" Orientation="Horizontal">
                             <ui:TextBox Width="90" Text="{Binding Form.LightInterval, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="轻量检查间隔，秒"/>
                             <TextBlock Text="秒轻量检查（2–60）" Style="{StaticResource FieldLabel}" Margin="8,0,24,0"/>
                             <ui:TextBox Width="90" Text="{Binding Form.FullInterval, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="完整检查间隔，分钟"/>

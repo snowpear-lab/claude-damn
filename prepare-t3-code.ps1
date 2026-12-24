@@ -1,5 +1,8 @@
 ﻿[CmdletBinding()]
-param()
+param(
+    # The Claude Code to copy. Its signature is checked below. Empty: look in the usual places.
+    [string]$Source
+)
 
 # Stage a separate signed image. Do not change PATH, global Claude settings or T3 credentials.
 $ErrorActionPreference = 'Stop'
@@ -8,8 +11,9 @@ $candidates = @(
     (Join-Path $env:USERPROFILE '.claude\local\claude.exe'),
     (Join-Path $env:APPDATA 'npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe')
 )
+if ($Source) { $candidates = @($Source) }
 $source = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-if (-not $source) { throw '未找到本机官方安装或 npm 默认目录中的 Claude Code。' }
+if (-not $source) { throw '未找到本机安装的 Claude Code。可用 -Source 指定 claude.exe 的路径。' }
 
 $id = 'claude-damn'
 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'claude-damn.Core.dll') -PathType Leaf) {
