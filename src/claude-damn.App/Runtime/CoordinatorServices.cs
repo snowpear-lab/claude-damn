@@ -57,6 +57,8 @@ internal sealed class CoordinatorServices
     public Func<IReadOnlyList<string>> FindClaudeCli { get; init; } = ClaudeCliLauncher.InstalledPaths;
 
     public Func<IReadOnlyList<ProcessInfo>> FindCliProcesses { get; init; } = () => new WindowsProcessInspector().FindCliProcessTree();
+    /// <summary>Ends every Claude process and returns how many are left. Required, so that no test ends the real ones.</summary>
+    public required Func<Task<int>> StopAllClaude { get; init; }
     public Func<ProcessInfo, bool> TerminateOwned { get; init; } = WindowsProcessInspector.TryTerminateOwned;
     public Func<string?> FindT3Code { get; init; } = T3CodeLauncher.FindExecutable;
     public Func<bool, bool, IReadOnlyList<string>> MissingT3Proxies { get; init; } = T3CodeLauncher.CheckProviders;
@@ -92,6 +94,7 @@ internal sealed class CoordinatorServices
     public static CoordinatorServices Production(WebView2 webRtcWebView) => new()
     {
         Helper = new PipeHelperChannel(),
+        StopAllClaude = WindowsProcessInspector.StopAllClaudeAsync,
         CreateCheckRunner = status => new EngineCheckRunner(webRtcWebView, status)
     };
 }

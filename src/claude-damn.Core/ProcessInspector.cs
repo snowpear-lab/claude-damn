@@ -141,6 +141,25 @@ public sealed class WindowsProcessInspector : IProcessInspector
             System.ComponentModel.Win32Exception or NotSupportedException) { return false; }
     }
 
+    /// <summary>Desktop, every Claude Code session of the current user, and what they run. Not the programs they opened.</summary>
+    public static IReadOnlyList<ProcessInfo> FindAllClaude() =>
+        FindTree(FindCurrentUserCliProcesses().Select(process => process.Path).Where(path => path.Length > 0).ToArray());
+
+    /// <summary>Ends everything <see cref="FindAllClaude"/> finds. Returns how many could not be ended.</summary>
+    public static Task<int> StopAllClaudeAsync() => Task.Run(() => StopAllAsync(FindAllClaude, TryTerminateOwned));
+
+    internal static async Task<int> StopAllAsync(Func<IReadOnlyList<ProcessInfo>> find, Func<ProcessInfo, bool> terminate)
+    {
+        // More than once, because a session can start another process while it is being ended.
+        for (var pass = 0; ; pass++)
+        {
+            var running = find();
+            if (running.Count == 0 || pass == 3) return running.Count;
+            foreach (var process in running) terminate(process);
+            await Task.Delay(200);
+        }
+    }
+
     // Covers "T3 Code.exe" and the channel builds such as "T3 Code (Beta).exe".
     private static bool RunsUnderT3Code(RawProcessEntry entry, IReadOnlyList<RawProcessEntry> entries)
     {

@@ -16,7 +16,8 @@ internal static class Program
     public static async Task<int> Main(string[] args)
     {
         using var gateway = new ManagedGateway();
-        var dispatcher = new HelperCommandDispatcher(new WindowsHelperSystemExecutor(), gateway);
+        var dispatcher = new HelperCommandDispatcher(new WindowsHelperSystemExecutor(), gateway,
+            new AppExitWatch(InstallationIdentity.Id + ".App", WindowsProcessInspector.StopAllClaudeAsync).Follow);
 
         if (args.Any(a => string.Equals(a, "--cleanup-all", StringComparison.OrdinalIgnoreCase)))
         {

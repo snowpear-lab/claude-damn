@@ -1320,7 +1320,7 @@ internal sealed partial class ProtectionCoordinator
     }
 
     internal const string UpdateConfirmation =
-        "更新包校验通过后，Windows 会请求管理员授权。\n应用和后台助手会重启，防护将短暂中断。";
+        "更新包校验通过后，Windows 会请求管理员授权。\n应用和后台助手会重启，防护将短暂中断。\n更新时会关闭所有 Claude，请先保存工作。";
 
     internal static string? UpdateNetworkMessage(Exception error) => error switch
     {

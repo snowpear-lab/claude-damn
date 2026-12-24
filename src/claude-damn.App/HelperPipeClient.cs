@@ -216,7 +216,9 @@ internal static class HelperPipeClient
                 timezoneId,
                 adapterGuid,
                 allowLoopback,
-                adapterNames
+                adapterNames,
+                // The helper ends Claude when this process is gone, even after a crash.
+                appProcessId = Environment.ProcessId
             };
 
             var payload = JsonSerializer.Serialize(request);

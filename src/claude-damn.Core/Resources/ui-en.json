@@ -504,7 +504,6 @@
  "启动失败": "Start failed",
  "暂不可退出": "Cannot exit now",
  "当前正在执行账号切换、修复或策略更新，请等待当前操作完成后再退出。": "An account switch, repair or policy update is running. Wait for it to finish, then exit.",
- "正在停止检查并恢复时区与网络策略…": "Stopping checks and restoring the time zone and network policy…",
  "无法退出": "Cannot exit",
  "时区恢复失败：{0}": "Could not restore the time zone: {0}",
  "TCP-only 规则清理未确认": "TCP-only rule removal not confirmed",
@@ -2485,5 +2484,7 @@
  "如果以后还要用这个账号，请先导出加密快照。正在使用的账号和其他槽位不受影响。": "If you want to use this account again, export an encrypted snapshot first. The account in use and the other slots are not affected.",
  "正在进行其他操作，名称没有保存，请稍后重试": "Another operation is running. The name was not saved. Try again later",
  "正在进行其他操作，没有清空，请稍后重试": "Another operation is running. Nothing was cleared. Try again later",
- "上次切换账号还没有完成，请再切换一次账号，成功后再清空": "The last account switch did not finish. Switch accounts again, then clear"
+ "上次切换账号还没有完成，请再切换一次账号，成功后再清空": "The last account switch did not finish. Switch accounts again, then clear",
+ "更新时会关闭所有 Claude，请先保存工作。": "The update closes all Claude programs. Save your work first.",
+ "正在关闭 Claude 并恢复时区与网络策略…": "Closing Claude and restoring the time zone and network policy…"
 }

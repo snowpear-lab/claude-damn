@@ -38,7 +38,8 @@ internal sealed record HelperRequest(
     string? TimezoneId = null,
     string? AdapterGuid = null,
     bool AllowLoopback = false,
-    IReadOnlyList<string>? AdapterNames = null);
+    IReadOnlyList<string>? AdapterNames = null,
+    int? AppProcessId = null);
 
 internal interface IHelperSystemExecutor
 {
@@ -108,9 +109,11 @@ internal sealed class HelperCommandDispatcher
     }
 
     private readonly IManagedGateway? _gateway;
+    private readonly Action<int>? _followApp;
 
-    public HelperCommandDispatcher(IHelperSystemExecutor executor, IManagedGateway? gateway = null)
+    public HelperCommandDispatcher(IHelperSystemExecutor executor, IManagedGateway? gateway = null, Action<int>? followApp = null)
     {
+        _followApp = followApp;
         _executor = executor;
         _gateway = gateway;
     }
@@ -217,6 +220,8 @@ internal sealed class HelperCommandDispatcher
             {
                 return new { ok = false, error = "未知命令或认证失败" };
             }
+
+            if (request.AppProcessId is { } app) _followApp?.Invoke(app);
 
             var sid = string.IsNullOrWhiteSpace(_executor.CurrentUserSid) ? "unknown" : _executor.CurrentUserSid;
             var groupName = RulePrefix + sid.Replace('\\', '_');

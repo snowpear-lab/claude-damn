@@ -1019,7 +1019,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     // ---------------------------------------------------------------- exit
 
-    /// <summary>Stops checks, restores timezone and network policy. Raises <see cref="ExitApproved"/> on success.</summary>
+    /// <summary>Stops checks, ends Claude, restores timezone and network policy. Raises <see cref="ExitApproved"/> on success.</summary>
     public async Task ExitAsync()
     {
         if (_exiting || _allowExit)
@@ -1040,10 +1040,15 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         _timer.Stop();
         _gatewayHold.Stop();
         _checkCancellation.Cancel();
-        State.StatusLine = "正在停止检查并恢复时区与网络策略…";
+        State.StatusLine = "正在关闭 Claude 并恢复时区与网络策略…";
         await _checkGate.WaitAsync();
         try
         {
+            // First, so that Claude never runs with the protection already removed. The helper ends what is left,
+            // such as an elevated session, once this process is gone.
+            var remaining = await _services.StopAllClaude();
+            _logger.LogAction("exit-stop-claude", remaining == 0 ? "ok" : "remaining", 0, enabled: _config.LoggingEnabled);
+
             if (!await RestoreTimezoneAsync())
             {
                 _prompt.ShowMainWindow();
