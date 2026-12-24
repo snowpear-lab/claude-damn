@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Forms;
@@ -13,7 +14,12 @@ internal sealed class TrayHost : INotifier, IDisposable
     private readonly Action _showWindow;
     private readonly Action _showTripReason;
     private readonly NotifyIcon _trayIcon;
-    private readonly ToolStripMenuItem _compactWindowMenuItem;
+    private readonly TrayMenu _menu;
+    private readonly TrayMenuStatus _status;
+    private readonly TrayMenuItem _tripMenuItem;
+    private readonly TrayMenuItem _compactWindowMenuItem;
+    private readonly TrayMenuItem _exitMenuItem;
+    private readonly TrayMenuItem[] _actions;
     private MiniStatusWindow? _compactWindow;
     private bool _compactWindowEnabled;
     private Action<MiniStatusWindow>? _lastCompactUpdate;
@@ -25,41 +31,60 @@ internal sealed class TrayHost : INotifier, IDisposable
         _showTripReason = showTripReason;
         _compactWindowEnabled = coordinator.StateStore.Load().CompactWindowEnabled;
 
+        _menu = new TrayMenu(System.Windows.Application.Current?.TryFindResource("ShellPalette") as ShellPalette ?? new ShellPalette());
+        _status = new TrayMenuStatus(_menu);
+        _tripMenuItem = new TrayMenuItem(_menu, "\uE7BA", "查看阻断原因", OpenTripReason) { Accent = "Warn" };
+        _compactWindowMenuItem = new TrayMenuItem(_menu, "\uE7F4", "右下角小窗口", ToggleCompactWindow)
+        {
+            CheckOnClick = true,
+            Checked = _compactWindowEnabled
+        };
+        _exitMenuItem = new TrayMenuItem(_menu, "\uE7E8", "退出并关闭所有 Claude", () => _ = _coordinator.ExitAsync()) { Accent = "Error" };
+        _actions =
+        [
+            new TrayMenuItem(_menu, "\uE72C", "完整检查", () => _ = _coordinator.FullCheckAsync()),
+            new TrayMenuItem(_menu, "\uE768", "安全启动 Claude", () => _ = _coordinator.LaunchClaudeAsync()),
+            new TrayMenuItem(_menu, "\uE756", "启动 T3 Code（Claude CLI）", () => _ = _coordinator.LaunchT3CodeAsync()),
+            new TrayMenuItem(_menu, "\uE774", "打开 Claude 专用窗口", () => _ = _coordinator.OpenClaudeWindowAsync())
+        ];
+        _menu.Items.AddRange(new ToolStripItem[]
+        {
+            _status, new ToolStripSeparator(),
+            _tripMenuItem, new TrayMenuItem(_menu, "\uE80F", "打开面板", _showWindow), _actions[0], new ToolStripSeparator(),
+            _actions[1], _actions[2], _actions[3], new ToolStripSeparator(),
+            _compactWindowMenuItem, new ToolStripSeparator(),
+            _exitMenuItem
+        });
+
         _trayIcon = new NotifyIcon
         {
             Icon = LoadTrayIcon(),
             Text = "claude-damn",
             Visible = true,
-            ContextMenuStrip = new ContextMenuStrip()
+            ContextMenuStrip = _menu
         };
-        _trayIcon.ContextMenuStrip.Items.Add("打开面板", null, (_, _) => _showWindow());
-        _trayIcon.ContextMenuStrip.Items.Add("安全启动 Claude", null, (_, _) => _ = _coordinator.LaunchClaudeAsync());
-        _trayIcon.ContextMenuStrip.Items.Add("启动 T3 Code（Claude CLI）", null, (_, _) => _ = _coordinator.LaunchT3CodeAsync());
-        _trayIcon.ContextMenuStrip.Items.Add("打开 Claude 专用窗口", null, (_, _) => _ = _coordinator.OpenClaudeWindowAsync());
-        _compactWindowMenuItem = new ToolStripMenuItem("保留右下角小窗口", null, CompactWindowMenuItem_Click)
-        {
-            CheckOnClick = true,
-            Checked = _compactWindowEnabled
-        };
-        _trayIcon.ContextMenuStrip.Items.Add(_compactWindowMenuItem);
-        _trayIcon.ContextMenuStrip.Items.Add("退出并恢复时区与网络策略", null, (_, _) => _ = _coordinator.ExitAsync());
-        TranslateMenu();
+        _coordinator.State.PropertyChanged += State_PropertyChanged;
         UiLanguage.Changed += TranslateMenu;
-        _trayIcon.DoubleClick += (_, _) => _showWindow();
+        TranslateMenu();
+        _trayIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left) _showWindow();
+        };
         _trayIcon.BalloonTipClicked += (_, _) =>
         {
-            _showWindow();
-            if (_coordinator.State.Blocked || _coordinator.State.CliBlocked) _showTripReason();
+            if (_coordinator.State.Blocked || _coordinator.State.CliBlocked) OpenTripReason();
+            else _showWindow();
         };
     }
 
     private void TranslateMenu()
     {
-        foreach (ToolStripItem item in _trayIcon.ContextMenuStrip!.Items)
+        foreach (var item in _menu.Items.OfType<TrayMenuItem>())
         {
             item.Tag ??= item.Text;
             item.Text = UiText.Show((string?)item.Tag);
         }
+        RefreshStatus();
     }
 
     public void Notify(string title, string message, bool warning, int timeoutMs) =>
@@ -81,16 +106,46 @@ internal sealed class TrayHost : INotifier, IDisposable
         if (_compactWindow is not null) update(_compactWindow);
     }
 
+    internal ContextMenuStrip Menu => _menu;
+
     public void HideIcon() => _trayIcon.Visible = false;
 
     public void Dispose()
     {
         UiLanguage.Changed -= TranslateMenu;
+        _coordinator.State.PropertyChanged -= State_PropertyChanged;
         _compactWindow?.Close();
         _trayIcon.Dispose();
+        _menu.Dispose();
     }
 
-    private void CompactWindowMenuItem_Click(object? sender, EventArgs e)
+    private void State_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(AppState.Badge) or nameof(AppState.RenderRevision) or nameof(AppState.CurrentOperation) or
+            nameof(AppState.Trip) or nameof(AppState.CliTrip) or nameof(AppState.Exiting))
+            RefreshStatus();
+    }
+
+    private void RefreshStatus()
+    {
+        var state = _coordinator.State;
+        var exit = ShellViewModel.DescribeExit(state.Presented?.Network);
+        _status.Update(UiText.Show(state.Badge.Label), UiText.Show(state.Exiting ? "正在退出…" : state.CurrentOperation ?? exit),
+            Tones.FromKey(state.Badge.ForegroundResourceKey));
+        _trayIcon.Text = $"claude-damn · {UiText.Show(state.Badge.Label)}\n{UiText.Show(exit)}";
+        _tripMenuItem.Available = state.Blocked || state.CliBlocked;
+        // The coordinator runs one operation at a time and ignores a second one.
+        foreach (var action in _actions) action.Enabled = !state.IsBusy && !state.Exiting;
+        _exitMenuItem.Enabled = !state.Exiting;
+    }
+
+    private void OpenTripReason()
+    {
+        _showWindow();
+        _showTripReason();
+    }
+
+    private void ToggleCompactWindow()
     {
         _compactWindowEnabled = _compactWindowMenuItem.Checked;
         var state = _coordinator.StateStore.Load();

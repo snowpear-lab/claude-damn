@@ -151,11 +151,12 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         PillTone = tone == Tone.Default ? Tone.Neutral : tone;
         IsBusy = state.IsBusy;
         BusyText = state.CurrentOperation ?? string.Empty;
-        var network = state.Presented?.Network;
-        ExitSummary = network is null ? "等待检查"
-            : string.IsNullOrWhiteSpace(network.ExitIp) ? "出口未取得"
-            : string.IsNullOrWhiteSpace(network.ExitCountry) ? network.ExitIp : $"{network.ExitIp} · {network.ExitCountry}";
+        ExitSummary = DescribeExit(state.Presented?.Network);
     }
+
+    internal static string DescribeExit(ClaudeDamn.Core.NetworkSnapshot? network) => network is null ? "等待检查"
+        : string.IsNullOrWhiteSpace(network.ExitIp) ? "出口未取得"
+        : string.IsNullOrWhiteSpace(network.ExitCountry) ? network.ExitIp : $"{network.ExitIp} · {network.ExitCountry}";
 
     private void Log(string line)
     {

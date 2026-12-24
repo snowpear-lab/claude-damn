@@ -269,7 +269,7 @@ Run in an **Administrator PowerShell**:
 > The Helper starts at logon with the highest privileges. Only administrators should be able to write to a custom installation folder; otherwise another program could replace the Helper and gain administrator rights. If you installed to `D:\Apps\claude-damn` before, run `.\install.ps1` again to move to the new location, then delete the old folder once everything works.
 
 > [!TIP]
-> Clicking the window close button (`×`) minimizes **claude-damn** to the system tray. To cleanly restore your original Windows timezone, remove managed firewall rules, and tear down the WFP outbound lock, select **"Exit & Restore Timezone and Network Policy"** from the tray menu.
+> Clicking the window close button (`×`) minimizes **claude-damn** to the system tray. To exit, select **Exit and close all Claude** from the tray menu. This first ends Claude Desktop and every Claude Code session, so save your work. It then restores your original Windows timezone, removes managed firewall rules, and tears down the WFP outbound lock.
 
 ### First Use
 
