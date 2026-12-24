@@ -51,7 +51,7 @@ public static class ClaudeWindow
 
     public static GatewayRouteCheck? Guard(GatewayFlow flow) =>
         IPEndPoint.TryParse(flow.Upstream, out var upstream)
-            ? ClashInspector.GatewayGuard(new GatewayUpstream(upstream.Address.ToString(), upstream.Port)) : null;
+            ? ClashInspector.GatewayGuard(new GatewayUpstream(upstream.Address.ToString(), upstream.Port) { ExitOnly = flow.ExitOnly }) : null;
 
     /// <summary>What the user should know when the window would refuse a host the sign-in needs, or null.</summary>
     public static async Task<string?> RouteNoticeAsync(GatewayRouteCheck? check, CancellationToken token)

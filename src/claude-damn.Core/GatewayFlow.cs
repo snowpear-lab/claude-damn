@@ -18,6 +18,9 @@ public sealed record GatewayFlow(Guid Session, DateTimeOffset At, long Attempts,
     // Null when the assistant only reports totals.
     public IReadOnlyList<TelemetryBlock>? TelemetryBlocks { get; init; }
 
+    /// <summary>The upstream is a local proxy whose rules cannot be read.</summary>
+    public bool ExitOnly { get; init; }
+
     // Null when the assistant predates the browser entrance.
     public BrowserFlow? Browser { get; init; }
 

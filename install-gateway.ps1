@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][ValidateRange(1,65535)][int]$Port,
     [switch]$ForwardIpv6,
     [switch]$ClaudeOnly,
+    # The local proxy is not Clash. Only its exit is verified. Requires -ClaudeOnly.
+    [switch]$ExitOnly,
     [string]$ArchivePath
 )
 
@@ -17,12 +19,13 @@ if ($address.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
     $Server -notmatch '^(127\.0\.0\.1$|10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)') {
     throw 'Specify 127.0.0.1 or a trusted private IPv4 SOCKS5 server.'
 }
+if ($ExitOnly -and (-not $ClaudeOnly -or $Server -ne '127.0.0.1')) { throw '-ExitOnly requires -ClaudeOnly and -Server 127.0.0.1.' }
 $destination = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'claude-damn\Gateway'
 if (-not $PSCmdlet.ShouldProcess($destination, 'Install pinned sing-box and write gateway.json without changing routes')) { return }
 if ($ClaudeOnly) {
     if ($Server -eq '127.0.0.1' -and $Port -in 37429, 37430, 37431) { throw "Port $Port is reserved for the Claude gateway." }
     [IO.Directory]::CreateDirectory($destination) | Out-Null
-    $profile = @{ Server = $Server; Port = $Port; ForwardIpv6 = [bool]$ForwardIpv6 } | ConvertTo-Json
+    $profile = @{ Server = $Server; Port = $Port; ForwardIpv6 = [bool]$ForwardIpv6; ExitOnly = [bool]$ExitOnly } | ConvertTo-Json
     [IO.File]::WriteAllText((Join-Path $destination 'gateway.json'), $profile, [Text.UTF8Encoding]::new($false))
     Write-Output "Configured Claude-only SOCKS5 upstream. Use gateway-start --claude-only to activate."
     return

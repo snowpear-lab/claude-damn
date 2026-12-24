@@ -72,7 +72,7 @@ public sealed partial class WindowsEnvironmentProbe
             latest.Ip != expected.Ip || latest.Country != expected.Country || !latest.IsFresh(_clock.UtcNow) ||
             !IPEndPoint.TryParse(flow.Upstream, out var endpoint) || endpoint.ToString() != flow.Upstream)
             return null;
-        var upstream = new GatewayUpstream(endpoint.Address.ToString(), endpoint.Port);
+        var upstream = new GatewayUpstream(endpoint.Address.ToString(), endpoint.Port) { ExitOnly = flow.ExitOnly };
         upstream.ValidateIndependent();
         return upstream;
     }

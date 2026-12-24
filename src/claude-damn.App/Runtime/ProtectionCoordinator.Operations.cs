@@ -102,14 +102,21 @@ internal sealed partial class ProtectionCoordinator
                 profile = local ?? saved;
                 if (profile == null)
                     profile = await Gateway.DetectAsync(_config, timeout.Token)
-                        ?? throw new InvalidOperationException("未识别可用的 SOCKS5 上游。请启动 Clash Verge 或 FlClash，或点击「配置上游」填写本机端口。");
+                        ?? throw new InvalidOperationException("未识别可用的 SOCKS5 上游。请启动 Clash Verge 或 FlClash，或点击「配置上游」填写本机端口。使用 v2rayN、sing-box 等代理时，也在那里选择。");
                 else
                 {
-                    if (saved?.Server == profile.Server && saved.Port == profile.Port) profile = saved;
+                    if (saved?.Server == profile.Server && saved.Port == profile.Port && saved.ExitOnly == profile.ExitOnly) profile = saved;
+                    if (profile.ExitIssue(_config) is { } issue) throw new InvalidOperationException(issue);
                     await profile.CheckUpstreamAsync(timeout.Token);
                 }
                 notice = $"SOCKS5 上游 {profile.Server}:{profile.Port} · 握手通过。\n" +
-                    (profile.Server == "127.0.0.1"
+                    (profile.ExitOnly
+                        ? "只核验出口：网关读不到这个代理的分流规则，保护弱于 Clash 模式。\n" +
+                            "· 代理程序重启，或出口不符合预期时，会断开连接并暂停转发。出口约每 15 秒核验一次，两次核验之间切到直连可能来不及发现。\n" +
+                            "· 请在代理中关闭对 Claude 域名的直连规则。\n" +
+                            (string.IsNullOrWhiteSpace(_config.ExpectedExitIp) && !_config.ExitIpAllowlistEnabled
+                                ? $"· 目前只核对国家（{_config.ExpectedExitCountry}）。如果你就在这个国家，直连不会被发现，请改填出口 IP。\n" : "")
+                        : profile.Server == "127.0.0.1"
                         ? "网关会持续核验本机 Clash。切到直连、无法确认代理路径或控制器失联时会断开连接并暂停转发。\n"
                         : "私网 SOCKS5 上游无法通过本机 Clash 核验，请确认它不会回退到直连。\n") +
                     (profile == saved ? "" : "将请求管理员授权，写入独立网关与系统 TUN 共用的上游配置。\n") +

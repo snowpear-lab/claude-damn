@@ -16,7 +16,7 @@ public sealed partial class ClashInspector
     public static GatewayRouteCheck? GatewayGuard(GatewayUpstream upstream)
     {
         upstream.ValidateIndependent();
-        if (upstream.Server != "127.0.0.1") return null;
+        if (upstream.Server != "127.0.0.1" || upstream.ExitOnly) return null;
         return GatewayGuard(upstream.Port, token =>
         {
             var config = new ClaudeDamnConfigStore().Load();

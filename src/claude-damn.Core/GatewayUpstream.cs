@@ -8,6 +8,17 @@ public sealed class GatewayHandshakeException() : IOException("上游未接受�
 
 public record GatewayUpstream(string Server, int Port, bool ForwardIpv6 = false)
 {
+    /// <summary>
+    /// A local proxy other than Clash. Its rules cannot be read, so only the exit is verified. An assistant that
+    /// predates this ignores it, finds no Clash and forwards nothing.
+    /// </summary>
+    public bool ExitOnly { get; init; }
+
+    /// <summary>Why the exit alone cannot be verified with these settings, or null.</summary>
+    public string? ExitIssue(ClaudeDamnConfig config) =>
+        ExitOnly && string.IsNullOrWhiteSpace(config.ExpectedExitIp) && string.IsNullOrWhiteSpace(config.ExpectedExitCountry) &&
+        !config.ExitIpAllowlistEnabled ? "使用其他本机代理时，请先在「设置」中填写预期出口 IP 或预期国家。" : null;
+
     public static string ProfilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
         "claude-damn", "Gateway", "gateway.json");
 
@@ -24,6 +35,7 @@ public record GatewayUpstream(string Server, int Port, bool ForwardIpv6 = false)
         Validate();
         if (Server == "127.0.0.1" && ClaudeDamnConfig.IsGatewayPort(Port))
             throw new ArgumentException($"{Port} 是独立网关入口，不能作为上游。");
+        if (ExitOnly && Server != "127.0.0.1") throw new ArgumentException("只核验出口的上游必须是 127.0.0.1。");
     }
 
     // WebProxy can bypass loopback destinations. Every request from this client must

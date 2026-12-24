@@ -76,6 +76,8 @@
                     <Button x:Name="ApplyPort" Content="保存并启用" Style="{StaticResource ShellPrimaryButton}" Margin="10,0,0,0"
                             Click="ApplyUpstream" Padding="12,6"/>
                 </DockPanel>
+                <CheckBox x:Name="OtherProxy" Margin="0,8,0,0" Content="这是 v2rayN、sing-box 等其他代理，只核验出口"
+                          ToolTip="网关读不到这类代理的分流规则，只能定时核对出口，保护弱于 Clash 模式。需要先在设置中填写预期出口 IP 或国家。v2rayN 的默认端口是 10808。"/>
                 <TextBlock x:Name="SetupNote" Margin="0,8,0,0" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite"/>
                 <DockPanel Margin="0,14,0,0">

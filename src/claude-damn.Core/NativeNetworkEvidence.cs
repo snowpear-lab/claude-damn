@@ -154,6 +154,15 @@ public sealed class NativeNetworkEvidence
         catch { return null; }
     }
 
+    /// <summary>Processes that accept connections to 127.0.0.1 on this port.</summary>
+    public IReadOnlyList<int> LoopbackListeners(int port)
+    {
+        var rows = new List<TransportEndpoint>();
+        foreach (var family in new[] { 2, 23 }) ReadRows(false, family, null, rows, port);
+        return rows.Where(r => r.RemoteAddress.Length == 0 && r.LocalAddress is "127.0.0.1" or "0.0.0.0" or "::")
+            .Select(r => r.ProcessId).Distinct().Order().ToArray();
+    }
+
     /// <summary>
     /// Owner of the other end of each local connection. The paired socket answers first. When it has already
     /// closed, the listener on that port still tells which program was contacted.

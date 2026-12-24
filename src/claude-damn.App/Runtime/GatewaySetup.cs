@@ -20,12 +20,13 @@ internal interface IGatewaySetup
 internal sealed class GatewaySetup : IGatewaySetup
 {
     internal const string Configure = "--configure-local-gateway";
+    private const string ClashUpstream = "clash", OtherUpstream = "exit-only";
 
-    internal static GatewayUpstream Local(string port)
+    internal static GatewayUpstream Local(string port, bool exitOnly = false)
     {
         if (!int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out var value))
             throw new ArgumentException("请填写本机 SOCKS5 端口（1–65535）。");
-        var result = new GatewayUpstream("127.0.0.1", value);
+        var result = new GatewayUpstream("127.0.0.1", value) { ExitOnly = exitOnly };
         result.ValidateIndependent();
         return result;
     }
@@ -57,13 +58,13 @@ internal sealed class GatewaySetup : IGatewaySetup
         try
         {
             using var identity = WindowsIdentity.GetCurrent();
-            if (args.Length != 3 || !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return 1;
-            var profile = Local(args[1]);
+            if (args.Length != 4 || args[2] is not (ClashUpstream or OtherUpstream) || !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return 1;
+            var profile = Local(args[1], args[2] == OtherUpstream);
             var target = GatewayUpstream.ProfilePath;
             var folder = Path.GetDirectoryName(target)!;
             foreach (var path in new[] { Path.GetDirectoryName(folder)!, folder })
                 if ((Directory.CreateDirectory(path).Attributes & FileAttributes.ReparsePoint) != 0) return 1;
-            WriteAtomic(target, profile, args[2]);
+            WriteAtomic(target, profile, args[3]);
             return 0;
         }
         catch (InvalidOperationException) { return 2; }
@@ -87,13 +88,17 @@ internal sealed class GatewaySetup : IGatewaySetup
 
     public async Task InstallAsync(GatewayUpstream profile, GatewayUpstream? previous)
     {
-        if (profile != Local(profile.Port.ToString(CultureInfo.InvariantCulture)))
+        if (profile != Local(profile.Port.ToString(CultureInfo.InvariantCulture), profile.ExitOnly))
             throw new InvalidOperationException("图形配置仅支持本机免认证 SOCKS5。");
         var app = Path.Combine(AppContext.BaseDirectory, InstallationIdentity.Id + ".App.exe");
         var start = new ProcessStartInfo(app)
         {
             UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory,
-            ArgumentList = { Configure, profile.Port.ToString(CultureInfo.InvariantCulture), Fingerprint(previous) }
+            ArgumentList =
+            {
+                Configure, profile.Port.ToString(CultureInfo.InvariantCulture),
+                profile.ExitOnly ? OtherUpstream : ClashUpstream, Fingerprint(previous)
+            }
         };
         using var child = Process.Start(start) ?? throw new IOException("未能启动网关配置程序。");
         await child.WaitForExitAsync();
