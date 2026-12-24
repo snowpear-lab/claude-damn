@@ -732,6 +732,28 @@ public sealed class ClaudeDamnLogger
         }
     }
 
+    /// <summary>The lines that recorded a block, from the rotated file as well.</summary>
+    public IReadOnlyList<string> ReadBlocks()
+    {
+        var lines = new List<string>();
+        foreach (var path in new[] { _logPath + ".1", _logPath })
+        {
+            try
+            {
+                // Never in the way of the app, which may be writing to the same file.
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                while (reader.ReadLine() is { } line)
+                    if (line.Contains("trip-block ", StringComparison.Ordinal) && SafeLinePattern.IsMatch(line)) lines.Add(line);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Those blocks are listed without a cause.
+            }
+        }
+        return lines;
+    }
+
     private static string SanitizeToken(string value, string fallback)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -768,6 +790,10 @@ public static class DiagnosticsExporter
             {
                 schema_version = 2,
                 app = "claude-damn",
+                app_version = typeof(DiagnosticsExporter).Assembly.GetName().Version?.ToString(3),
+                // Different from the app when the assistant was not restarted after an update.
+                helper_version = Regex.Match(report?.Network.HelperDetail ?? "", @"版本 (\d+\.\d+\.\d+)") is { Success: true } helper
+                    ? helper.Groups[1].Value : null,
                 platform = "Windows",
                 os_version = Environment.OSVersion.VersionString,
                 dotnet_version = Environment.Version.ToString(),

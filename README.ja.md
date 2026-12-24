@@ -69,7 +69,7 @@
 
 **Claude CLI と T3 Code**　別途インストールした Claude CLI は、初期状態では保護されません。「网络概览」で T3 Code カードの歯車をクリックし、「Claude CLI 防护」をオンにすると接続できます。その後、端末では `claude-damn.Cli.exe claude` で起動してください。`claude` を直接実行すると通信できません。端末の `claude` でローカル API 中継を使い続ける場合は、先に「仅保护 T3 Code 专用程序」（T3 Code だけを保護）にチェックを入れてからオンにしてください。Desktop と CLI は、検査・遮断・復旧を個別に行います。共通の出口に異常があると両方に影響する場合があります。更新時はヘルパーも更新して再起動してください。
 
-**T3 Code の自動設定**　ホームから初めて T3 Code を起動すると、確認後に元の設定をバックアップし、Claude プロバイダーを自動設定します。専用の Claude プログラムが未ログインの場合は Claude の公式ログインを開き、ブラウザーでの認可後に T3 Code を開きます。
+**T3 Code の自動設定**　ホームから初めて T3 Code を起動すると、確認後に元の設定をバックアップし、Claude プロバイダーを自動設定します。専用の Claude プログラムが未ログインの場合は Claude の公式ログインを開き、ブラウザーでの認可後に T3 Code を開きます。専用プログラムはローカルの Claude Code と一緒には更新されません。新しいバージョンが必要なときは「诊断工具」の「更新 T3 Code 专用 Claude」をクリックします。
 
 **ブラウザからの Claude 利用**　「流量路径 → 配置上游」で「浏览器访问 Claude」をオンにすると、ブラウザで開く Claude のページ、ログイン、支払いページも独立ゲートウェイを経由します。他のサイトには影響せず、TUN やシステムプロキシも不要です。Windows のプロキシスクリプトを書き込む機能で、初期設定はオフです。ゲートウェイが停止しているときは直接接続に切り替わらず、Claude のページは開けません。Clash のシステムプロキシがオンの間は、そちらが優先されます。
 
@@ -116,8 +116,8 @@
 ### 4. メンテナンスツール・CLI・マスク済み診断
 
 - **ワンクリック環境修復**：管理者ヘルパー経由で DNS キャッシュクリア、タイムゾーン同期、リークしている非 VPN NIC のみ IPv6 無効化、Clash Verge `Script.js` のモード別修復（プロキシグループ自動検出・既存 `main` 保持・再起動後 `/rules` 検証・失敗時自動ロールバック）、旧 `Merge.yaml` 削除、WFP ポリシー再適用を実行。
-- **読み取り専用診断ツール**：デバイスフィンガープリント検査、Claude Code CLI 環境検査、独立プロキシ通信診断 (`diagnose-proxy`、ログ・状態ファイル無生成、終了コード `0`/`1`/`2`)。
-- **使い捨て隔離ブラウザ**：拡張機能と非プロキシ UDP を強制無効化し、WebRTC からローカルアドレスが見えないことを確認してから URL を開きます。終了時に一時プロファイルを自動破棄。
+- **読み取り専用診断ツール**：遮断履歴（日時・原因・関係したプログラム）、直接接続の拒否履歴（独立ゲートウェイを通らずに拒否された Claude の接続）、経路検索（サイトに適用される Clash のルールとノード、ゲートウェイが受け付けるか）、T3 Code 検査（Claude プロバイダーを項目ごとに確認）、Claude Code CLI 環境検査、独立プロキシ通信診断 (`diagnose-proxy`、ログ・状態ファイル無生成、終了コード `0`/`1`/`2`)。
+- **使い捨て隔離ブラウザ**：拡張機能と非プロキシ UDP を強制無効化し、WebRTC からローカルアドレスが見えないことを確認してから URL を開きます。終了時に一時プロファイルを自動破棄。独立ゲートウェイモードではすべてのサイトがゲートウェイを経由し、通常モードでは外部への経路が TUN を通ることを先に確認します。
 - **永続設定とマスク済み診断パッケージ**：`%LOCALAPPDATA%\claude-damn\config.json`、512 KiB 自動ローテーションのマスク済みログ (`logs\claude-damn.log`)、IP・API キーを除去した診断 `.zip` エクスポート。
 
 ---
@@ -183,7 +183,7 @@ flowchart TB
 
 ## 24 項目チェックマトリクス
 
-表は通常モードの内容です。独立ゲートウェイモードでは 3 番を検査せず、4 番でゲートウェイと出口を確認します。タイムゾーン、IPv6、IP 安定性、IP レピュテーションは参考表示となり、起動条件には影響しません。このモードには `dns-leak`（DNS 漏えい）が加わり、Claude が Windows 経由で名前解決した場合に `Warn` を記録します。起動条件には影響しません。
+表は通常モードの内容です。独立ゲートウェイモードでは 3 番を検査せず、4 番でゲートウェイと出口を確認します。タイムゾーン、IPv6、IP 安定性、IP レピュテーションは参考表示となり、起動条件には影響しません。このモードには `dns-leak`（DNS 漏えい）が加わり、Claude 自身のドメインが Windows 経由で名前解決された場合に `Warn` を記録します。Claude Desktop の内蔵ブラウザーで開いた他のサイトは一覧表示のみです。起動条件には影響しません。
 
 <details>
 <summary><strong>クリックして全 24 項目マトリクスを展開</strong></summary>
@@ -197,7 +197,7 @@ flowchart TB
 | 5 | `egress-ip` | 出口 IP | ≤ 60 秒 / 変化 | **必須** | 非 `CN`・国・固定 IP・有効な IPv4 許可リストの条件を満たし、システムプロキシ経路と TUN 直結経路の出口が一致 |
 | 6 | `ip-consistency` | IP 安定性 | 実行中 | 任意 | IP の変更または 48 時間で 3 個以上の出口を検出すると警告。許可リスト内の切り替えは除外 |
 | 7 | `timezone` | タイムゾーン整合 | 起動 / 30 分 | 任意 | Windows タイムゾーンが出口 IANA に対応（終了・アンインストール時に復元） |
-| 8 | `locale` | システム Locale | 30 分 / 手動 | 任意 | `CurrentCulture.Name` が目標地域と一致 (`Warn`) |
+| 8 | `locale` | システム Locale | 30 分 / 手動 | 任意 | ユーザーの地域形式が目標地域と一致 (`Warn`)。「设置 → 出口与地区」で同期可能 |
 | 9 | `dns` | DNS 解決 | 30 分 / 変化 | 任意 | 有効な解決結果を取得し、Fake-IP TUN は `198.18.*` と一致 |
 | 10 | `ipv6` | IPv6 出口 | 30 分 / 手動 | **必須** | 非 VPN NIC に `::/0`・`2000::/3`・`64:ff9b::/96` が無く、公開 IPv6 は IPv4 と同国 |
 | 11 | `webrtc` | WebRTC リーク | 起動 / 30 分 | 切替可 *(リーク必須)* | ネイティブ STUN と WebView2 ICE に非 VPN グローバル候補無し；確定リークは**格下げ不可**。独立ゲートウェイモードでは UDP を遮断する WFP ルールを確認 |
@@ -308,13 +308,15 @@ claude-damn の「安全起動」およびアカウント切替後の自動起�
 | `get-client` / `set-client <mode>` | プロキシクライアント種別の確認・変更（`auto` / `clash-verge` / `flclash` / `sing-box` / `clashx` / `surge` / `wireguard` / `other`） |
 | `get-flclash-controller` / `set-flclash-controller <port\|127.0.0.1:port\|auto>` | FlClash ローカルコントローラ設定 |
 | `tcp-only-enable` / `tcp-only-status` / `tcp-only-disable` | Claude 専用アウトバウンド UDP 遮断の有効化・確認・無効化 |
-| `rules-status` / `fingerprint` / `cli-info` | Clash 固定ルール・端末指紋・Claude Code CLI の読み取り専用診断 |
-| `open-safe <http(s)://url>` | 拡張機能・非プロキシ UDP を無効化した一時隔離ブラウザを起動 |
+| `rules-status` / `cli-info` | Clash 固定ルールの診断、またはローカルの各 Claude Code のバージョンと保護対象プロセスの一覧 |
+| `route <ドメインまたは URL>` | サイトに適用される Clash のルールとノード、独立ゲートウェイが受け付けるかを表示。経路に問題があれば終了コード `1` |
+| `open-safe <http(s)://url>` | 拡張機能・非プロキシ UDP を無効化した一時隔離ブラウザを起動。独立ゲートウェイモードではゲートウェイを経由 |
 | `diagnose-proxy [--proxy <url> \| --config <file.json>]` | 副作用なしの独立プロキシ通信診断（終了コード `0`/`1`/`2`） |
 | `gateway-start --claude-only` / `gateway-start --system-tun` | 独立ゲートウェイ、またはマネージドゲートウェイ（システムのルートと DNS を変更）を起動 |
 | `gateway-status` / `gateway-flow` | ゲートウェイの状態または通信データを表示 |
 | `gateway-stop` / `gateway-disable` | 遮断を維持したまま転送を停止、またはゲートウェイを無効にして通常モードに戻す |
 | `gateway-cli [on\|t3\|off\|status]` | すべての独立 CLI を保護、T3 Code 専用プログラムのみ保護、オフ、状態表示 |
+| `t3-check` | T3 Code の専用プログラム、Claude プロバイダー設定、ログイン状態を項目ごとに確認。問題があれば終了コード `1` |
 | `gateway-browser [on\|off\|status]` | ブラウザから Claude 関連サイトへの接続を独立ゲートウェイ経由にする、オフ、状態表示 |
 | `browser [https://url]` | Claude 専用ウィンドウを開く。すべてのサイトが独立ゲートウェイを経由 |
 | `claude [引数...]` | 独立ゲートウェイの準備完了時に Claude CLI を起動し、その終了コードを返す |
@@ -324,6 +326,8 @@ claude-damn の「安全起動」およびアカウント切替後の自動起�
 | `routing-preview [json]` / `routing-scope` | 指定出口の設定を事前確認、または保護範囲と出口証明の状態を表示 |
 | `routing-simulate <current.json> [proposed.json]` / `routing-acceptance <records.json>` | ルーティングルールをオフラインで比較、またはマスク済みの受入記録を検査 |
 | `network-history [1\|7\|30]` | 構造化されたネットワークイベント履歴を表示 |
+| `block-history [1\|7\|30]` | 遮断の日時、原因、関係したプログラム、解除時刻を一覧表示（既定は 7 日） |
+| `direct-attempts` | 現在のゲートウェイセッションで、Claude が独立ゲートウェイを通らずに試みて拒否された接続を一覧表示 |
 | `snapshot-export <A\|B\|C\|D> <file.csnap>` | `CSNAP001` 暗号化スナップショット出力 *（パスワードは stdin）* |
 | `snapshot-import <file.csnap> <A\|B\|C\|D>` | `CSNAP001` 暗号化スナップショット取込 *（パスワードは stdin）* |
 | `get-check-config` / `set-check-config '<json>'` | 検査設定の取得・更新（`tcpOnlyEnabled`・`disabled`・`webrtcPolicy`・`ipReputation` 等） |
@@ -363,7 +367,7 @@ dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 
 - 起動時または「アップデートを確認」から GitHub Release を読み取り専用で照会します。
 - 適用前に共有ランタイム zip を取得して `SHA256SUMS-release.txt` の **SHA-256** を照合し、UAC 承認後にタイムゾーンとネットワーク設定を復元してからファイルを置換します。
-- 失敗時は自動ロールバックされ、旧ディレクトリは `.rollback.<tx>` として保持されます。`%LOCALAPPDATA%\claude-damn` のアカウントデータや設定は上書きされません。
+- 失敗時は自動ロールバックされ、旧ディレクトリは `.rollback.<tx>` として保持されます。更新が成功すると最新の 1 つだけを残します。`%LOCALAPPDATA%\claude-damn` のアカウントデータや設定は上書きされません。
 - `claude-damn-vMAJOR.MINOR.PATCH` タグのプッシュで [`.github/workflows/claude-damn-release.yml`](./.github/workflows/claude-damn-release.yml) が Windows x64 zip と SHA-256 マニフェストを自動公開します。
 
 > [!WARNING]

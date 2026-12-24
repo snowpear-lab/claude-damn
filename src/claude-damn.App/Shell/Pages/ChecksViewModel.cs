@@ -197,7 +197,11 @@ internal static class ChecksComposer
         }
         else if (check.Id == ClaudeDamnCheckIds.DnsLeak)
         {
-            foreach (var lookup in dns?.Lookups ?? []) Add("域名", $"{lookup.Name}\n{lookup.Describe()}");
+            foreach (var group in (dns?.Lookups ?? []).GroupBy(lookup => DnsWatch.IsClaude(config, lookup.Host)).OrderByDescending(g => g.Key))
+            {
+                if (!group.Key) Field("dns_others", "关于其他域名");
+                foreach (var lookup in group) Add(group.Key ? "Claude 域名" : "其他域名", $"{lookup.Name}\n{lookup.Describe()}");
+            }
             Field("dns_since", "监听开始");
             Field("dns_scope", "统计范围");
         }
@@ -272,7 +276,7 @@ internal static class ChecksComposer
             ClaudeDamnCheckIds.ProxyClient or ClaudeDamnCheckIds.VpnAdapter => "请确认代理客户端正在运行，并核对当前代理模式和网卡设置。",
             ClaudeDamnCheckIds.DefaultRoute or ClaudeDamnCheckIds.ClaudeRouting => "请核对流量路径和出口配置。使用独立网关时，可在首页运行完整检查。",
             ClaudeDamnCheckIds.Dns or ClaudeDamnCheckIds.ClaudeDomains => "请检查 DNS 解析与代理分流规则，确认目标域名可达后复检。",
-            ClaudeDamnCheckIds.Timezone or ClaudeDamnCheckIds.Locale => "请对照出口地区与系统区域设置。地区格式可在诊断工具中调整。",
+            ClaudeDamnCheckIds.Timezone or ClaudeDamnCheckIds.Locale => "请对照出口地区与系统区域设置。地区格式可在「设置 → 出口与地区」中同步。",
             ClaudeDamnCheckIds.HelperService or ClaudeDamnCheckIds.WfpPolicy => "请确认管理员助手已连接，再运行完整检查以核验防护策略。",
             _ => "请根据检测结果核对当前环境，调整后点击复检。"
         };

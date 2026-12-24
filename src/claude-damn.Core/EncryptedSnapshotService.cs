@@ -150,25 +150,15 @@ public static class EncryptedSnapshotService
         using var stream = File.Open(zipPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
 
-        foreach (var dir in Directory.EnumerateDirectories(fullRoot, "*", SearchOption.AllDirectories))
+        foreach (var dir in Directory.EnumerateDirectories(fullRoot, "*", AccountSlotManager.WithoutLinks))
         {
-            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
-            {
-                continue;
-            }
-
             var rel = dir[(fullRoot.Length + 1)..].Replace('\\', '/') + "/";
             zip.CreateEntry(rel);
         }
 
-        foreach (var file in Directory.EnumerateFiles(fullRoot, "*", SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(fullRoot, "*", AccountSlotManager.WithoutLinks))
         {
             var attrs = File.GetAttributes(file);
-            if ((attrs & FileAttributes.ReparsePoint) != 0)
-            {
-                continue;
-            }
-
             var rel = file[(fullRoot.Length + 1)..].Replace('\\', '/');
             var entry = zip.CreateEntry(rel, CompressionLevel.Optimal);
             entry.ExternalAttributes = (int)attrs;

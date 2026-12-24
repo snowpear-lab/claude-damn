@@ -565,8 +565,12 @@ public sealed record AccountSlotInfo(
     bool IsCurrent,
     bool HasArchive,
     long ArchiveBytes,
-    DateTimeOffset? LastArchivedAt)
+    DateTimeOffset? LastArchivedAt,
+    string Name = "")
 {
+    /// <summary>The letter, with the user's name for the slot if it has one.</summary>
+    public static string LabelOf(string slot, string name) => name.Length == 0 ? slot : $"{slot}（{name}）";
+
     public string StatusText => IsCurrent
         ? "当前使用中"
         : HasArchive

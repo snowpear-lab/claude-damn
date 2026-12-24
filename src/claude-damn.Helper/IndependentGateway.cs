@@ -75,8 +75,9 @@ internal sealed class IndependentGateway : IDisposable
     }
     internal int WindowPort { init => _window = new(value, "专用窗口", () => new(_upstream, _checkBrowser, ClaudeWindow.Classify, Permit, value)); }
     private readonly Entrance? _browser, _window;
-    // Only reports. Null in tests that do not need it.
+    // Only report. Null in tests that do not need them.
     internal DnsWatcher? Dns { get; init; }
+    internal DirectWatcher? Direct { get; init; }
     private CancellationTokenSource? _traffic;
     private bool _statusPending;
     private int _reconnects;
@@ -142,9 +143,17 @@ internal sealed class IndependentGateway : IDisposable
             return current.GatewayPaths.Contains(path, StringComparer.OrdinalIgnoreCase)
                 ? current.GatewayCliPaths.Contains(path, StringComparer.OrdinalIgnoreCase) : null;
         }
+        static bool? IsCliProgram(string device)
+        {
+            var current = ClaudeInstallDiscovery.Discover();
+            return current.GatewayPaths.Any(path => DirectWatcher.SameFile(device, path))
+                ? current.GatewayCliPaths.Any(path => DirectWatcher.SameFile(device, path)) : null;
+        }
         var relay = new IndependentGateway(profile, Authorize, ClaudeDamnConfig.IndependentPort)
         {
-            BrowserPort = ClaudeDamnConfig.BrowserPort, WindowPort = ClaudeDamnConfig.WindowPort, Dns = DnsWatcher.Start(IsCli)
+            BrowserPort = ClaudeDamnConfig.BrowserPort, WindowPort = ClaudeDamnConfig.WindowPort,
+            Dns = DnsWatcher.Start(IsCli, host => DnsWatch.IsClaude(new ClaudeDamnConfigStore().Load(), host)),
+            Direct = DirectWatcher.Start(IsCliProgram)
         };
         try
         {
@@ -683,7 +692,7 @@ internal sealed class IndependentGateway : IDisposable
                 _cliPorts.ToArray(), _cliBlocked)
             {
                 TelemetryBlocks = _telemetryBlocks.Values.OrderByDescending(b => b.Last).ToArray(),
-                Browser = _browser?.Snapshot(), Window = _window?.Snapshot()
+                Browser = _browser?.Snapshot(), Window = _window?.Snapshot(), Direct = Direct?.Snapshot()
             };
     }
 
@@ -1104,6 +1113,7 @@ internal sealed class IndependentGateway : IDisposable
         _browser?.Dispose();
         _window?.Dispose();
         Dns?.Dispose();
+        Direct?.Dispose();
         _listener.Stop();
     }
 }

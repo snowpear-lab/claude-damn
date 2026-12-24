@@ -61,6 +61,17 @@ function Get-InstalledClaudeDamnProcesses {
     })
 }
 
+# One previous version is enough to go back to. Folders of earlier updates only take up space.
+function Remove-OldVersions([string]$Root, [string]$Keep) {
+    $pattern = '^' + [regex]::Escape([IO.Path]::GetFileName($Root)) + '\.(rollback|failed)\.[0-9a-f]{32}$'
+    foreach ($folder in @(Get-ChildItem -LiteralPath ([IO.Path]::GetDirectoryName($Root)) -Directory -ErrorAction SilentlyContinue)) {
+        if ($folder.Name -notmatch $pattern -or $folder.FullName -eq $Keep -or
+            ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        # A folder that is still in use stays until the next update.
+        try { [IO.Directory]::Delete($folder.FullName, $true) } catch { }
+    }
+}
+
 function Start-PreviousTasks {
     foreach ($taskName in $taskNamesToCheck) {
         if ($taskNames -contains $taskName -and $taskEnabled[$taskName]) {
@@ -325,6 +336,7 @@ try {
     }
 
     Remove-Item -LiteralPath $packageDirectory -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-OldVersions $installRoot $backupRoot
     Write-Output "claude-damn v$version 更新完成；回滚版本保留在 $backupRoot。"
 }
 catch {

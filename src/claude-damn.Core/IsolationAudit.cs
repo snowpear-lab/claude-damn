@@ -116,19 +116,45 @@ public static class IsolationAudit
         return found.Count == 0 ? "未匹配已知字段，实际状态未知" : string.Join("、", found);
     }
 
-    public static string Report(ClaudeInstallation install)
+    /// <summary>
+    /// Which running programs the WFP rules name. Claude also starts shells, Git and console hosts. The rules never
+    /// name those, so they are only counted.
+    /// </summary>
+    /// <param name="leftOut">CLI programs the user chose not to protect.</param>
+    internal static string DescribeProcesses(IReadOnlyList<ProcessInfo> processes, IReadOnlyList<string> covered,
+        IReadOnlyList<string> leftOut)
+    {
+        bool Covered(ProcessInfo p) => covered.Contains(p.Path, StringComparer.OrdinalIgnoreCase);
+        var own = processes.Where(p => Covered(p) || Path.GetFileNameWithoutExtension(p.Name).Equals("claude", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var outside = own.Where(p => !Covered(p)).ToArray();
+        var sb = new StringBuilder($"WFP 规则包含 {covered.Count} 个程序路径（是否生效见「WFP 出站锁」），Claude 进程 {own.Length} 个")
+            .AppendLine(outside.Length == 0 ? "，都在规则范围内" : $"，其中 {outside.Length} 个不在规则范围内");
+        foreach (var group in outside.GroupBy(p => p.Path, StringComparer.OrdinalIgnoreCase))
+        {
+            var program = $"{(group.Key.Length == 0 ? "无法读取路径的 Claude" : group.Key)}（PID {string.Join("、", group.Select(p => p.ProcessId))}）";
+            sb.AppendLine(leftOut.Contains(group.Key, StringComparer.OrdinalIgnoreCase)
+                ? $"[提示] {program}是终端的 Claude CLI，按当前设置不受网关保护" : $"[警告] {program}不受 WFP 规则限制");
+        }
+        var others = processes.Except(own).GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).OrderByDescending(group => group.Count())
+            .Select(group => $"{group.Key} {group.Count()} 个").ToArray();
+        if (others.Length > 0)
+            sb.AppendLine($"[信息] Claude 还启动了 {string.Join("、", others)}。WFP 规则不限制这些程序，它们的连接由「活动连接」检查核对");
+        return sb.ToString();
+    }
+
+    public static string Report(ClaudeInstallation install, ClaudeDamnConfig config)
     {
         var sb = new StringBuilder("隐私审计（仅检查本地状态，不证明实际上传）\n");
-        var targets = install.NetworkPaths;
         var processes = new WindowsProcessInspector().FindClaudeProcessTree()
             .Concat(WindowsProcessInspector.FindCurrentUserCliProcesses()).DistinctBy(p => p.ProcessId).ToArray();
-        sb.AppendLine($"WFP 候选路径 {targets.Count} 个（生效状态请查 wfp-policy），发现进程 {processes.Length} 个");
-        foreach (var p in processes.Where(p => !targets.Contains(p.Path, StringComparer.OrdinalIgnoreCase)))
-            sb.AppendLine($"[警告] PID {p.ProcessId} 未匹配路径，需另查包规则或进程权限");
+        // The gateway restricts Desktop and the CLI the user selected. The other modes cover every known installation.
+        sb.Append(config.IndependentGatewayEnabled
+            ? DescribeProcesses(processes, install.GatewayPaths, ClaudeCliLauncher.InstalledPaths())
+            : DescribeProcesses(processes, install.NetworkPaths, []));
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var config = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-        if (string.IsNullOrWhiteSpace(config)) config = Path.Combine(home, ".claude");
-        if (File.Exists(Path.Combine(home, ".claude.json")) || Directory.Exists(config))
+        var cliFolder = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        if (string.IsNullOrWhiteSpace(cliFolder)) cliFolder = Path.Combine(home, ".claude");
+        if (File.Exists(Path.Combine(home, ".claude.json")) || Directory.Exists(cliFolder))
             sb.AppendLine("[警告] 存在独立 CLI 状态，桌面账号切换不能保证隔离。");
         if (Environment.CurrentDirectory.Contains(Environment.UserName, StringComparison.OrdinalIgnoreCase))
             sb.AppendLine("[警告] 巡检工作目录包含用户名，请核对实际 CLI 工作目录。");
@@ -150,7 +176,7 @@ public static class IsolationAudit
         }
         try
         {
-            var file = new FileInfo(Path.Combine(config, "settings.json"));
+            var file = new FileInfo(Path.Combine(cliFolder, "settings.json"));
             sb.AppendLine("CLI 用户配置（未合并进程、项目或托管设置）");
             sb.AppendLine(!file.Exists ? "未找到配置文件" : file.Length > 1048576
                 ? "配置超过读取限制" : SettingsSummary(File.ReadAllText(file.FullName)));

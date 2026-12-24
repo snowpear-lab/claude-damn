@@ -202,7 +202,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
 
         TimeZoneInfo.ClearCachedData();
         var currentWindowsTimezone = TimeZoneInfo.Local.Id;
-        var currentLocale = CultureInfo.CurrentCulture.Name;
+        var currentLocale = UserLocale();
 
         PrepareEvidence(adapter, protectedProcesses, config);
         if (_contextChanged || EgressRefreshDue())
@@ -526,7 +526,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
 
         TimeZoneInfo.ClearCachedData();
         var currentWindowsTimezone = TimeZoneInfo.Local.Id;
-        var currentLocale = CultureInfo.CurrentCulture.Name;
+        var currentLocale = UserLocale();
 
         PrepareEvidence(adapter, protectedProcesses, config, refreshDestinations: full);
         full |= _contextChanged;
@@ -1061,6 +1061,17 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
 
         return (chosen, isFakeIp, hasDefaultRoute, isFakeIp ? "198.18 假 IP 段 TUN" : "通用虚拟网卡");
     }
+
+    /// <summary>The region format of the current user as Windows has it now. .NET keeps the one from program start.</summary>
+    internal static string UserLocale()
+    {
+        using var settings = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\International");
+        return settings?.GetValue("LocaleName") is string { Length: > 0 } name ? name : CultureInfo.CurrentCulture.Name;
+    }
+
+    /// <summary>Where Windows sends a public address, against the adapter that should carry it.</summary>
+    internal static DestinationRoute PublicRoute(NetworkInterface adapter) =>
+        new NativeNetworkEvidence().InspectRoute(IPAddress.Parse("1.1.1.1"), GetIpv4InterfaceIndex(adapter));
 
     private static bool HasFakeIpAddress(NetworkInterface item) =>
         item.GetIPProperties().UnicastAddresses.Any(addr =>

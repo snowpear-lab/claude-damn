@@ -63,6 +63,9 @@ internal sealed class CoordinatorServices
     public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
     public Func<Task> PrepareT3Copy { get; init; } = T3CodeSetup.PrepareCopyAsync;
     public Action<bool, bool> ConfigureT3Code { get; init; } = T3CodeSetup.Configure;
+    public Func<T3Versions> ReadT3Versions { get; init; } = T3Versions.Read;
+    /// <summary>Settings, why the gateway would not serve the CLI, and whether the CLI is blocked.</summary>
+    public Func<ClaudeDamnConfig, string?, bool, CancellationToken, Task<(bool Success, string Text)>> CheckT3 { get; init; } = T3CodeCheck.RunAsync;
     public Func<bool, CancellationToken, Task<IReadOnlyList<T3Account>>> FindSignedOutT3 { get; init; } = T3CodeSignIn.SignedOutAsync;
     /// <summary>Account, telemetry off, and whether to use Claude's own window.</summary>
     public Func<T3Account, bool, bool, CancellationToken, Task> SignInT3 { get; init; } = T3CodeSignIn.RunAsync;
@@ -70,6 +73,12 @@ internal sealed class CoordinatorServices
     public ISystemProxy SystemProxy { get; init; } = new WindowsSystemProxy();
     public Func<GatewayFlow, GatewayRouteCheck?> GuardWindow { get; init; } = ClaudeWindow.Guard;
     public Action<Uri, ClaudeDamnConfig, string?> OpenWindow { get; init; } = ClaudeWindow.Open;
+    public Func<string, ClaudeDamnConfig, string?, GatewayFlow?, SafeBrowserLauncher.LaunchResult> OpenSafeBrowser { get; init; } = SafeBrowserLauncher.Launch;
+    /// <summary>Site, settings, gateway state and the gateway's own route check.</summary>
+    public Func<string, ClaudeDamnConfig, GatewayFlow?, Func<GatewayFlow, GatewayRouteCheck?>, CancellationToken, Task<(bool Success, string Text)>>
+        QueryRoute { get; init; } = RouteQuery.RunAsync;
+    /// <summary>Region format of the current Windows user. Returns what went wrong, or null.</summary>
+    public Func<string, string?> SetUserLocale { get; init; } = ProtectionCoordinator.SetUserLocale;
 
     /// <summary>How long a gateway paused by an upstream outage may recover before Claude is closed.</summary>
     public TimeSpan GatewayGrace { get; init; } = TimeSpan.FromSeconds(20);

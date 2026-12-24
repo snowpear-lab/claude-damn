@@ -21,6 +21,8 @@ public sealed record ClaudeInstallation(
     public IReadOnlyList<string> GatewayPaths { get; init; } = ExecutablePaths;
     // Standalone CLI binaries the user chose to route through the independent gateway.
     public IReadOnlyList<string> GatewayCliPaths { get; init; } = [];
+    // Every folder Desktop may have used. A bundled Code left in an old one still needs its network rules.
+    public IReadOnlyList<string> DataPaths { get; init; } = MsixDataPath is null ? [ActiveDataPath] : [ActiveDataPath, MsixDataPath];
 }
 
 public static class ClaudeInstallDiscovery
@@ -69,6 +71,7 @@ public static class ClaudeInstallDiscovery
             }
         }
 
+        var classic = roots.Count > 0;
         var (packageFamilyName, packageFullName, packageInstallLocation) = TryFindMsixPackage();
         if (!string.IsNullOrWhiteSpace(packageInstallLocation) && Directory.Exists(packageInstallLocation))
         {
@@ -96,11 +99,9 @@ public static class ClaudeInstallDiscovery
 
         var msixDataPath = FindMsixDataPath(localAppData, packageFamilyName);
         var legacyDataPath = Path.Combine(appData, "Claude");
-        var activeDataPath = Directory.Exists(legacyDataPath)
-            ? legacyDataPath
-            : !string.IsNullOrWhiteSpace(msixDataPath)
-                ? msixDataPath
-                : legacyDataPath;
+        var activeDataPath = SelectDataPath(classic, legacyDataPath, msixDataPath, localAppData);
+        var dataPaths = new[] { activeDataPath, legacyDataPath, msixDataPath, PackagedCopy(localAppData, msixDataPath) }
+            .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
         var desktopPaths = executables.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
         var discovered = WithCurrentGatewayPaths(new ClaudeInstallation(
@@ -112,7 +113,9 @@ public static class ClaudeInstallDiscovery
             msixDataPath)
         {
             NetworkPaths = IsolationAudit.NetworkTargets(desktopPaths,
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), appData, activeDataPath)
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), appData, activeDataPath)
+                .Concat(dataPaths.SelectMany(IsolationAudit.BundledCodePaths)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            DataPaths = dataPaths
         }, SelectedCliPaths());
 
         lock (DiscoveryCacheLock)
@@ -154,10 +157,7 @@ public static class ClaudeInstallDiscovery
         IReadOnlyList<string>? cliPaths = null)
     {
         cliPaths ??= [];
-        var paths = install.ExecutablePaths.Concat(IsolationAudit.BundledCodePaths(install.ActiveDataPath));
-        if (install.MsixDataPath != null &&
-            !install.MsixDataPath.Equals(install.ActiveDataPath, StringComparison.OrdinalIgnoreCase))
-            paths = paths.Concat(IsolationAudit.BundledCodePaths(install.MsixDataPath));
+        var paths = install.ExecutablePaths.Concat(install.DataPaths.SelectMany(IsolationAudit.BundledCodePaths));
         return install with
         {
             GatewayPaths = paths.Concat(cliPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
@@ -182,13 +182,32 @@ public static class ClaudeInstallDiscovery
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
+    /// <summary>
+    /// The folder the installed Desktop works in. The classic version uses %APPDATA%\Claude. Windows gives the packaged one
+    /// a copy of that folder, which it later leaves for Claude-Data with a note behind. Old folders can remain in all places.
+    /// </summary>
+    internal static string SelectDataPath(bool classic, string legacy, string? moved, string localAppData)
+    {
+        if (classic || PackagedCopy(localAppData, moved) is not { } copy) return legacy;
+        bool Noted(string what) => File.Exists(Path.Combine(copy, $".user-data-{what}.{Path.GetFileName(moved)!.ToLowerInvariant()}"));
+        if (Noted("back")) return copy;
+        if (Noted("left")) return moved!;
+        if (File.Exists(Path.Combine(copy, "Local State")) || Directory.Exists(copy) && !Directory.Exists(moved)) return copy;
+        // Claude-Data itself stays when an account switch has just moved the data out of it.
+        return Directory.Exists(Path.GetDirectoryName(moved)) || !Directory.Exists(legacy) ? moved! : legacy;
+    }
+
+    private static string? PackagedCopy(string localAppData, string? moved) => string.IsNullOrWhiteSpace(moved) ? null
+        : Path.Combine(localAppData, "Packages", Path.GetFileName(moved), "LocalCache", "Roaming", "Claude");
+
     public static string? FindMsixDataPath(string? localAppData = null, string? packageFamilyName = null)
     {
         localAppData ??= Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var msixRoot = Path.Combine(localAppData, "Claude-Data");
         if (!string.IsNullOrWhiteSpace(packageFamilyName))
         {
-            return Path.Combine(msixRoot, packageFamilyName);
+            // In lower case, as Claude writes it. A switch creates this folder anew.
+            return Path.Combine(msixRoot, packageFamilyName.ToLowerInvariant());
         }
 
         if (!Directory.Exists(msixRoot))

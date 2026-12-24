@@ -67,8 +67,7 @@ public static class T3CodeLauncher
         return instances.EnumerateObject()
             .Where(item => UsesDedicatedAccount(item) &&
                 !(item.Value.TryGetProperty("enabled", out var enabled) && enabled.ValueKind == JsonValueKind.False))
-            .Select(item => new T3Account(item.Name,
-                Text(item.Value, "displayName") is { Length: > 0 } name ? name : item.Name)).ToArray();
+            .Select(item => new T3Account(item.Name, NameOf(item))).ToArray();
     }
 
     internal static string SettingsPath
@@ -90,46 +89,66 @@ public static class T3CodeLauncher
     }
 
     internal static IReadOnlyList<string> ProvidersWithoutGateway(string settings, bool disableTelemetry = false,
-        bool dedicated = false)
+        bool dedicated = false) =>
+        InspectProviders(settings, disableTelemetry, dedicated).Where(item => !item.Ready).Select(item => item.Name).ToArray();
+
+    /// <summary>Every enabled Claude provider with all it needs, met or not.</summary>
+    internal static IReadOnlyList<T3Provider> InspectProviders(string settings, bool disableTelemetry, bool dedicated)
     {
         using var doc = JsonDocument.Parse(settings);
-        var missing = new List<string>();
+        var providers = new List<T3Provider>();
         var builtInListed = false;
-        var enabledProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var profiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (doc.RootElement.ValueKind == JsonValueKind.Object &&
             doc.RootElement.TryGetProperty("providerInstances", out var instances) && instances.ValueKind == JsonValueKind.Object)
             foreach (var item in instances.EnumerateObject())
             {
                 builtInListed |= item.Name == "claudeAgent";
                 if (item.Name != "claudeAgent" && Text(item.Value, "driver") != "claudeAgent") continue;
-                if (item.Value.ValueKind == JsonValueKind.Object)
-                {
-                    if (item.Value.TryGetProperty("enabled", out var enabled) && enabled.ValueKind == JsonValueKind.False)
-                        continue;
-                    if ((!dedicated || enabledProfiles.Add(item.Name) && UsesDedicatedAccount(item)) &&
-                        UsesGateway(item.Value, disableTelemetry)) continue;
-                }
-                missing.Add(Text(item.Value, "displayName") is { Length: > 0 } name ? name : item.Name);
+                if (item.Value.ValueKind == JsonValueKind.Object &&
+                    item.Value.TryGetProperty("enabled", out var enabled) && enabled.ValueKind == JsonValueKind.False) continue;
+                var needs = dedicated ? AccountNeeds(item, shared: !profiles.Add(item.Name)) : [];
+                providers.Add(new(item.Name, NameOf(item), [.. needs, new("环境变量", VariableProblem(item.Value, disableTelemetry))]));
             }
         // T3 Code offers its built-in Claude provider even when the file does not list it.
-        if (!builtInListed || dedicated && enabledProfiles.Count == 0 && missing.Count == 0) missing.Insert(0, "Claude");
-        return missing;
+        if (!builtInListed || dedicated && providers.Count == 0)
+            providers.Insert(0, new("claudeAgent", "Claude", [new("提供方", builtInListed ? "没有启用" : "T3 Code 的设置中还没有这一项")]));
+        return providers;
     }
 
-    private static bool UsesDedicatedAccount(JsonProperty item)
+    private static string NameOf(JsonProperty item) => Text(item.Value, "displayName") is { Length: > 0 } name ? name : item.Name;
+
+    private static bool UsesDedicatedAccount(JsonProperty item) =>
+        VariablesOf(item.Value) != null && AccountNeeds(item, shared: false).All(need => need.Problem == null);
+
+    /// <summary>What keeps the account of one provider apart from every other.</summary>
+    private static IReadOnlyList<T3Requirement> AccountNeeds(JsonProperty item, bool shared)
     {
         var provider = item.Value;
-        if (Text(provider, "driver") != "claudeAgent" || Text(provider, "usageAccess") != "denied" ||
-            !provider.TryGetProperty("config", out var config) ||
-            !Text(config, "binaryPath").Equals(DedicatedExecutable, StringComparison.OrdinalIgnoreCase) ||
-            item.Name.Length == 0 || !item.Name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ||
-            !Text(config, "homePath").Equals(Path.Combine(ProfileRoot, item.Name), StringComparison.OrdinalIgnoreCase) ||
-            !provider.TryGetProperty("environment", out var environment) || environment.ValueKind != JsonValueKind.Array)
-            return false;
-        foreach (var folder in new[] { ProfileRoot, Path.Combine(ProfileRoot, item.Name) })
-            if (Directory.Exists(folder) && File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint)) return false;
-        return !environment.EnumerateArray().Any(entry => OverridesAccount(Text(entry, "name").Trim()));
+        var config = provider.ValueKind == JsonValueKind.Object && provider.TryGetProperty("config", out var value) ? value : default;
+        var overrides = (VariablesOf(provider) ?? []).Select(entry => Text(entry, "name").Trim()).Where(OverridesAccount).ToArray();
+        string? Profile()
+        {
+            if (shared) return "与另一个提供方共用";
+            if (item.Name.Length == 0 || !item.Name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')) return "提供方 ID 含有不支持的字符";
+            var folder = Path.Combine(ProfileRoot, item.Name);
+            if (!Text(config, "homePath").Equals(folder, StringComparison.OrdinalIgnoreCase)) return "没有指向这个提供方的独立目录";
+            return new[] { ProfileRoot, folder }.Any(path =>
+                Directory.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) ? "目录不能是链接" : null;
+        }
+        return
+        [
+            .. Text(provider, "driver") == "claudeAgent" ? Array.Empty<T3Requirement>() : [new("提供方类型", "不是 Claude")],
+            new("程序路径", Text(config, "binaryPath").Equals(DedicatedExecutable, StringComparison.OrdinalIgnoreCase) ? null : "没有指向专用程序"),
+            new("配置目录", Profile()),
+            new("用量访问", Text(provider, "usageAccess") switch { "denied" => null, "allowed" => "已开启，需要关闭", _ => "没有设置，需要关闭" }),
+            new("账号变量", overrides.Length == 0 ? null : $"{string.Join("、", overrides)} 会改变账号或接口地址")
+        ];
     }
+
+    private static JsonElement[]? VariablesOf(JsonElement provider) =>
+        provider.ValueKind == JsonValueKind.Object && provider.TryGetProperty("environment", out var variables) &&
+        variables.ValueKind == JsonValueKind.Array ? variables.EnumerateArray().ToArray() : null;
 
     // T3 can supply authentication or routing overrides independently of the selected home.
     internal static bool OverridesAccount(string variable) =>
@@ -138,31 +157,31 @@ public static class T3CodeLauncher
             "ANTHROPIC_API_KEY" or "ANTHROPIC_AUTH_TOKEN" or "CLAUDE_CODE_USE_BEDROCK" or
             "CLAUDE_CODE_USE_VERTEX" or "CLAUDE_CODE_USE_FOUNDRY";
 
-    // A value marked as sensitive is stored elsewhere and reads as empty here, so it counts as not set.
-    private static bool UsesGateway(JsonElement provider, bool disableTelemetry)
+    private static string? VariableProblem(JsonElement provider, bool disableTelemetry)
     {
-        if (!provider.TryGetProperty("environment", out var variables) || variables.ValueKind != JsonValueKind.Array)
-            return false;
-        var entries = variables.EnumerateArray().ToArray();
+        var entries = VariablesOf(provider) ?? [];
+        List<string> missing = [], wrong = [];
         foreach (var (key, expected) in ClaudeCliLauncher.Variables(disableTelemetry))
         {
             var found = entries.Where(v => Text(v, "name").Equals(key, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (found.Length != 1 || found[0].TryGetProperty("secret", out _) ||
-                found[0].TryGetProperty("valueRedacted", out var redacted) && redacted.ValueKind == JsonValueKind.True)
-                return false;
-            var value = Text(found[0], "value").Trim();
-            if (key == "NO_PROXY")
-            {
-                var exclusions = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                if (!new HashSet<string>(expected.Split(','), StringComparer.OrdinalIgnoreCase).SetEquals(exclusions)) return false;
-            }
-            else if (key.StartsWith("DISABLE_", StringComparison.Ordinal))
-            {
-                if (value != expected) return false;
-            }
-            else if (!value.TrimEnd('/').Equals(expected, StringComparison.OrdinalIgnoreCase)) return false;
+            if (found.Length == 0) missing.Add(key);
+            else if (found.Length > 1 || !Matches(found[0], key, expected)) wrong.Add(key);
         }
-        return true;
+        if (missing.Count > 0 && wrong.Count > 0) return $"缺少 {string.Join("、", missing)}，{string.Join("、", wrong)} 的值不对";
+        return missing.Count > 0 ? $"缺少 {string.Join("、", missing)}" : wrong.Count > 0 ? $"{string.Join("、", wrong)} 的值不对" : null;
+    }
+
+    // A value marked as sensitive is stored elsewhere and reads as empty here, so it cannot be confirmed.
+    private static bool Matches(JsonElement entry, string key, string expected)
+    {
+        if (entry.TryGetProperty("secret", out _) ||
+            entry.TryGetProperty("valueRedacted", out var redacted) && redacted.ValueKind == JsonValueKind.True) return false;
+        var value = Text(entry, "value").Trim();
+        if (key == "NO_PROXY")
+            return new HashSet<string>(expected.Split(','), StringComparer.OrdinalIgnoreCase)
+                .SetEquals(value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        return key.StartsWith("DISABLE_", StringComparison.Ordinal) ? value == expected
+            : value.TrimEnd('/').Equals(expected, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string Text(JsonElement item, string name) =>

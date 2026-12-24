@@ -31,6 +31,18 @@ public static class ClaudeCliLauncher
         return T3CodeLauncher.HasDedicatedCopy() ? [.. standalone, T3CodeLauncher.DedicatedExecutable] : standalone;
     }
 
+    /// <summary>Read from the file, because starting the program takes seconds. Null when it carries no version.</summary>
+    internal static Version? VersionOf(string program)
+    {
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(program);
+            var version = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart);
+            return version > new Version(0, 0, 0) ? version : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     public static string EnableNotice(bool localApi, bool disableTelemetry = false) =>
         "启用后，独立安装的 Claude CLI 只能通过独立网关联网。未设置代理时，直接运行 claude 会断网，正在运行的会话需要重启。\n\n" +
         "命令行请用 claude-damn.Cli.exe claude 启动。T3 Code 请从 claude-damn 首页启动，会自动写入 Claude 提供方的代理变量。其他工具请在其 Claude 环境变量中填写：\n" +

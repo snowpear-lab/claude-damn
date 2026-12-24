@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
-using System.Management;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -9,214 +7,69 @@ using System.Text.RegularExpressions;
 
 namespace ClaudeDamn.Core;
 
-public static class FingerprintInspector
-{
-    private static readonly Regex RegionalFontRegex = new(
-        @"simsun|simhei|simkai|simfang|msyh|msjh|dengxian|wqy|fzshu|fzkai|fzhei|fangsong",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex VirtualGpuRegex = new(
-        @"Virtual|VMware|VirtualBox|SwiftShader|llvmpipe|Microsoft Basic",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex VirtualMachineRegex = new(
-        @"VMware|VirtualBox|QEMU|KVM|Parallels|HVM|Hyper-V",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    public static string RunReport()
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine($"# 设备指纹体检（只读） {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-
-        var hits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var fontDirs = new[]
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Fonts")
-        };
-
-        foreach (var dir in fontDirs)
-        {
-            if (!Directory.Exists(dir))
-            {
-                continue;
-            }
-
-            try
-            {
-                foreach (var file in Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories))
-                {
-                    var ext = Path.GetExtension(file);
-                    if (!ext.Equals(".ttf", StringComparison.OrdinalIgnoreCase) &&
-                        !ext.Equals(".ttc", StringComparison.OrdinalIgnoreCase) &&
-                        !ext.Equals(".otf", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    var name = Path.GetFileName(file);
-                    if (RegionalFontRegex.IsMatch(name))
-                    {
-                        hits.Add(name.ToLowerInvariant());
-                    }
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        if (hits.Count > 0)
-        {
-            sb.AppendLine($"[警告] 地区特征字体：检测到 {hits.Count} 个（{string.Join(", ", hits.OrderBy(x => x).Take(20))}）");
-            sb.AppendLine("       提示：系统自带字体不等于异常，不需要的字体可在 Windows 字体设置中停用");
-        }
-        else
-        {
-            sb.AppendLine("[通过] 地区特征字体：未发现常见中文办公字体");
-        }
-
-        var gpuName = "未知";
-        var resolution = "未知";
-        var machine = string.Empty;
-
-        if (OperatingSystem.IsWindows())
-        {
-            try
-            {
-                using var videoSearcher = new ManagementObjectSearcher(
-                    "SELECT Name, CurrentHorizontalResolution, CurrentVerticalResolution FROM Win32_VideoController");
-                foreach (var obj in videoSearcher.Get())
-                {
-                    gpuName = obj["Name"]?.ToString() ?? "未知";
-                    var w = obj["CurrentHorizontalResolution"]?.ToString();
-                    var h = obj["CurrentVerticalResolution"]?.ToString();
-                    if (!string.IsNullOrEmpty(w) && !string.IsNullOrEmpty(h))
-                    {
-                        resolution = $"{w}x{h}";
-                    }
-                    break;
-                }
-            }
-            catch
-            {
-            }
-
-            try
-            {
-                using var sysSearcher = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem");
-                foreach (var obj in sysSearcher.Get())
-                {
-                    machine = $"{obj["Manufacturer"]} {obj["Model"]}".Trim();
-                    break;
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        sb.AppendLine($"[信息] GPU：{gpuName}");
-        sb.AppendLine($"[信息] 显示分辨率：{resolution}");
-        sb.AppendLine($"[信息] 系统区域格式：{CultureInfo.CurrentCulture.Name} / 时区：{TimeZoneInfo.Local.Id}");
-
-        if (VirtualGpuRegex.IsMatch(gpuName) || VirtualMachineRegex.IsMatch(machine))
-        {
-            sb.AppendLine($"[警告] 虚拟化特征：检测到虚拟化迹象（GPU={gpuName}，机型={machine}）");
-        }
-        else
-        {
-            sb.AppendLine("[通过] 虚拟化特征：未发现常见虚拟机/软件渲染特征");
-        }
-
-        sb.AppendLine("[提示] Canvas / WebGL 浏览器指纹请使用「一次性安全浏览器」在外部指纹页核对");
-        return sb.ToString();
-    }
-}
-
 public static class CliInspector
 {
-    public static string RunReport()
+    /// <summary>One way Claude Code is installed for the terminal. <c>Commands</c> is the folder that has to be on the PATH.</summary>
+    internal sealed record Install(string Source, string Program, string Commands)
+    {
+        public bool Owns(string command) => string.Equals(Path.GetDirectoryName(command), Commands, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string RunReport(ClaudeDamnConfig config)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"# Claude Code CLI 体检（只读） {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
 
-        var cliPath = FindExecutableOnPath("claude.exe", "claude.cmd", "claude.bat", "claude");
-        if (!string.IsNullOrEmpty(cliPath))
-        {
-            sb.AppendLine($"[通过] CLI 路径：{cliPath}");
-            var version = RunCapture(cliPath, new[] { "--version" }, 4000);
-            sb.AppendLine($"[通过] 版本：{(string.IsNullOrEmpty(version) ? "未获取" : version)}");
-            var method = cliPath.Contains("\\.claude\\local", StringComparison.OrdinalIgnoreCase) ||
-                         cliPath.Contains("\\.local\\share\\claude", StringComparison.OrdinalIgnoreCase)
-                ? "native（官方安装脚本）"
-                : cliPath.Contains("node_modules", StringComparison.OrdinalIgnoreCase) ||
-                  cliPath.Contains("\\.npm", StringComparison.OrdinalIgnoreCase) ||
-                  cliPath.Contains("\\npm\\", StringComparison.OrdinalIgnoreCase) ||
-                  cliPath.Contains("\\.bun", StringComparison.OrdinalIgnoreCase)
-                    ? "npm / bun"
-                    : "未知（建议核对 PATH）";
-            sb.AppendLine($"[信息] 安装方式：{method}");
-        }
-        else
-        {
-            sb.AppendLine("[警告] PATH 中未找到 claude 命令");
-            sb.AppendLine("[信息] 安装方式：未安装全局 CLI（桌面版可能自带内置 CLI，见下）");
-        }
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var installs = Installs(home, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        var command = FindExecutableOnPath("claude.exe", "claude.cmd", "claude.bat", "claude");
+        // A manager such as winget or pnpm adds a shim of its own, and only running it tells the version.
+        var other = command != null && !installs.Any(install => install.Owns(command))
+            ? RunCapture(command, ["--version"], 4000) : null;
+        sb.Append(DescribeInstalls(command, other, installs.Select(install => (install, ClaudeCliLauncher.VersionOf(install.Program))).ToArray()));
 
-        var install = ClaudeInstallDiscovery.Discover();
-        var bundledRoot = Path.Combine(install.ActiveDataPath, "claude-code");
-        if (Directory.Exists(bundledRoot))
-        {
-            var latest = Directory.GetDirectories(bundledRoot)
-                .Select(Path.GetFileName)
-                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-                .LastOrDefault();
-            sb.AppendLine(string.IsNullOrEmpty(latest)
-                ? "[信息] 桌面版内置 CLI：目录为空"
-                : $"[通过] 桌面版内置 CLI：{latest}");
-        }
-        else
-        {
-            sb.AppendLine("[信息] 桌面版内置 CLI：未发现");
-        }
+        var claude = ClaudeInstallDiscovery.Discover();
+        var bundled = IsolationAudit.BundledCodePaths(claude.ActiveDataPath).Select(ClaudeCliLauncher.VersionOf).Max();
+        sb.AppendLine(bundled == null ? "[信息] 桌面版内置：未发现" : $"[通过] 桌面版内置：{bundled}");
+        var t3 = T3Versions.Read();
+        if (t3.Dedicated != null)
+            sb.AppendLine($"[通过] T3 Code 专用程序：{t3.Dedicated}" + (t3.CanUpdate ? $"，可更新到 {t3.Installed}" : ""));
 
-        var npmPath = FindExecutableOnPath("npm.cmd", "npm");
-        if (!string.IsNullOrEmpty(npmPath))
-        {
-            var npmOut = RunCapture(npmPath, new[] { "ls", "-g", "--depth=0", "@anthropic-ai/claude-code" }, 6000);
-            if (npmOut.Contains("@anthropic-ai/claude-code", StringComparison.OrdinalIgnoreCase))
-            {
-                sb.AppendLine($"[警告] npm 全局包：{npmOut}");
-            }
-            else
-            {
-                sb.AppendLine("[通过] npm 全局包：未检测到重复全局安装");
-            }
-        }
-        else
-        {
-            sb.AppendLine("[信息] npm 全局包：未检测到 npm");
-        }
+        var configDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        if (string.IsNullOrWhiteSpace(configDir)) configDir = Path.Combine(home, ".claude");
+        sb.AppendLine(Directory.Exists(configDir)
+            ? $"[通过] 配置目录：{configDir}（{AccountSlotInfo.FormatBytes(MeasureDirectoryBytes(configDir))}）"
+            : "[信息] 配置目录：未创建（尚未运行过 CLI）");
+        sb.AppendLine($"[信息] 桌面版活跃数据目录：{claude.ActiveDataPath}");
+        if (!string.IsNullOrWhiteSpace(claude.PackageFamilyName)) sb.AppendLine($"[信息] MSIX 包：{claude.PackageFamilyName}");
 
-        var configDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
-        if (Directory.Exists(configDir))
-        {
-            var totalBytes = MeasureDirectoryBytes(configDir);
-            sb.AppendLine($"[通过] 配置目录：{configDir}（{AccountSlotInfo.FormatBytes(totalBytes)}）");
-        }
-        else
-        {
-            sb.AppendLine("[信息] 配置目录：未创建（尚未运行过 CLI）");
-        }
+        sb.AppendLine().Append(IsolationAudit.Report(claude, config));
+        return sb.ToString().TrimEnd();
+    }
 
-        sb.AppendLine($"[信息] 桌面版活跃数据目录：{install.ActiveDataPath}");
-        if (!string.IsNullOrWhiteSpace(install.PackageFamilyName))
-        {
-            sb.AppendLine($"[信息] MSIX 包：{install.PackageFamilyName}");
-        }
+    internal static IReadOnlyList<Install> Installs(string home, string roaming)
+    {
+        var npm = Path.Combine(roaming, "npm");
+        return IsolationAudit.StandaloneCliPaths(home, roaming)
+            .Select(path => path.StartsWith(npm + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                ? new Install("npm 全局安装", path, npm) : new Install("官方脚本安装", path, Path.GetDirectoryName(path)!))
+            // The npm package and its native part are one installation.
+            .DistinctBy(install => install.Commands, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
 
-        sb.AppendLine(IsolationAudit.Report(install));
+    /// <param name="command">What the terminal runs for "claude", or null.</param>
+    /// <param name="other">Version of <paramref name="command"/> when it belongs to none of the known installations.</param>
+    internal static string DescribeInstalls(string? command, string? other, IReadOnlyList<(Install Install, Version? Version)> installs)
+    {
+        var sb = new StringBuilder();
+        if (command == null)
+            sb.AppendLine("[警告] 终端命令：PATH 中没有 claude" + (installs.Count == 0 ? "" : $"。已安装在 {installs[0].Install.Commands}，请把它加入 PATH"));
+        else sb.AppendLine($"[通过] 终端命令：{command}" + (other == null ? "" : $"（{(other.Length > 0 ? other : "没有取得版本")}）"));
+        foreach (var (install, version) in installs)
+            sb.AppendLine($"[通过] {install.Source}：{version?.ToString() ?? "没有取得版本"}");
+        if (installs.Count == 0) sb.AppendLine("[信息] 没有找到官方脚本或 npm 安装的 Claude Code");
+        if (installs.Count + (other == null ? 0 : 1) > 1)
+            sb.AppendLine("[警告] 本机有多份 Claude Code。" + (command == null ? "" : $"终端运行的是 {command}，") + "更新其他几份不会影响它");
         return sb.ToString();
     }
 
@@ -311,7 +164,8 @@ public static class SafeBrowserLauncher
 {
     public sealed record LaunchResult(bool Success, string Message);
 
-    public static LaunchResult Launch(string url, ClaudeDamnConfig config, NetworkSnapshot? latestNetwork)
+    /// <param name="flow">State of the independent gateway. Not needed in the other modes.</param>
+    public static LaunchResult Launch(string url, ClaudeDamnConfig config, string? detectedLocale, GatewayFlow? flow)
     {
         if (string.IsNullOrWhiteSpace(url) ||
             !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var parsed) ||
@@ -321,12 +175,9 @@ public static class SafeBrowserLauncher
             return new LaunchResult(false, "只允许有效的 http:// 或 https:// 链接");
         }
 
-        // Fail-Closed: verify proxy client & TUN path before opening browser
-        var (_, clientAlive, _) = WindowsEnvironmentProbe.DetectProxyClient(config.ProxyClientMode);
-        var (adapter, _, _, _) = WindowsEnvironmentProbe.FindBestVpnAdapter(config);
-        if (adapter is null || !clientAlive)
+        if (Issue(config, flow) is { } issue)
         {
-            return new LaunchResult(false, "代理或 TUN 网卡未就绪，已拒绝打开隔离浏览器以防真实 IP 直连");
+            return new LaunchResult(false, issue);
         }
 
         var browserPath = InstalledBrowsers().FirstOrDefault();
@@ -344,8 +195,8 @@ public static class SafeBrowserLauncher
                 FileName = browserPath,
                 UseShellExecute = false
             };
-            foreach (var argument in Arguments(profileDir, config, latestNetwork?.ExpectedLocale)) psi.ArgumentList.Add(argument);
-            psi.ArgumentList.Add(ClaudeWindow.StartPage(parsed, viaGateway: false));
+            foreach (var argument in CommandLine(profileDir, parsed, config, detectedLocale, config.IndependentGatewayEnabled))
+                psi.ArgumentList.Add(argument);
 
             var process = Process.Start(psi);
             if (process is null)
@@ -374,13 +225,37 @@ public static class SafeBrowserLauncher
 
             return new LaunchResult(
                 true,
-                $"已在一次性隔离浏览器打开（{Path.GetFileName(browserPath)}，禁用扩展与非代理 UDP，关闭窗口后自动销毁临时 profile）");
+                $"已在一次性隔离浏览器打开（{Path.GetFileName(browserPath)}，{(config.IndependentGatewayEnabled ? "所有网站都走独立网关，" : "")}" +
+                "禁用扩展与非代理 UDP，关闭窗口后自动销毁临时 profile）");
         }
         catch (Exception ex)
         {
             TryDeleteDirectory(profileDir);
             return new LaunchResult(false, $"启动隔离浏览器失败：{ex.Message}");
         }
+    }
+
+    /// <summary>Why a website could see the real address of this PC now, or null.</summary>
+    private static string? Issue(ClaudeDamnConfig config, GatewayFlow? flow)
+    {
+        // It shares the entrance of Claude's own window, which refuses every site while the gateway is paused.
+        if (config.IndependentGatewayEnabled) return ClaudeWindow.Issue(config, flow)?.Replace("专用窗口", "隔离浏览器");
+        var (_, clientAlive, _) = WindowsEnvironmentProbe.DetectProxyClient(config.ProxyClientMode);
+        var adapter = WindowsEnvironmentProbe.FindBestVpnAdapter(config).Adapter;
+        return TunIssue(clientAlive, adapter is null ? null : WindowsEnvironmentProbe.PublicRoute(adapter));
+    }
+
+    // Tailscale and similar adapters can be online without carrying the traffic, so the route decides.
+    internal static string? TunIssue(bool clientAlive, DestinationRoute? route) =>
+        !clientAlive || route is null ? "代理或 TUN 网卡未就绪，已拒绝打开隔离浏览器以防真实 IP 直连"
+        : route.Matches ? null : "访问外网的路由没有经过 TUN 网卡，已拒绝打开隔离浏览器以防真实 IP 直连";
+
+    /// <summary>All arguments of a sealed browser. With the gateway every site goes through its entrance.</summary>
+    internal static IEnumerable<string> CommandLine(string profile, Uri url, ClaudeDamnConfig config, string? detectedLocale, bool viaGateway)
+    {
+        foreach (var argument in Arguments(profile, config, detectedLocale)) yield return argument;
+        if (viaGateway) yield return $"--proxy-server=http://127.0.0.1:{ClaudeDamnConfig.WindowPort}";
+        yield return ClaudeWindow.StartPage(url, viaGateway);
     }
 
     internal static IEnumerable<string> Arguments(string profile, ClaudeDamnConfig config, string? detectedLocale)
@@ -445,7 +320,8 @@ public static class ProxyDiagnosticsRunner
         int HttpStatus,
         string Access,
         double ElapsedSeconds,
-        string Error);
+        string Error,
+        string Failure = "");
 
     public sealed record ProxyDiagnosticsReport(
         int SchemaVersion,
@@ -490,7 +366,8 @@ public static class ProxyDiagnosticsRunner
         var hostScope = isLoopback ? "loopback" : "remote";
         var hasAuth = !string.IsNullOrEmpty(uri.UserInfo);
 
-        var proxy = new WebProxy(uri)
+        // .NET does not know the name socks5h, but its socks5 already leaves resolving the site to the proxy.
+        var proxy = new WebProxy(scheme == "socks5h" ? new UriBuilder(uri) { Scheme = "socks5" }.Uri : uri)
         {
             BypassProxyOnLocal = false
         };
@@ -530,26 +407,21 @@ public static class ProxyDiagnosticsRunner
                 req.Headers.UserAgent.ParseAdd("claude-damn/2.0");
                 using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 sw.Stop();
-                var status = (int)resp.StatusCode;
-                var access = status switch
-                {
-                    401 => "unauthenticated",
-                    403 or 407 => "access_restricted",
-                    >= 500 => "server_error",
-                    _ => "http_response"
-                };
                 results.Add(new TargetProbeResult(
                     name,
                     targetUrl,
                     TransportReached: true,
-                    HttpStatus: status,
-                    Access: access,
+                    HttpStatus: (int)resp.StatusCode,
+                    Access: AccessOf(resp),
                     ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 3),
                     Error: string.Empty));
             }
             catch (Exception ex)
             {
                 sw.Stop();
+                var failure = ClaudeHttpsResult.FailureCode(ex);
+                // .NET names the refusal of a proxy only in the message.
+                if (failure == "proxy" && ex.Message.Contains("407", StringComparison.Ordinal)) failure = "proxy_auth";
                 results.Add(new TargetProbeResult(
                     name,
                     targetUrl,
@@ -557,7 +429,8 @@ public static class ProxyDiagnosticsRunner
                     HttpStatus: 0,
                     Access: "unknown",
                     ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 3),
-                    Error: $"{ex.GetType().Name}: {ex.Message}"));
+                    Error: $"{ex.GetType().Name}: {ex.Message}",
+                    Failure: failure));
             }
         }
 
@@ -571,6 +444,54 @@ public static class ProxyDiagnosticsRunner
             HostScope: hostScope,
             AuthenticationConfigured: hasAuth,
             Checks: results);
+    }
+
+    internal static string AccessOf(HttpResponseMessage response) => (int)response.StatusCode switch
+    {
+        401 => "unauthenticated",
+        // Cloudflare asks every client that is not a browser for this. It says nothing about the exit.
+        403 when response.Headers.TryGetValues("cf-mitigated", out var action) && action.Contains("challenge") => "browser_check",
+        403 or 407 => "access_restricted",
+        >= 300 and < 400 when response.Headers.Location?.OriginalString.Contains("unavailable-in-region", StringComparison.OrdinalIgnoreCase) == true
+            => "region_unsupported",
+        >= 500 => "server_error",
+        _ => "http_response"
+    };
+
+    /// <summary>The report for people. Scripts read the JSON.</summary>
+    public static string Describe(ProxyDiagnosticsReport report)
+    {
+        var text = new StringBuilder($"# 独立代理传输诊断 {DateTime.Now:yyyy-MM-dd HH:mm:ss}").AppendLine();
+        if (report.Checks.Count == 0) return text.Append($"[失败] {report.Error}").ToString();
+        text.AppendLine($"代理：{report.Scheme}，{(report.HostScope == "loopback" ? "本机" : "其他设备")}的 {report.Port} 端口" +
+            (report.AuthenticationConfigured ? "，带用户名和密码" : "")).AppendLine();
+        foreach (var check in report.Checks)
+        {
+            var (label, meaning) = (check.TransportReached ? check.Access : check.Failure) switch
+            {
+                "unauthenticated" => ("通过", "没带密钥时就是这个回应，线路是通的"),
+                "browser_check" => ("通过", "网站要求浏览器验证，不是浏览器都会遇到，线路是通的"),
+                "http_response" when check.HttpStatus == 429 => ("警告", "请求太频繁，请稍后再试"),
+                "http_response" => ("通过", "线路是通的"),
+                "server_error" => ("警告", "线路是通的，网站暂时出错"),
+                "region_unsupported" => ("失败", "网站提示这个出口所在的地区不能使用，请更换节点"),
+                "access_restricted" => ("警告", "网站拒绝了这个出口，可能是地区或 IP 受限，请更换节点再试"),
+                "connect" => ("失败", "连不上代理。请确认代理程序正在运行，地址和端口正确"),
+                "proxy_auth" => ("失败", "代理要求用户名和密码，或者填写的不正确"),
+                "proxy" => ("失败", "代理没能连到这个网站，请检查节点和代理协议"),
+                "timeout" => ("失败", "超时，代理或节点没有回应"),
+                "tls" => ("失败", "TLS 握手失败，连接可能被中途改动"),
+                "dns" => ("失败", "域名解析失败"),
+                _ => ("失败", "传输中断")
+            };
+            text.AppendLine($"[{label}] {new Uri(check.Url).Host}：" +
+                (check.TransportReached ? $"HTTP {check.HttpStatus}，{check.ElapsedSeconds:0.0} 秒。" : "") + meaning);
+        }
+        var missed = report.Checks.Count(check => !check.TransportReached);
+        return text.AppendLine().Append(missed > 0 ? $"{missed} 个网站没有连上，这个代理现在不能用于 Claude。"
+            : report.Checks.Any(check => check.Access is "region_unsupported" or "access_restricted")
+                ? "代理是通的，但 Claude 可能不接受这个出口。"
+            : "这个代理能连上 Claude。结果只说明线路，不代表账号状态。").ToString();
     }
 
     public static int GetExitCode(ProxyDiagnosticsReport report) => report.State switch

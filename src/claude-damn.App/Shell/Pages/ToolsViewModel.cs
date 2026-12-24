@@ -68,9 +68,10 @@ internal sealed partial class ToolItem : ObservableObject
 
 internal sealed record ToolGroup(string Title, string Description, IReadOnlyList<ToolItem> Tools);
 
-/// <summary>The tools page: grouped tools, the two input tools, and the output panel.</summary>
+/// <summary>The tools page: grouped tools, those that take input, and the output panel.</summary>
 internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
 {
+    public const string DefaultRouteHost = "claude.ai";
     public const string DefaultBrowserUrl = "https://browserleaks.com/webrtc";
     public const string DefaultProxyUrl = "http://127.0.0.1:7897";
 
@@ -80,10 +81,12 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
     private readonly Func<string?> _pickExportFile;
     private readonly IReadOnlyList<ToolGroup> _groups;
     private ToolItem? _running;
+    private ToolItem? _silent;
 
     [ObservableProperty] private string _output = string.Empty;
     [ObservableProperty] private string _outputTitle = "输出";
     [ObservableProperty] private string _outputTime = string.Empty;
+    [ObservableProperty] private string _routeHost = DefaultRouteHost;
     [ObservableProperty] private string _browserUrl = DefaultBrowserUrl;
     [ObservableProperty] private string _proxyUrl = DefaultProxyUrl;
     [ObservableProperty] private string _copyHint = string.Empty;
@@ -99,15 +102,14 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
         _pickProxyConfig = pickProxyConfig;
         _pickExportFile = pickExportFile;
 
+        RouteTool = new ToolItem("route-query", "线路查询",
+            "查看一个网站在 Clash 里命中的规则和所走的节点，以及独立网关会不会拒绝它。不访问该网站。",
+            SymbolRegular.BranchFork24, ToolRisk.ReadOnly, () => _coordinator.QueryRouteAsync(RouteHost), actionText: "查询");
         BrowserTool = new ToolItem("safe-browser", "一次性安全隔离浏览器",
-            "禁用扩展与非代理 UDP（防 WebRTC 泄露），关闭窗口后自动销毁临时配置。先开启代理和 TUN。",
-            SymbolRegular.Globe24, ToolRisk.ReadOnly, () =>
-            {
-                _coordinator.OpenSafeBrowser(BrowserUrl);
-                return Task.CompletedTask;
-            }, actionText: "安全打开");
+            "核对网站看到的出口 IP、DNS 和 WebRTC。独立网关开启时走网关，普通模式需要先开启代理和 TUN。不加载扩展，关闭窗口后自动删除临时配置。",
+            SymbolRegular.Globe24, ToolRisk.ReadOnly, () => _coordinator.OpenSafeBrowserAsync(BrowserUrl), actionText: "安全打开");
         ProxyTool = new ToolItem("diagnose-proxy", "独立代理传输诊断",
-            "只测指定代理，不改系统代理。支持 http、https、socks5、socks5h（需显式端口），或含 proxy_url 的 JSON 配置文件。",
+            "测试指定的代理能不能连上 Claude，不改系统代理。支持 http、https、socks5、socks5h（需显式端口），或含 proxy_url 的 JSON 配置文件。",
             SymbolRegular.PlugConnected24, ToolRisk.ReadOnly, () => _coordinator.DiagnoseProxyAsync(ProxyUrl), actionText: "运行诊断");
 
         _groups =
@@ -120,14 +122,16 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
                     "将刷新 DNS，按需同步时区、禁用旁路网卡的 IPv6 并修复 Clash 规则。\n\n修复可能重启 Clash Verge 或关闭 Claude。请先保存工作。\n\n现在修复吗？", "修复"),
                 new("reconnect-helper", "启动 / 重连助手",
                     "助手离线时使用，按 Windows 提示授予管理员权限。已开启 TCP-only 时重连可能关闭 Claude。",
-                    SymbolRegular.PlugConnected24, ToolRisk.Changes, coordinator.ReconnectHelperAsync, actionText: "连接"),
+                    SymbolRegular.PlugConnected24, ToolRisk.Disruptive, coordinator.ReconnectHelperAsync,
+                    "将连接管理员助手。助手没有运行时，Windows 会请求管理员权限。\n\n如果已开启 TCP-only，正在运行的 Claude 会被关闭，请先保存工作。现在连接吗？", "连接"),
                 new("adapt-region", "重新适配出口地区",
                     "换到其他国家的节点后使用：保存新的目标国家和地区格式，并调整 Windows 时区和区域格式。",
                     SymbolRegular.Earth24, ToolRisk.Changes, coordinator.AdaptRegionAsync,
                     "将按当前出口保存新的目标国家和地区格式，并修改 Windows 时区和当前用户的区域格式。\n\n请先确认当前出口正确。继续吗？", "适配"),
-                new("sync-locale", "同步地区 Locale",
-                    "地区格式不匹配时，按目标地区更新当前用户的日期和数字格式。部分应用重启后生效。",
-                    SymbolRegular.LocalLanguage24, ToolRisk.Changes, coordinator.SyncLocaleAsync, actionText: "同步")
+                new("update-t3", "更新 T3 Code 专用 Claude",
+                    "专用程序不会自动更新。从本机安装的 Claude Code 复制新版本，并核验 Anthropic 签名。",
+                    SymbolRegular.ArrowCircleUp24, ToolRisk.Changes, coordinator.UpdateT3CopyAsync,
+                    "将从本机安装的 Claude Code 复制新版本，替换 T3 Code 专用程序。账号和会话记录不变。\n\n请先退出 T3 Code。现在更新吗？", "更新")
             ]),
             new("代理规则与 WFP", "修复 Clash 置顶规则，管理 Claude 的内核出站锁。",
             [
@@ -146,18 +150,18 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
             ]),
             new("诊断", "只读体检与导出，不改动系统。",
             [
-                new("clash-status", "Clash 规则状态",
-                    "查看 Clash Verge 或 FlClash 的运行模式和前 18 条内核规则，不改动配置。",
-                    SymbolRegular.TextBulletListLtr24, ToolRisk.ReadOnly, coordinator.ClashStatusAsync, actionText: "查看"),
-                new("fingerprint", "设备指纹体检",
-                    "字体、显卡、分辨率和地区等信息。",
-                    SymbolRegular.Fingerprint24, ToolRisk.ReadOnly, coordinator.FingerprintAsync, actionText: "体检"),
+                new("block-history", "阻断记录",
+                    "列出近 7 天每次阻断的时间、原因和相关程序。解除阻断后仍可查看。",
+                    SymbolRegular.History24, ToolRisk.ReadOnly, coordinator.ShowBlockHistoryAsync, actionText: "查看"),
+                new("t3-check", "T3 Code 体检",
+                    "首页显示「待配置」或「未登录」时，逐项查看 Claude 提供方哪里不对。",
+                    SymbolRegular.ClipboardTaskListLtr24, ToolRisk.ReadOnly, coordinator.CheckT3Async, actionText: "体检"),
+                new("direct-attempts", "直连拦截记录",
+                    "列出 Claude 没走独立网关的连接，包括目标地址、次数和对应的本机服务。这些连接都已被拦下。",
+                    SymbolRegular.ShieldTask24, ToolRisk.ReadOnly, coordinator.ShowDirectAttemptsAsync, actionText: "查看"),
                 new("cli-info", "CLI 体检",
-                    "找不到 claude 命令或怀疑重复安装时，查看 Claude Code 的路径、版本和配置目录。",
+                    "找不到 claude 命令或怀疑重复安装时，查看每份 Claude Code 的版本、终端运行的是哪一份，以及哪些进程受保护。",
                     SymbolRegular.WindowConsole20, ToolRisk.ReadOnly, coordinator.CliInfoAsync, actionText: "体检"),
-                new("disconnect-test", "断线模拟与 WFP 自测",
-                    "模拟断线，并用临时规则测试助手的 IPv4 和 IPv6 回环阻断。需要保持代理连接并启动助手。",
-                    SymbolRegular.PlugDisconnected24, ToolRisk.ReadOnly, coordinator.DisconnectTestAsync, actionText: "自测"),
                 new("export-diagnostics", "导出脱敏诊断包",
                     "脱敏配置、检查结果和日志打包为 ZIP。要包含最新结果，先运行完整检查；分享前请核对内容。",
                     SymbolRegular.ArrowDownload24, ToolRisk.ReadOnly, ExportDiagnosticsAsync, actionText: "导出")
@@ -169,28 +173,31 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
         RefreshAvailability();
     }
 
-    // The independent gateway refuses these or replaces what they set up. It leaves only the user's locale
-    // to sync, which region adaptation already covers in the other modes.
-    private static readonly HashSet<string> WithoutGateway = ["one-click-fix", "adapt-region", "write-clash-rules", "enable-wfp", "disable-wfp"];
-    private static readonly HashSet<string> WithGateway = ["sync-locale"];
+    private static bool Applies(string tool, ClaudeDamnConfig config) => tool switch
+    {
+        // The independent gateway refuses these or replaces what they set up.
+        "one-click-fix" or "adapt-region" or "write-clash-rules" or "enable-wfp" or "disable-wfp" => !config.IndependentGatewayEnabled,
+        // Only the independent gateway keeps this record.
+        "direct-attempts" => config.IndependentGatewayEnabled,
+        "t3-check" => config.ProtectCli,
+        // Only this scope runs a copy of its own.
+        "update-t3" => config is { ProtectCli: true, GatewayT3Only: true },
+        _ => true
+    };
 
     /// <summary>The tools that work in the current mode.</summary>
-    public IReadOnlyList<ToolGroup> Groups
-    {
-        get
-        {
-            var hidden = _coordinator.State.Config.IndependentGatewayEnabled ? WithoutGateway : WithGateway;
-            return _groups.Select(group => group with { Tools = group.Tools.Where(tool => !hidden.Contains(tool.Key)).ToArray() })
-                .Where(group => group.Tools.Count > 0).ToArray();
-        }
-    }
+    public IReadOnlyList<ToolGroup> Groups =>
+        _groups.Select(group => group with { Tools = group.Tools.Where(tool => Applies(tool.Key, _coordinator.State.Config)).ToArray() })
+            .Where(group => group.Tools.Count > 0).ToArray();
+
+    public ToolItem RouteTool { get; }
 
     public ToolItem BrowserTool { get; }
 
     public ToolItem ProxyTool { get; }
 
     /// <summary>Every tool, including those the current mode hides.</summary>
-    public IEnumerable<ToolItem> AllTools => _groups.SelectMany(group => group.Tools).Append(BrowserTool).Append(ProxyTool);
+    public IEnumerable<ToolItem> AllTools => _groups.SelectMany(group => group.Tools).Concat([RouteTool, BrowserTool, ProxyTool]);
 
     public bool HasOutput => Output.Length > 0;
 
@@ -221,7 +228,9 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
 
     private void Coordinator_ToolOutput(ToolOutputEvent output)
     {
-        if (!output.Append || Output.Length == 0) Output = output.Text;
+        // The panel keeps the last result until the next tool has something to show.
+        if (_silent is { } tool) (OutputTitle, Output, _silent) = (tool.Title, output.Text, null);
+        else if (!output.Append || Output.Length == 0) Output = output.Text;
         else Output = Output + Environment.NewLine + output.Text;
         OutputTime = DateTime.Now.ToString("HH:mm:ss");
     }
@@ -232,9 +241,8 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
         if (tool is null || !Idle) return;
         if (tool.Confirm is { } consequences && !_confirm(tool.Title, consequences)) return;
 
-        _running = tool;
+        _running = _silent = tool;
         tool.IsRunning = true;
-        OutputTitle = tool.Title;
         RefreshAvailability();
         try
         {
@@ -243,7 +251,7 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
         finally
         {
             tool.IsRunning = false;
-            _running = null;
+            _running = _silent = null;
             RefreshAvailability();
         }
     }

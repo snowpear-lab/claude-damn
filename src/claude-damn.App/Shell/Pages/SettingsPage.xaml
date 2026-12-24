@@ -242,6 +242,15 @@
                         </Grid>
                         <Border Style="{StaticResource RowDivider}"/>
                         <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource ShellSecondaryButton}" Content="同步" Margin="24,0,0,0"
+                                    VerticalAlignment="Center" Command="{Binding SyncLocaleCommand}" AutomationProperties.Name="同步 Windows 区域格式"/>
+                            <StackPanel>
+                                <TextBlock Text="Windows 区域格式" Style="{StaticResource RowTitle}"/>
+                                <TextBlock Text="{Binding LocaleHint}" Style="{StaticResource RowHint}"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <Border Style="{StaticResource RowDivider}"/>
+                        <DockPanel>
                             <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.ExitIpAllowlistEnabled}"
                                              AutomationProperties.Name="启用出口 IP 白名单"/>
                             <StackPanel>

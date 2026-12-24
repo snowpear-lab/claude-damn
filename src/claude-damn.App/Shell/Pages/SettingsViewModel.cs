@@ -321,6 +321,8 @@ internal sealed partial class SettingsViewModel : ObservableObject, IDisposable
     [ObservableProperty] private Tone _telemetryTone = Tone.Neutral;
     [ObservableProperty] private string _domainList = string.Empty;
     [ObservableProperty] private string? _draftResult;
+    [ObservableProperty] private string _localeHint = string.Empty;
+    private (string Current, string Target)? _localeChange;
 
     /// <param name="confirm">Asks a yes/no question (title, message).</param>
     /// <param name="detectProxyGroup">Reads the first select group from the Clash config; replaced in tests.</param>
@@ -382,6 +384,7 @@ internal sealed partial class SettingsViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(Quick));
                 ToggleProtectionCommand.NotifyCanExecuteChanged();
                 RefreshTelemetry();
+                RefreshLocale();
                 break;
         }
     }
@@ -419,7 +422,39 @@ internal sealed partial class SettingsViewModel : ObservableObject, IDisposable
         };
         DomainList = Form.DomainList();
         RefreshTelemetry();
+        RefreshLocale();
         NotifyCommands();
+    }
+
+    /// <summary>Compares the region format of Windows with the saved target.</summary>
+    private void RefreshLocale()
+    {
+        var current = _coordinator.State.Presented?.Network.CurrentLocale;
+        var target = _coordinator.TargetLocale;
+        _localeChange = null;
+        if (!string.Equals(Form.ExpectedLocale.Trim(), _coordinator.State.Config.ExpectedLocale ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+            LocaleHint = "期望地区有改动，保存后再同步。";
+        else if (target == null) LocaleHint = "期望地区的写法不正确，请改成 en-US 这样的格式。";
+        else if (string.IsNullOrEmpty(current)) LocaleHint = "还没有读到 Windows 的区域格式，检查完成后再同步。";
+        else if (current.Equals(target, StringComparison.OrdinalIgnoreCase)) LocaleHint = $"现在是 {current}，与目标一致。";
+        else
+        {
+            LocaleHint = $"现在是 {current}，目标是 {target}。同步后，所有应用的日期、时间和数字格式都会改变。";
+            _localeChange = (current, target);
+        }
+        SyncLocaleCommand.NotifyCanExecuteChanged();
+    }
+
+    private bool CanSyncLocale() => Idle && _localeChange != null;
+
+    [RelayCommand(CanExecute = nameof(CanSyncLocale))]
+    private async Task SyncLocaleAsync()
+    {
+        if (_localeChange is not { } change || !_confirm("同步 Windows 区域格式",
+            $"将把当前 Windows 用户的区域格式从 {change.Current} 改为 {change.Target}。\n\n" +
+            "所有应用的日期、时间和数字格式都会改变，部分应用重启后生效。显示语言和输入法不变。\n\n" +
+            "要改回来，请在 Windows 设置的「时间和语言 → 语言和区域」中选择。现在同步吗？")) return;
+        await _coordinator.SyncLocaleAsync(change.Target, ShowSettingsMessage);
     }
 
     private void RefreshTelemetry()
@@ -430,6 +465,7 @@ internal sealed partial class SettingsViewModel : ObservableObject, IDisposable
     private void NotifyCommands()
     {
         SaveCommand.NotifyCanExecuteChanged();
+        SyncLocaleCommand.NotifyCanExecuteChanged();
         PreviewDraftCommand.NotifyCanExecuteChanged();
         LoadPreviousCommand.NotifyCanExecuteChanged();
         ResetDefaultsCommand.NotifyCanExecuteChanged();

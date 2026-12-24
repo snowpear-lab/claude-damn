@@ -244,6 +244,17 @@ public sealed class WindowsProcessInspector : IProcessInspector
         return result;
     }
 
+    /// <summary>CLI sessions that have to end before Desktop's data folder can be swapped.</summary>
+    internal static IReadOnlyList<ProcessInfo> FindCliBlockingSwitch() =>
+        // Desktop is read second, so that a session it has just started is recognized as its own.
+        BlockingSwitch(FindCurrentUserCliProcesses(), new WindowsProcessInspector().FindClaudeProcessTree());
+
+    // The sessions Desktop started end with it. T3 Code's program has an account and a folder of its own.
+    internal static IReadOnlyList<ProcessInfo> BlockingSwitch(
+        IReadOnlyList<ProcessInfo> cli, IReadOnlyList<ProcessInfo> desktop) =>
+        cli.Where(process => !process.Path.Equals(T3CodeLauncher.DedicatedExecutable, StringComparison.OrdinalIgnoreCase) &&
+            desktop.All(member => member.ProcessId != process.ProcessId)).ToArray();
+
     internal static IReadOnlyList<ProcessInfo> FindCurrentUserCliProcesses()
     {
         if (!OperatingSystem.IsWindows())

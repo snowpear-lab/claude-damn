@@ -19,6 +19,7 @@ internal sealed class DnsWatcher : IDisposable
     internal const string Marker = "claude-damn.invalid";
     private const string SessionName = "claude-damn-dns";
     private readonly Func<int, bool?> _isCli;
+    private readonly Func<string, bool> _isClaudeHost;
     private readonly Dictionary<(string Host, bool Cli), DnsLookup> _lookups = new();
     private readonly ManualResetEventSlim _stop = new();
     private DateTimeOffset _since = DateTimeOffset.UtcNow;
@@ -26,11 +27,12 @@ internal sealed class DnsWatcher : IDisposable
     private string _error = "";
 
     /// <param name="isCli">True for the standalone CLI, false for Desktop, null for any other process.</param>
-    internal DnsWatcher(Func<int, bool?> isCli) => _isCli = isCli;
+    /// <param name="isClaudeHost">Names that are never dropped to make room.</param>
+    internal DnsWatcher(Func<int, bool?> isCli, Func<string, bool> isClaudeHost) => (_isCli, _isClaudeHost) = (isCli, isClaudeHost);
 
-    public static DnsWatcher Start(Func<int, bool?> isCli)
+    public static DnsWatcher Start(Func<int, bool?> isCli, Func<string, bool> isClaudeHost)
     {
-        var watcher = new DnsWatcher(isCli);
+        var watcher = new DnsWatcher(isCli, isClaudeHost);
         new Thread(watcher.Listen) { IsBackground = true, Name = "DNS events" }.Start();
         return watcher;
     }
@@ -74,7 +76,13 @@ internal sealed class DnsWatcher : IDisposable
             var key = (item.Host, cli);
             if (!_lookups.TryGetValue(key, out var known))
             {
-                if (_lookups.Count == MaxLookups) return;
+                if (_lookups.Count == MaxLookups)
+                {
+                    // Websites opened inside Claude Desktop must not crowd out Claude's own names.
+                    var oldest = _lookups.Values.OrderBy(lookup => lookup.Last).FirstOrDefault(lookup => !_isClaudeHost(lookup.Host));
+                    if (oldest == null) return;
+                    _lookups.Remove((oldest.Host, oldest.Cli));
+                }
                 known = new(item.Host, cli, 0, item.At, item.At, []);
             }
             // One lookup asks for IPv4 and IPv6 addresses separately.

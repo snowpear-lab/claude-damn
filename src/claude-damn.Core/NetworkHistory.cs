@@ -10,9 +10,12 @@ public enum NetworkEventKind
     CliBlocked, CliRecovered, CliBlockUnconfirmed
 }
 
-public sealed record NetworkEvent(DateTimeOffset Time, NetworkEventKind Kind)
+/// <param name="Reason">Why Claude was cut off. Null for every other kind, and for blocks recorded by older versions.</param>
+public sealed record NetworkEvent(DateTimeOffset Time, NetworkEventKind Kind, BlockReason? Reason = null)
 {
-    public string Description => Kind switch
+    public string Description => Reason is null ? Name : $"{Name} · {Reason.Title}";
+
+    private string Name => Kind switch
     {
         NetworkEventKind.Route => "路由变化",
         NetworkEventKind.Address => "网络地址变化",
@@ -68,12 +71,17 @@ public sealed class NetworkHistory
             while (reader.ReadLine() is { } line)
             {
                 var fields = line.Split('|');
-                if (fields.Length != 2 || !DateTimeOffset.TryParseExact(fields[0], "O", CultureInfo.InvariantCulture,
+                if (fields.Length is not (2 or 4) || !DateTimeOffset.TryParseExact(fields[0], "O", CultureInfo.InvariantCulture,
                     DateTimeStyles.None, out var time) || time > now || time < now.AddDays(-30) ||
-                    !Enum.TryParse<NetworkEventKind>(fields[1], out var kind) || !Enum.IsDefined(kind) ||
-                    fields[1] != kind.ToString()) continue;
+                    !TryParse(fields[1], out NetworkEventKind kind)) continue;
+                BlockReason? reason = null;
+                if (fields.Length == 4)
+                {
+                    if (!TryParse(fields[2], out BlockCause cause)) continue;
+                    reason = new(cause, fields[3]);
+                }
                 if (_events.Count >= Limit) _events.Dequeue();
-                _events.Enqueue(new(time, kind));
+                _events.Enqueue(new(time, kind, reason));
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -81,6 +89,14 @@ public sealed class NetworkHistory
             _storageUnavailable = true;
         }
     }
+
+    // Numbers parse as enum values too, so the text has to be the name itself.
+    private static bool TryParse<T>(string text, out T value) where T : struct, Enum =>
+        Enum.TryParse(text, out value) && Enum.IsDefined(value) && text == value.ToString();
+
+    private static string Format(NetworkEvent item) =>
+        item.Time.ToString("O", CultureInfo.InvariantCulture) + "|" + item.Kind +
+        (item.Reason is { } reason ? $"|{reason.Cause}|{reason.Detail.ReplaceLineEndings(" ").Replace('|', ' ')}" : "");
 
     public IReadOnlyList<NetworkEvent> Recent(int days)
     {
@@ -91,7 +107,7 @@ public sealed class NetworkHistory
             return _events.Where(item => item.Time >= begin && item.Time <= now).Reverse().ToArray();
     }
 
-    public void Record(NetworkEventKind kind, bool enabled)
+    public void Record(NetworkEventKind kind, bool enabled, BlockReason? reason = null)
     {
         if (!enabled || !Enum.IsDefined(kind)) return;
         lock (_gate)
@@ -99,7 +115,7 @@ public sealed class NetworkHistory
             var now = _clock.UtcNow;
             while (_events.Count >= Limit || _events.TryPeek(out var first) && first.Time < now.AddDays(-30))
                 _events.Dequeue();
-            _events.Enqueue(new(now, kind));
+            _events.Enqueue(new(now, kind, reason));
             _dirty = true;
             _writer ??= Task.Run(WriteSnapshots);
         }
@@ -129,8 +145,7 @@ public sealed class NetworkHistory
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_path))!);
-                File.WriteAllLines(temp, snapshot.Select(item =>
-                    item.Time.ToString("O", CultureInfo.InvariantCulture) + "|" + item.Kind));
+                File.WriteAllLines(temp, snapshot.Select(Format));
                 File.Move(temp, _path, true);
                 _storageUnavailable = false;
             }

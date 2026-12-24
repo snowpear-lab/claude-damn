@@ -63,7 +63,7 @@ public sealed class ClaudeDamnStateStore
         File.Move(temporary, _path, true);
     }
 
-    private static string Sanitize(string text)
+    internal static string Sanitize(string text)
     {
         var maskedV6 = Ipv6CandidatePattern.Replace(text, match =>
             IPAddress.TryParse(match.Value, out var ip) && ip.AddressFamily == AddressFamily.InterNetworkV6
