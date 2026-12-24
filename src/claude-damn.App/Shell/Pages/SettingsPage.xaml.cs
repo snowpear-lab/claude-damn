@@ -22,6 +22,12 @@ public partial class SettingsPage : System.Windows.Controls.UserControl
         if (_viewModel.Form.IpRepKey != IpRepKeyBox.Password) _viewModel.Form.IpRepKey = IpRepKeyBox.Password;
     }
 
+    private void ClashFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "选择 Clash 配置文件夹" };
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true) _viewModel.Form.ClashFolder = dialog.FolderName;
+    }
+
     private void Form_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(SettingsForm.IpRepKey) && _viewModel.Form.IpRepKey != IpRepKeyBox.Password)

@@ -289,6 +289,13 @@ public sealed class ClaudeDamnConfigStore
             expectedLocale = null;
         }
 
+        var clashFolder = string.IsNullOrWhiteSpace(input.ClashFolder) ? null : input.ClashFolder.Trim().Trim('"');
+        if (clashFolder != null && (!Path.IsPathFullyQualified(clashFolder) || clashFolder.StartsWith(@"\\", StringComparison.Ordinal)))
+        {
+            if (throwOnError) throw new ArgumentException("Clash 配置文件夹必须是本机完整路径，例如 D:\\Clash\\data");
+            clashFolder = null;
+        }
+
         var flClash = string.IsNullOrWhiteSpace(input.FlClashController)
             ? null
             : input.FlClashController.Trim();
@@ -414,6 +421,7 @@ public sealed class ClaudeDamnConfigStore
             ClaudeDomains = configuredDomains.Count == 0 ? null : configuredDomains,
             ExpectedLocale = expectedLocale,
             FlClashController = flClash,
+            ClashFolder = clashFolder,
             ClashProxyGroup = proxyGroup,
             LightIntervalSeconds = lightSeconds,
             FullIntervalMinutes = fullMinutes,

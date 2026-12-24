@@ -669,7 +669,7 @@ internal sealed partial class ProtectionCoordinator
                 log.AppendLine("[未验证] IPv6 路由采集失败，未修改网卡绑定，等待重新采集");
             }
 
-            if (Directory.Exists(ClashInspector.FindClashVergeDir()))
+            if (ClashSource.For(_config) is { IsVerge: true } clash && Directory.Exists(clash.Folder))
             {
                 var ruleFix = await _clashInspector.RepairClashVergeRulesAsync(_config, CancellationToken.None);
                 log.AppendLine(ruleFix.Success

@@ -12,7 +12,8 @@ public static class CliInspector
     /// <summary>One way Claude Code is installed for the terminal. <c>Commands</c> is the folder that has to be on the PATH.</summary>
     internal sealed record Install(string Source, string Program, string Commands)
     {
-        public bool Owns(string command) => string.Equals(Path.GetDirectoryName(command), Commands, StringComparison.OrdinalIgnoreCase);
+        public bool Owns(string command) => Path.GetDirectoryName(command) is { } folder &&
+            (folder.Equals(Commands, StringComparison.OrdinalIgnoreCase) || CliLocations.RealFolder(folder).Equals(Commands, StringComparison.OrdinalIgnoreCase));
     }
 
     public static string RunReport(ClaudeDamnConfig config)
@@ -21,9 +22,9 @@ public static class CliInspector
         sb.AppendLine($"# Claude Code CLI 体检（只读） {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
 
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var installs = Installs(home, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        var installs = Installs(home, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), CliLocations.Find());
         var command = FindExecutableOnPath("claude.exe", "claude.cmd", "claude.bat", "claude");
-        // A manager such as winget or pnpm adds a shim of its own, and only running it tells the version.
+        // Only running a program from an unknown place tells its version.
         var other = command != null && !installs.Any(install => install.Owns(command))
             ? RunCapture(command, ["--version"], 4000) : null;
         sb.Append(DescribeInstalls(command, other, installs.Select(install => (install, ClaudeCliLauncher.VersionOf(install.Program))).ToArray()));
@@ -47,12 +48,13 @@ public static class CliInspector
         return sb.ToString().TrimEnd();
     }
 
-    internal static IReadOnlyList<Install> Installs(string home, string roaming)
+    internal static IReadOnlyList<Install> Installs(string home, string roaming, IReadOnlyList<CliLocations.Found>? others = null)
     {
         var npm = Path.Combine(roaming, "npm");
         return IsolationAudit.StandaloneCliPaths(home, roaming)
             .Select(path => path.StartsWith(npm + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
                 ? new Install("npm 全局安装", path, npm) : new Install("官方脚本安装", path, Path.GetDirectoryName(path)!))
+            .Concat((others ?? []).Select(item => new Install(item.Source + " 安装", item.Program, item.Commands)))
             // The npm package and its native part are one installation.
             .DistinctBy(install => install.Commands, StringComparer.OrdinalIgnoreCase).ToArray();
     }
@@ -67,7 +69,8 @@ public static class CliInspector
         else sb.AppendLine($"[通过] 终端命令：{command}" + (other == null ? "" : $"（{(other.Length > 0 ? other : "没有取得版本")}）"));
         foreach (var (install, version) in installs)
             sb.AppendLine($"[通过] {install.Source}：{version?.ToString() ?? "没有取得版本"}");
-        if (installs.Count == 0) sb.AppendLine("[信息] 没有找到官方脚本或 npm 安装的 Claude Code");
+        if (installs.Count == 0) sb.AppendLine("[信息] 没有找到可识别的 Claude Code 安装");
+        if (other != null) sb.AppendLine("[警告] 终端运行的 Claude Code 不在可识别的位置，不受保护。请改用官方脚本或 npm 安装");
         if (installs.Count + (other == null ? 0 : 1) > 1)
             sb.AppendLine("[警告] 本机有多份 Claude Code。" + (command == null ? "" : $"终端运行的是 {command}，") + "更新其他几份不会影响它");
         return sb.ToString();

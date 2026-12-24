@@ -23,7 +23,7 @@ public static class RouteQuery
     {
         if (HostOf(input) is not { } host) return (false, "[失败] 请输入域名或网址，例如 claude.ai");
         var client = ProxyClientModes.Normalize(config.ProxyClientMode);
-        var clash = client is ProxyClientModes.Auto or ProxyClientModes.ClashVerge or ProxyClientModes.FlClash;
+        var clash = client == ProxyClientModes.Auto || ProxyClientModes.IsClash(client);
         var route = clash ? await ClashInspector.ReadRouteAsync(config, host, token) : null;
         string? refusal = null;
         if (config.IndependentGatewayEnabled && flow is { Health.Ready: true } && guard(flow) is { } check)

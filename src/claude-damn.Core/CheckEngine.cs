@@ -540,7 +540,7 @@ public sealed class ClaudeDamnCheckEngine
         }
         if (!config.ClaudeRoutingEnabled || _probe is not WindowsEnvironmentProbe ||
             network.ClaudeEgress is not { Enforced: true } ||
-            config.ProxyClientMode is ProxyClientModes.WireGuard or ProxyClientModes.Other or ProxyClientModes.SingBox)
+            ProxyClientModes.IsTunnel(config.ProxyClientMode))
             return network;
         var latest = await Task.Run(() => ClashInspector.InspectRoutingAsync(config, cancellationToken), cancellationToken);
         return ClaudeEgress.CompareRoutes(network, latest);

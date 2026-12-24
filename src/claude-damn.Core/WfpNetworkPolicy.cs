@@ -114,6 +114,7 @@ public static class ClaudeInstallDiscovery
         {
             NetworkPaths = IsolationAudit.NetworkTargets(desktopPaths,
                     Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), appData, activeDataPath)
+                .Concat(CliLocations.Find().Select(item => item.Program))
                 .Concat(dataPaths.SelectMany(IsolationAudit.BundledCodePaths)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             DataPaths = dataPaths
         }, SelectedCliPaths());

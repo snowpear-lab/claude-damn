@@ -612,6 +612,21 @@ public static class ClaudeDamnCliRunner
                     ctx.Out.WriteLine($"OK:flclash_controller={(string.IsNullOrWhiteSpace(updated.FlClashController) ? "auto" : updated.FlClashController)}");
                     break;
                 }
+                case "get-clash-folder":
+                    ctx.Out.WriteLine(config.ClashFolder ?? "auto");
+                    break;
+                case "set-clash-folder":
+                {
+                    var folder = string.Join(' ', args.Skip(1)).Trim();
+                    if (folder.Length == 0 || folder != "auto" && !Directory.Exists(folder))
+                    {
+                        ctx.Error.WriteLine("请指定存在的 Clash 配置文件夹，或用 auto 恢复自动查找。");
+                        return 1;
+                    }
+                    var updated = ctx.ConfigStore.Save(config with { ClashFolder = folder == "auto" ? null : folder }, preserveExistingApiKeyIfEmpty: true);
+                    ctx.Out.WriteLine($"OK:clash_folder={updated.ClashFolder ?? "auto"}");
+                    break;
+                }
                 case "set-region":
                 {
                     if (ctx.Probe is not WindowsEnvironmentProbe winProbe)
@@ -1169,6 +1184,7 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");
         sb.AppendLine("  get-flclash-controller | set-flclash-controller <port|127.0.0.1:port|auto>");
+        sb.AppendLine("  get-clash-folder | set-clash-folder <文件夹|auto>   (便携版 Clash 的配置文件夹)");
         sb.AppendLine("  rules-status | cli-info | privacy-audit | domain-audit | open-safe <http(s)://url>");
         sb.AppendLine("  diagnose-proxy [--proxy <url> | --config <file.json>]");
         sb.AppendLine("  snapshot-export <A|B|C|D> <file.csnap>   (密码经 stdin 传入)");

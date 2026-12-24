@@ -85,7 +85,7 @@
 | **Claude TCP-only *(独立设置，默认关闭)*** | 在专用规则组 `claude-damn.<SID>.TcpOnly` 下阻断已识别 Claude EXE/MSIX 的全部出站 UDP（所有端口、接口与配置），不包含代理内核。启用、启动恢复与显式修复均验证旧会话退出并读回规则；开启后规则缺失、过期或证据不足均阻止启动，不可被可选检查降级。正常退出与卸载仅清理本用户托管规则，保留开关以便下次启动重建。*（可能影响语音、视频或其他实时功能。）* |
 | **Fail-Closed 阻断锁定与安全启动门禁** | 异常触发阻断后持续锁定状态，Claude 退出或 5 秒轻量巡检不会自动解封；阻断期间若 Claude 重新启动会再次强制终止。提供「安全启动 Claude」按钮与托盘入口，仅在未阻断且硬性环境检查全部通过时放行启动（兼容 EXE 与 MSIX）。 |
 | **系统代理与 TUN 双路径一致性 & 严格路径门禁** | 检测到系统 HTTP 代理启用时并行探测代理路径与绕过代理的 TUN 路径，面板保留两类证据并在国家或出口分歧时阻断。代理客户端或 VPN/TUN 网卡离线时立即跳过所有外网探针，杜绝真实 IP 直连暴露。 |
-| **多代理客户端识别与多源出口兜底** | 支持 `auto` / `Clash Verge` / `FlClash` / `sing-box` / `ClashX` / `Surge` / `WireGuard` / `other`，优先识别 `198.18.*` Fake-IP TUN 与 `0.0.0.0/0` 默认路由。IPv4 出口按 Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb` 兜底；时区支持 `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU 国家默认映射兜底。 |
+| **多代理客户端识别与多源出口兜底** | 支持 `auto` / `Clash Verge` / `FlClash` / `Clash Nyanpasu` / `Mihomo Party` / `v2rayN` / `sing-box` / `WireGuard` / `other`，优先识别 `198.18.*` Fake-IP TUN 与 `0.0.0.0/0` 默认路由。IPv4 出口按 Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb` 兜底；时区支持 `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU 国家默认映射兜底。 |
 | **双安装态兼容 & 单实例异步防卡死** | 自动发现 `%LOCALAPPDATA%\AnthropicClaude`、`%LOCALAPPDATA%\Programs\Claude` 与 MSIX `WindowsApps\Claude_` 及其 `Claude-Data\<PFN>` 数据目录。互斥锁（`Local\claude-damn.SingleInstance`）防双开并唤起已有窗口；后台异步巡检 + 超时保护 + 托盘有序退出，避免检查与退出互相干扰。 |
 
 ### 2. 24 项环境体检矩阵与地区自适应
@@ -320,7 +320,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 
 运行 `claude-damn.Cli.exe privacy-audit` 可查看脱敏的本机检查结果。桌面工具里的 CLI 体检也包含此报告。CLI 体检遇到其他方式安装的 Claude Code 时会运行一次 `claude --version`，`privacy-audit` 不调用外部 CLI。它检查 Desktop 活跃目录的两个 JSON 配置、Crashpad 目录、CLI 用户设置、当前工作目录和进程路径。字段缺失不能证明遥测已关闭。报告不读取对话或转储正文，也不验证转发服务的最终出口。
 
-升级后请刷新 WFP 和已启用的 TCP-only 规则。除 Desktop 安装目录外，规则还覆盖当前用户常见的原生、npm 和桌面内置版本目录中的 Claude Code EXE。自定义目录、共享 Node 解释器、外部代理和任意工具进程不自动加入。严格模式禁止回环时，本机 API 转发可能无法使用。候选路径数量不代表已生效的规则数量。
+升级后请刷新 WFP 和已启用的 TCP-only 规则。除 Desktop 安装目录外，规则还覆盖桌面内置版本，以及用官方脚本、npm、pnpm、Yarn、Bun、Volta、nvm、fnm、Scoop 或 WinGet 安装的 Claude Code EXE。其他位置的 Claude Code 不受保护，启用 CLI 防护和运行 CLI 体检时会列出它的路径。共享 Node 解释器、外部代理和任意工具进程不自动加入。严格模式禁止回环时，本机 API 转发可能无法使用。候选路径数量不代表已生效的规则数量。
 
 启动 claude-damn 前设置环境变量 `CLAUDE_DAMN_MINIMAL_ENV=1` 可让直接启动的 Desktop EXE 仅继承基本 Windows 环境变量。此选项可能影响依赖自定义环境的工具，默认关闭，不适用于 MSIX 系统激活或独立 CLI。账号切换不会隔离整个 Windows 用户配置。
 
@@ -332,8 +332,9 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `check-item <check-id>` | 真单项复检并按最小依赖刷新关联项 |
 | `status` / `switch <A\|B\|C\|D> [--no-launch]` | 查询当前槽位或执行 Fail-Closed 原子账号切换 |
 | `set-region` | 切换节点后重新探测出口国家、时区与期望 Locale |
-| `get-client` / `set-client <mode>` | 查看或设置代理客户端模式（`auto` / `clash-verge` / `flclash` / `sing-box` / `clashx` / `surge` / `wireguard` / `other`） |
+| `get-client` / `set-client <mode>` | 查看或设置代理客户端模式（`auto` / `clash-verge` / `flclash` / `clash-nyanpasu` / `mihomo-party` / `v2rayn` / `sing-box` / `wireguard` / `other`） |
 | `get-flclash-controller` / `set-flclash-controller <port\|127.0.0.1:port\|auto>` | 查看或配置 FlClash 本机控制端口 |
+| `get-clash-folder` / `set-clash-folder <文件夹\|auto>` | 查看或设置 Clash 配置文件夹，便携版需要设置 |
 | `tcp-only-enable` / `tcp-only-status` / `tcp-only-disable` | 启用、查询或关闭 Claude 专用出站 UDP 阻断规则 |
 | `rules-status` / `cli-info` | 审计 Clash 置顶规则，或查看本机每份 Claude Code 的版本和受保护的进程 |
 | `route <域名或网址>` | 查询 Clash 命中的规则、所走的节点，以及独立网关会不会拒绝。线路异常时退出码为 `1` |

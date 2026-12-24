@@ -94,9 +94,8 @@ public sealed partial class ClashInspector
     {
         var mode = ProxyClientModes.Normalize(config.ProxyClientMode);
         var fl = IsFlClashActive(mode);
-        var folder = FindClashVergeDir();
-        var paths = fl ? new[] { FindFlClashConfigPath() }
-            : [Path.Combine(folder, "clash-verge.yaml"), Path.Combine(folder, "config.yaml")];
+        IEnumerable<string?> paths = ClashSource.For(config).Paths;
+        if (fl) paths = [FindFlClashConfigPath(config.ClashFolder)];
         var ports = new List<int>();
         string[] keys = ["mixed-port", "socks-port"];
         using var api = CancellationTokenSource.CreateLinkedTokenSource(token);

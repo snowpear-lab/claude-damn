@@ -259,13 +259,13 @@ public sealed partial class ClashInspector
     {
         var mode = ProxyClientModes.Normalize(config.ProxyClientMode);
         var fl = mode == ProxyClientModes.FlClash || mode == ProxyClientModes.Auto && client == "FlClash";
-        var supported = mode is ProxyClientModes.ClashVerge or ProxyClientModes.FlClash ||
-            mode == ProxyClientModes.Auto && (fl || client == "Clash Verge");
+        var supported = ProxyClientModes.IsClash(mode) ||
+            mode == ProxyClientModes.Auto && (fl || client is "Clash Verge" or "Mihomo Party" or "Clash Nyanpasu");
         var tcp = LiveRouteAudit.External(endpoints);
         LiveRouteAudit Unavailable(string reason) => new(tcp.Length, 0, 0, 0, 0, 0, 0, false, reason,
             Required: config.BlockDesktopTelemetry || config.ClaudeRoutingEnabled || config.WfpStrictEnabled, Collected: false,
             TelemetryEnabled: config.BlockDesktopTelemetry);
-        if (!supported) return config.BlockDesktopTelemetry ? Unavailable("请使用 Clash Verge 或 FlClash 规则模式") : null;
+        if (!supported) return config.BlockDesktopTelemetry ? Unavailable("请使用 Clash 类客户端的规则模式") : null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(4));
         try
@@ -284,7 +284,7 @@ public sealed partial class ClashInspector
             var activeMode = settings.RootElement.GetProperty("mode").GetString()?.ToLowerInvariant() ?? "";
             if (activeMode == "direct") return Unavailable("控制器处于直连模式") with { UnsafeRoute = true };
             if (activeMode is not ("rule" or "global")) return Unavailable("控制器模式未知");
-            var managed = !fl && HasGlobalTelemetry(FindClashVergeDir());
+            var managed = !fl && HasGlobalTelemetry(ClashSource.For(config).Folder);
             var dnsVerified = config.BlockDesktopTelemetry && activeMode == "global" && managed &&
                 await VerifyGlobalDnsAsync(endpoint, deadline.Token);
             using var current = await Read("/connections");

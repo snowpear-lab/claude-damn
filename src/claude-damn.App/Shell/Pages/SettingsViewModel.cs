@@ -47,6 +47,7 @@ internal sealed partial class SettingsForm : ObservableObject
     [ObservableProperty] private string _expectedLocale = string.Empty;
     [ObservableProperty] private string _vpnPattern = string.Empty;
     [ObservableProperty] private string _flClashController = string.Empty;
+    [ObservableProperty] private string _clashFolder = string.Empty;
     [ObservableProperty] private string _clashProxyGroup = string.Empty;
     [ObservableProperty] private string _lightInterval = string.Empty;
     [ObservableProperty] private string _fullInterval = string.Empty;
@@ -96,6 +97,7 @@ internal sealed partial class SettingsForm : ObservableObject
         ExpectedLocale = config.ExpectedLocale ?? string.Empty;
         VpnPattern = config.VpnAdapterPattern ?? string.Empty;
         FlClashController = config.FlClashController ?? string.Empty;
+        ClashFolder = config.ClashFolder ?? string.Empty;
         ClashProxyGroup = config.ClashProxyGroup;
         LightInterval = config.LightIntervalSeconds.ToString(CultureInfo.InvariantCulture);
         FullInterval = config.FullIntervalMinutes.ToString(CultureInfo.InvariantCulture);
@@ -136,6 +138,7 @@ internal sealed partial class SettingsForm : ObservableObject
         ExitIpAllowlist = SettingsService.ParseExitIps(ExitIpAllowlist),
         VpnAdapterPattern = VpnPattern.Trim(),
         FlClashController = FlClashController.Trim(),
+        ClashFolder = ClashFolder.Trim(),
         ClashProxyGroup = ClashProxyGroup.Trim(),
         ClaudeDomains = SettingsService.ParseClaudeDomainsInput(ClaudeDomains),
         WfpStrictEnabled = WfpStrict,
@@ -215,6 +218,7 @@ internal sealed partial class SettingsForm : ObservableObject
         Text("期望地区", ExpectedLocale, b.ExpectedLocale);
         Text("VPN 网卡关键词", VpnPattern, b.VpnAdapterPattern);
         Text("FlClash 控制端口", FlClashController, b.FlClashController);
+        Text("Clash 配置文件夹", ClashFolder, b.ClashFolder);
         Text("Clash 置顶代理组", ClashProxyGroup, b.ClashProxyGroup);
         Text("轻量检查间隔", LightInterval, b.LightIntervalSeconds.ToString(CultureInfo.InvariantCulture));
         Text("完整检查间隔", FullInterval, b.FullIntervalMinutes.ToString(CultureInfo.InvariantCulture));
@@ -330,7 +334,7 @@ internal sealed partial class SettingsViewModel : ObservableObject, IDisposable
     {
         _coordinator = coordinator;
         _confirm = confirm;
-        _detectProxyGroup = detectProxyGroup ?? (() => ClashInspector.DetectDefaultProxyGroup());
+        _detectProxyGroup = detectProxyGroup ?? (() => ClashInspector.DetectDefaultProxyGroup(ClashSource.For(Form.RoutingDraft()).Folder));
         Form.PropertyChanged += Form_PropertyChanged;
         LoadConfig(coordinator.State.Config, asBaseline: true);
         coordinator.ConfigLoaded += Coordinator_ConfigLoaded;

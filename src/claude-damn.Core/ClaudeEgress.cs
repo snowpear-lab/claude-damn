@@ -70,7 +70,7 @@ internal static class ClaudeEgress
         IReadOnlyList<ProcessInfo> processes, IClaudeDamnClock clock, CancellationToken cancellationToken,
         string pipeName = PipeName)
     {
-        var managed = config.ProxyClientMode is ProxyClientModes.WireGuard or ProxyClientModes.Other or ProxyClientModes.SingBox;
+        var managed = ProxyClientModes.IsTunnel(config.ProxyClientMode);
         var routes = managed
             ? ClaudeRouting.TunnelRoutes(config)
             : await ClashInspector.InspectRoutingAsync(config, cancellationToken);

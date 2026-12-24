@@ -17,8 +17,9 @@ public static class ProxyClientModes
     public const string ClashVerge = "clash-verge";
     public const string FlClash = "flclash";
     public const string SingBox = "sing-box";
-    public const string ClashX = "clashx";
-    public const string Surge = "surge";
+    public const string ClashNyanpasu = "clash-nyanpasu";
+    public const string MihomoParty = "mihomo-party";
+    public const string V2RayN = "v2rayn";
     public const string WireGuard = "wireguard";
     public const string Other = "other";
 
@@ -27,16 +28,26 @@ public static class ProxyClientModes
         Auto,
         ClashVerge,
         FlClash,
+        ClashNyanpasu,
+        MihomoParty,
+        V2RayN,
         SingBox,
-        ClashX,
-        Surge,
         WireGuard,
         Other
     };
 
+    // Clients for macOS that earlier versions listed. Saved settings may still name them.
+    private static readonly string[] Retired = ["clashx", "surge"];
+
     public static bool IsValid(string? mode) =>
         !string.IsNullOrWhiteSpace(mode) &&
-        All.Any(item => string.Equals(item, mode.Trim(), StringComparison.OrdinalIgnoreCase));
+        All.Concat(Retired).Any(item => string.Equals(item, mode.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Clients whose core reports its rules and nodes.</summary>
+    public static bool IsClash(string mode) => mode is ClashVerge or FlClash or ClashNyanpasu or MihomoParty;
+
+    /// <summary>Clients known only by their network adapter.</summary>
+    public static bool IsTunnel(string mode) => mode is WireGuard or Other or SingBox or V2RayN;
 
     public static string Normalize(string? mode) =>
         All.FirstOrDefault(item => string.Equals(item, mode?.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -47,8 +58,9 @@ public static class ProxyClientModes
         ClashVerge => "Clash Verge",
         FlClash => "FlClash",
         SingBox => "sing-box",
-        ClashX => "ClashX",
-        Surge => "Surge",
+        ClashNyanpasu => "Clash Nyanpasu",
+        MihomoParty => "Mihomo Party (Clash Party)",
+        V2RayN => "v2rayN",
         WireGuard => "WireGuard",
         Other => "其他 TUN 客户端",
         _ => "自动识别 (auto)"
@@ -505,7 +517,9 @@ public sealed record ClaudeDamnConfig(
     bool BlockGatewayAnalytics = false,
     bool DisableCliTelemetry = false,
     bool GatewayT3Only = false,
-    bool GatewayBrowserEnabled = false)
+    bool GatewayBrowserEnabled = false,
+    // Set for a portable Clash client, whose settings are not in the user profile.
+    string? ClashFolder = null)
 {
     // Keep the legacy all-installations switch off in T3-only mode. An old helper
     // must never mistake that selection for permission to take over the terminal.

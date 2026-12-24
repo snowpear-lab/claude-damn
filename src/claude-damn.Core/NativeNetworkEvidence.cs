@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -155,6 +156,21 @@ public sealed class NativeNetworkEvidence
     }
 
     /// <summary>Processes that accept connections to 127.0.0.1 on this port.</summary>
+    /// <summary>"端口 37429 正被 name.exe（PID 1）占用". Without the name when nobody listens or it cannot be read.</summary>
+    public static string DescribePortOwner(int port)
+    {
+        try
+        {
+            foreach (var id in new NativeNetworkEvidence().LoopbackListeners(port))
+            {
+                using var process = Process.GetProcessById(id);
+                return $"端口 {port} 正被 {process.ProcessName}.exe（PID {id}）占用";
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or System.ComponentModel.Win32Exception) { }
+        return $"端口 {port} 无法使用";
+    }
+
     public IReadOnlyList<int> LoopbackListeners(int port)
     {
         var rows = new List<TransportEndpoint>();

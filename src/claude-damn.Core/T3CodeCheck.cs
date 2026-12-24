@@ -19,12 +19,16 @@ public sealed record T3Versions(Version? Dedicated, Version? Installed)
 
     public static T3Versions Read() => new(
         T3CodeLauncher.HasDedicatedCopy() ? ClaudeCliLauncher.VersionOf(T3CodeLauncher.DedicatedExecutable) : null,
-        Source(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)) is { } source ? ClaudeCliLauncher.VersionOf(source) : null);
+        CurrentSource() is { } source ? ClaudeCliLauncher.VersionOf(source) : null);
 
-    // The same places, in the same order, as prepare-t3-code.ps1.
-    internal static string? Source(string home, string roaming) => IsolationAudit.StandaloneCliPaths(home, roaming)
-        .FirstOrDefault(path => Path.GetFileName(Path.GetDirectoryName(path)) is "bin" or "local");
+    // The usual places first, in the same order as prepare-t3-code.ps1.
+    internal static string? Source(string home, string roaming, IReadOnlyList<CliLocations.Found>? others = null) =>
+        IsolationAudit.StandaloneCliPaths(home, roaming)
+            .FirstOrDefault(path => Path.GetFileName(Path.GetDirectoryName(path)) is "bin" or "local") ??
+        others?.Select(item => item.Program).FirstOrDefault();
+
+    internal static string? CurrentSource() => Source(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), CliLocations.Find());
 }
 
 /// <summary>What T3 Code still needs for its Claude providers, item by item. Reads only.</summary>

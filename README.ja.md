@@ -87,7 +87,7 @@
 | **Claude TCP-only *(独立設定・初期値オフ)*** | 専用グループ `claude-damn.<SID>.TcpOnly` で検出済み Claude EXE/MSIX の全アウトバウンド UDP（全ポート・全インターフェース・全プロファイル）を遮断（プロキシコアは対象外）。有効化・起動復元・修復時に既存セッション終了とルール再読込を検証。有効時にルール欠損・失効・証拠不足があれば起動を阻止し、任意チェックによる格下げ不可。正常終了・アンインストール時は管理ルールのみ清掃し設定を保持します。*（音声・映像等のリアルタイム機能に影響する場合があります。）* |
 | **Fail-Closed ロックと安全起動ゲート** | 遮断レベル異常を検知するとロック状態を永続化。Claude 終了や 5 秒軽量巡回では自動解除されず、ロック中に再起動された Claude も再終了します。「安全起動」ボタン／トレイメニューからは未ロックかつ全必須チェック合格時のみ起動を許可します。 |
 | **システムプロキシ / TUN 二重経路検証 & 厳格ゲート** | Windows HTTP プロキシ有効時は、プロキシ経由とプロキシ回避 TUN 直結の双方を並列計測し、国または出口 IP の乖離で遮断。プロキシクライアントや VPN/TUN アダプタがオフラインの場合は即座に外部プローブをスキップし、実 IP の直接露出を防ぎます。 |
-| **マルチクライアント対応 & 多段フォールバック** | `auto` / `Clash Verge` / `FlClash` / `sing-box` / `ClashX` / `Surge` / `WireGuard` / `other` に対応し、`198.18.*` Fake-IP TUN と `0.0.0.0/0` ルートを優先認識。IPv4 出口は Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb`、タイムゾーンは `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU マッピングで多段解決します。 |
+| **マルチクライアント対応 & 多段フォールバック** | `auto` / `Clash Verge` / `FlClash` / `Clash Nyanpasu` / `Mihomo Party` / `v2rayN` / `sing-box` / `WireGuard` / `other` に対応し、`198.18.*` Fake-IP TUN と `0.0.0.0/0` ルートを優先認識。IPv4 出口は Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb`、タイムゾーンは `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU マッピングで多段解決します。 |
 | **EXE / MSIX 両対応 & 単一インスタンス保護** | `%LOCALAPPDATA%\AnthropicClaude`、`%LOCALAPPDATA%\Programs\Claude`、MSIX `WindowsApps\Claude_` および `Claude-Data\<PFN>` を自動検出。ミューテックス (`Local\claude-damn.SingleInstance`) で多重起動を防ぎ、非同期バックグラウンド巡回・タイムアウト保護・トレイ安全終了を備えます。 |
 
 ### 2. 24 項目環境診断マトリクスと地域自動適応
@@ -307,8 +307,9 @@ claude-damn の「安全起動」およびアカウント切替後の自動起�
 | `check-item <check-id>` | 最小依存のみ更新する単項目再検証 |
 | `status` / `switch <A\|B\|C\|D> [--no-launch]` | 現在スロット表示・Fail-Closed アトミック切替 |
 | `set-region` | ノード切替後に出口国・タイムゾーン・Locale を再適応 |
-| `get-client` / `set-client <mode>` | プロキシクライアント種別の確認・変更（`auto` / `clash-verge` / `flclash` / `sing-box` / `clashx` / `surge` / `wireguard` / `other`） |
+| `get-client` / `set-client <mode>` | プロキシクライアント種別の確認・変更（`auto` / `clash-verge` / `flclash` / `clash-nyanpasu` / `mihomo-party` / `v2rayn` / `sing-box` / `wireguard` / `other`） |
 | `get-flclash-controller` / `set-flclash-controller <port\|127.0.0.1:port\|auto>` | FlClash ローカルコントローラ設定 |
+| `get-clash-folder` / `set-clash-folder <フォルダー\|auto>` | Clash の設定フォルダーの確認・変更。ポータブル版で必要 |
 | `tcp-only-enable` / `tcp-only-status` / `tcp-only-disable` | Claude 専用アウトバウンド UDP 遮断の有効化・確認・無効化 |
 | `rules-status` / `cli-info` | Clash 固定ルールの診断、またはローカルの各 Claude Code のバージョンと保護対象プロセスの一覧 |
 | `route <ドメインまたは URL>` | サイトに適用される Clash のルールとノード、独立ゲートウェイが受け付けるかを表示。経路に問題があれば終了コード `1` |

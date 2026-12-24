@@ -111,7 +111,9 @@ internal sealed class IndependentGateway : IDisposable
         _checkBrowser = Guard();
         _health = new(false, "正在验证上游出口", Session: _session);
         _listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
-        _listener.Start(128);
+        try { _listener.Start(128); }
+        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+        { throw new InvalidOperationException($"{NativeNetworkEvidence.DescribePortOwner(port)}，独立网关无法启动。请先退出该程序。", ex); }
         _accept = AcceptAsync(_stop.Token);
     }
 
@@ -462,7 +464,7 @@ internal sealed class IndependentGateway : IDisposable
                 _error = "";
                 if (!enabled || _closed) return;
                 try { _current = open(); }
-                catch (SocketException) { _error = $"端口 {port} 无法使用，{name}入口未打开。请检查占用该端口的程序。"; }
+                catch (SocketException) { _error = $"{NativeNetworkEvidence.DescribePortOwner(port)}，{name}入口未打开。请先退出该程序。"; }
             }
         }
 
