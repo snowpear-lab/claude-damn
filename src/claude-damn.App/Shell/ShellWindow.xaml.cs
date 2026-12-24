@@ -191,8 +191,8 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     {
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
-            Title = $"导出账号 {slot} 加密快照",
-            Filter = "Claude 加密快照 (*.csnap)|*.csnap",
+            Title = UiText.Show($"导出账号 {slot} 加密快照"),
+            Filter = UiText.Show("Claude 加密快照 (*.csnap)|*.csnap"),
             FileName = $"claude-slot-{slot}-{DateTime.Now:yyyyMMdd}.csnap"
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
@@ -202,8 +202,8 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = $"导入加密快照到空槽位 {slot}",
-            Filter = "Claude 加密快照 (*.csnap)|*.csnap"
+            Title = UiText.Show($"导入加密快照到空槽位 {slot}"),
+            Filter = UiText.Show("Claude 加密快照 (*.csnap)|*.csnap")
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
@@ -212,8 +212,8 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "选择独立代理诊断私有配置文件",
-            Filter = "JSON 配置文件 (*.json)|*.json|所有文件 (*.*)|*.*"
+            Title = UiText.Show("选择独立代理诊断私有配置文件"),
+            Filter = UiText.Show("JSON 配置文件 (*.json)|*.json|所有文件 (*.*)|*.*")
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
@@ -222,8 +222,8 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     {
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
-            Title = "导出脱敏诊断包",
-            Filter = "ZIP 诊断包 (*.zip)|*.zip",
+            Title = UiText.Show("导出脱敏诊断包"),
+            Filter = UiText.Show("ZIP 诊断包 (*.zip)|*.zip"),
             FileName = $"claude-damn-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip"
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;

@@ -1,6 +1,8 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Forms;
+using ClaudeDamn.App.Shell;
+using ClaudeDamn.Core;
 
 namespace ClaudeDamn.App.Runtime;
 
@@ -41,6 +43,8 @@ internal sealed class TrayHost : INotifier, IDisposable
         };
         _trayIcon.ContextMenuStrip.Items.Add(_compactWindowMenuItem);
         _trayIcon.ContextMenuStrip.Items.Add("退出并恢复时区与网络策略", null, (_, _) => _ = _coordinator.ExitAsync());
+        TranslateMenu();
+        UiLanguage.Changed += TranslateMenu;
         _trayIcon.DoubleClick += (_, _) => _showWindow();
         _trayIcon.BalloonTipClicked += (_, _) =>
         {
@@ -49,8 +53,17 @@ internal sealed class TrayHost : INotifier, IDisposable
         };
     }
 
+    private void TranslateMenu()
+    {
+        foreach (ToolStripItem item in _trayIcon.ContextMenuStrip!.Items)
+        {
+            item.Tag ??= item.Text;
+            item.Text = UiText.Show((string?)item.Tag);
+        }
+    }
+
     public void Notify(string title, string message, bool warning, int timeoutMs) =>
-        _trayIcon.ShowBalloonTip(timeoutMs, title, message, warning ? ToolTipIcon.Warning : ToolTipIcon.Info);
+        _trayIcon.ShowBalloonTip(timeoutMs, UiText.Show(title), UiText.Show(message), warning ? ToolTipIcon.Warning : ToolTipIcon.Info);
 
     /// <summary>Shows the compact window if the user kept it on. Call once the first check finished.</summary>
     public void RestoreCompactWindow()
@@ -72,6 +85,7 @@ internal sealed class TrayHost : INotifier, IDisposable
 
     public void Dispose()
     {
+        UiLanguage.Changed -= TranslateMenu;
         _compactWindow?.Close();
         _trayIcon.Dispose();
     }

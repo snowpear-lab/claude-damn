@@ -445,7 +445,7 @@ internal sealed partial class ChecksViewModel : ObservableObject, IDisposable
         if (Detail is null) return;
         try
         {
-            System.Windows.Clipboard.SetText(Detail.ClipboardText);
+            System.Windows.Clipboard.SetText(UiText.Show(Detail.ClipboardText));
             CopyHint = $"已复制 {DateTime.Now:HH:mm:ss}";
         }
         catch (Exception ex)

@@ -47,6 +47,7 @@ public partial class App : System.Windows.Application
 
         base.OnStartup(e);
 
+        UiLanguage.Load();
         LoadUiResources(Resources);
         var window = new ShellWindow();
         MainWindow = window;

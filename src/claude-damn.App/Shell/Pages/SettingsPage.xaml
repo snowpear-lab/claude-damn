@@ -105,6 +105,15 @@
                     <shell:HudCard Style="{StaticResource ShellPageIcon}">
                         <ui:SymbolIcon Symbol="Settings24" FontSize="24" Foreground="{StaticResource ShellPrimaryBrush}"/>
                     </shell:HudCard>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                        <TextBlock Text="Language" Style="{StaticResource FieldLabel}" Margin="0,0,10,0"/>
+                        <ComboBox x:Name="LanguageBox" SelectedValuePath="Tag" MinWidth="150" AutomationProperties.Name="Language"
+                                  SelectionChanged="Language_Changed">
+                            <ComboBoxItem Tag="auto" Content="跟随系统"/>
+                            <ComboBoxItem Tag="zh" Content="中文"/>
+                            <ComboBoxItem Tag="en" Content="English"/>
+                        </ComboBox>
+                    </StackPanel>
                     <StackPanel>
                         <TextBlock Text="设置" Style="{StaticResource ShellPageTitle}"/>
                         <TextBlock Text="保存后立即复检。核心检查未通过时，仍会阻止启动和联网。" Style="{StaticResource ShellCaption}"

@@ -270,7 +270,7 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
     {
         try
         {
-            System.Windows.Clipboard.SetText(Output);
+            System.Windows.Clipboard.SetText(UiText.Show(Output));
             CopyHint = "已复制";
         }
         catch (System.Runtime.InteropServices.ExternalException)
