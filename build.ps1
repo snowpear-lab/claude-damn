@@ -24,7 +24,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         $Version = $Matches[1]
     }
     else {
-        $Version = '1.0.32'
+        $Version = '1.0.33'
     }
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') {
