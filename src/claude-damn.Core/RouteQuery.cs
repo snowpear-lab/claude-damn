@@ -136,7 +136,8 @@ internal sealed record ClashRoute(string Mode, string Rule, IReadOnlyList<string
         {
             var payload = ClaudeDomainCatalog.Normalize(rule.Payload) is { Length: > 0 } name ? name : rule.Payload.Trim().ToLowerInvariant();
             var text = $"第 {++number} 条 {rule.Type}{(rule.Payload.Length > 0 ? "," + rule.Payload : "")}";
-            bool? hit = rule.Type.Replace("-", "").ToLowerInvariant() switch
+            // The query is about the website, so about port 443.
+            bool? hit = ClaudeRouting.PortRule(rule, 443) ?? rule.Type.Replace("-", "").ToLowerInvariant() switch
             {
                 "match" => true,
                 "domain" => host == payload,

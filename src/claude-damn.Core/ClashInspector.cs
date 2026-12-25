@@ -776,7 +776,8 @@ public sealed partial class ClashInspector
             {
                 foreach (var port in PinnedPorts)
                 {
-                    if (Regex.IsMatch(rule.Payload, $@"DST-PORT,{Regex.Escape(port)}(?:[,)]|$)", RegexOptions.IgnoreCase))
+                    // mihomo answers DstPort for a rule written as DST-PORT.
+                    if (Regex.IsMatch(rule.Payload, $@"DST-?PORT,{Regex.Escape(port)}(?:[,)]|$)", RegexOptions.IgnoreCase))
                     {
                         if (wantReject ? isReject : (!isDirect && !isReject && !string.IsNullOrEmpty(proxyTarget)))
                         {

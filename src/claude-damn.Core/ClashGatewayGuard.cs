@@ -24,7 +24,8 @@ public sealed class GatewayRouteException(string reason, RouteFault fault = Rout
     public RouteFault Fault => fault;
 }
 
-public delegate Task GatewayRouteCheck(string host, CancellationToken token);
+/// <param name="port">The port of the connection. Clash can send each port of a host over another line.</param>
+public delegate Task GatewayRouteCheck(string host, CancellationToken token, int port = 443);
 
 /// <summary>The mode and node whose exit was verified. One gateway shares it between all its checks.</summary>
 public sealed class GatewayLine
@@ -62,10 +63,10 @@ public sealed partial class ClashInspector
         GatewayLine? line = null)
     {
         var inspector = new ClashInspector();
-        return (host, token) => inspector.CheckRouteAsync(port, host, resolve, line, token);
+        return (host, token, target) => inspector.CheckRouteAsync(port, host, target, resolve, line, token);
     }
 
-    private async Task CheckRouteAsync(int port, string host, Func<CancellationToken, Task<ClashEndpoint?>> resolve,
+    private async Task CheckRouteAsync(int port, string host, int target, Func<CancellationToken, Task<ClashEndpoint?>> resolve,
         GatewayLine? line, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -93,7 +94,7 @@ public sealed partial class ClashInspector
             var mode = GatewayMode(settings.RootElement, port);
             using var rules = mode == "rule" ? await Read("/rules") : null;
             using var groups = await Read("/proxies");
-            VerifyGatewayRoute(mode, host, groups.RootElement.GetProperty("proxies"), rules?.RootElement, line);
+            VerifyGatewayRoute(mode, host, groups.RootElement.GetProperty("proxies"), rules?.RootElement, line, target);
             // Mode can change while a large proxy/rules response is in flight.
             using var latest = await Read("/configs");
             if (GatewayMode(latest.RootElement, port) != mode)
@@ -129,17 +130,17 @@ public sealed partial class ClashInspector
     }
 
     internal static void VerifyGatewayRoute(string mode, string host, JsonElement proxies, JsonElement? rules,
-        GatewayLine? line = null)
+        GatewayLine? line = null, int port = 443)
     {
         // Claude's own route comes first: only while it holds can a fault concern a single host.
-        var claude = GatewayNode(mode, GatewayDomainProbe.Host, proxies, rules);
+        var claude = GatewayNode(mode, GatewayDomainProbe.Host, 443, proxies, rules);
         // A changed node must be noticed by whichever connection comes first.
         if (line?.Holds($"{mode}\n{claude}") == false)
             throw new GatewayRouteException("Clash 的节点或模式已改变，已暂停转发，正在核验新出口", RouteFault.Moved);
         var name = ClaudeDomainCatalog.Normalize(host);
-        if (name == GatewayDomainProbe.Host) return;
+        if (name == GatewayDomainProbe.Host && port == 443) return;
         string node;
-        try { node = GatewayNode(mode, host, proxies, rules); }
+        try { node = GatewayNode(mode, host, port, proxies, rules); }
         catch (GatewayRouteException ex)
         {
             throw new GatewayRouteException(ex.Message.Replace("已暂停转发", "已拒绝该连接"), RouteFault.Host);
@@ -149,12 +150,12 @@ public sealed partial class ClashInspector
     }
 
     /// <summary>The proxy node this host takes, or an exception when that cannot be proven.</summary>
-    private static string GatewayNode(string mode, string host, JsonElement proxies, JsonElement? rules)
+    private static string GatewayNode(string mode, string host, int port, JsonElement proxies, JsonElement? rules)
     {
         var policy = mode switch
         {
             "global" => "GLOBAL",
-            "rule" when rules is { } table => GatewayRule(host, table.GetProperty("rules")),
+            "rule" when rules is { } table => GatewayRule(host, port, table.GetProperty("rules")),
             _ => null
         };
         if (string.IsNullOrWhiteSpace(policy))
@@ -170,7 +171,7 @@ public sealed partial class ClashInspector
         return proxies.GetProperty(node).TryGetProperty("id", out var id) ? $"{node}\n{id}" : node;
     }
 
-    private static string? GatewayRule(string host, JsonElement rules)
+    private static string? GatewayRule(string host, int port, JsonElement rules)
     {
         // Do not guess how process, geolocation, rule sets or DNS-dependent
         // predicates will be evaluated by the remote rule engine.
@@ -180,6 +181,11 @@ public sealed partial class ClashInspector
         {
             var type = rule.Type.Replace("-", "").ToLowerInvariant();
             if (type == "match") return rule.Proxy;
+            if (ClaudeRouting.PortRule(rule, port) is { } hit)
+            {
+                if (hit) return rule.Proxy;
+                continue;
+            }
             if (type is not ("domain" or "domainsuffix")) return null;
             var payload = ClaudeDomainCatalog.Normalize(rule.Payload);
             if (payload.Length == 0) return null;

@@ -51,7 +51,7 @@ public record GatewayUpstream(string Server, int Port, bool ForwardIpv6 = false)
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
-            await check(request.RequestUri!.IdnHost, token).ConfigureAwait(false);
+            await check(request.RequestUri!.IdnHost, token, request.RequestUri.Port).ConfigureAwait(false);
             return await base.SendAsync(request, token).ConfigureAwait(false);
         }
     }

@@ -17,7 +17,7 @@ public sealed class LocalProxyGuard
     /// <summary>Call only while nothing is forwarded, right before the exit is verified.</summary>
     public void Trust() => Volatile.Write(ref _trusted, _listener());
 
-    public Task CheckAsync(string host, CancellationToken token)
+    public Task CheckAsync(string host, CancellationToken token, int port = 443)
     {
         token.ThrowIfCancellationRequested();
         return Volatile.Read(ref _trusted) is { } trusted && _listener() == trusted ? Task.CompletedTask

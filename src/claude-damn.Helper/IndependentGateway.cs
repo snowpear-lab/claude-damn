@@ -24,7 +24,7 @@ internal sealed class IndependentGateway : IDisposable
     // Track pending and open tunnels by category. Only refused telemetry keeps its destination name.
     private readonly Dictionary<CancellationTokenSource, (TelemetryTarget Target, bool Cli, TcpClient Upstream)> _telemetry = new();
     // Every pending and open tunnel. The host is only compared, never reported.
-    private readonly Dictionary<CancellationTokenSource, (long Id, string Host, string Target, TcpClient Upstream)> _streams = new();
+    private readonly Dictionary<CancellationTokenSource, (long Id, string Host, int Port, string Target, TcpClient Upstream)> _streams = new();
     private bool _checkHosts;
     // Asks the monitor for a probe now. Several failed connections share one.
     private readonly SemaphoreSlim _checkUpstream = new(0, 1);
@@ -440,10 +440,10 @@ internal sealed class IndependentGateway : IDisposable
                 try
                 {
                     await _checkRoute(GatewayDomainProbe.Host, token);
-                    foreach (var host in HostsToCheck(session))
+                    foreach (var (host, port) in HostsToCheck(session))
                     {
-                        try { await _checkRoute(host, token); }
-                        catch (GatewayRouteException ex) when (ex.Fault == RouteFault.Host) { EndStreams(session, host, ex); }
+                        try { await _checkRoute(host, token, port); }
+                        catch (GatewayRouteException ex) when (ex.Fault == RouteFault.Host) { EndStreams(session, host, port, ex); }
                         // Its open streams still use the node they were checked with. New ones are refused.
                         catch (GatewayRouteException ex) when (ex.Fault == RouteFault.OtherNode) { }
                     }
@@ -458,25 +458,25 @@ internal sealed class IndependentGateway : IDisposable
     }
 
     // The rules changed for one host, so they may have changed for the others in use as well.
-    private string[] HostsToCheck(Guid session)
+    private (string Host, int Port)[] HostsToCheck(Guid session)
     {
         lock (_events)
         {
             if (!_checkHosts || _session != session) return [];
             _checkHosts = false;
-            return _streams.Values.Select(stream => stream.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            return _streams.Values.Select(stream => (stream.Host.ToLowerInvariant(), stream.Port)).Distinct().ToArray();
         }
     }
 
-    /// <summary>Ends the streams of one host. The others keep theirs: each passed a route check of its own.</summary>
-    private void EndStreams(Guid session, string host, GatewayRouteException error)
+    /// <summary>Ends the streams to one port of a host. The others keep theirs: each passed a route check of its own.</summary>
+    private void EndStreams(Guid session, string host, int port, GatewayRouteException error)
     {
         lock (_events)
         {
             if (_session != session) return;
             foreach (var (connection, stream) in _streams)
             {
-                if (!stream.Host.Equals(host, StringComparison.OrdinalIgnoreCase) || !_revoked.Add(connection)) continue;
+                if (stream.Port != port || !stream.Host.Equals(host, StringComparison.OrdinalIgnoreCase) || !_revoked.Add(connection)) continue;
                 _ = connection.CancelAsync();
                 stream.Upstream.Dispose();
                 Record(new(DateTimeOffset.UtcNow, stream.Id, "策略拒绝", stream.Target, null,
@@ -997,6 +997,7 @@ internal sealed class IndependentGateway : IDisposable
         }
         var target = "TCP";
         var host = "";
+        var port = 0;
         GatewayEvent Event(string phase, long? ms = null, string reason = "") =>
             new(DateTimeOffset.UtcNow, id, phase, target, ms, reason);
         GatewayEvent? completed = null;
@@ -1059,8 +1060,8 @@ internal sealed class IndependentGateway : IDisposable
                     : new byte[] { 5, 7, 0, 1, 0, 0, 0, 0, 0, 0 }, token);
                 throw new InvalidDataException();
             }
-            target = (git ? "Git · " : "") +
-                (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + (address[^2] * 256 + address[^1]);
+            port = address[^2] * 256 + address[^1];
+            target = (git ? "Git · " : "") + (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + port;
             host = head[3] == 3
                 ? System.Text.Encoding.ASCII.GetString(address, 1, address[0])
                 : new IPAddress(address.AsSpan(0, address.Length - 2)).ToString();
@@ -1077,7 +1078,7 @@ internal sealed class IndependentGateway : IDisposable
                     if (cli) _cliTelemetryBlocked++;
                     if (category == TelemetryTarget.DeviceBridge) _deviceBlocked++;
                     else if (category != TelemetryTarget.DesktopIngest) _analyticsBlocked++;
-                    RecordTelemetryBlock(category, host, address[^2] * 256 + address[^1], cli);
+                    RecordTelemetryBlock(category, host, port, cli);
                     target = (cli ? "CLI · " : "Desktop · ") + category switch
                     {
                         TelemetryTarget.DesktopIngest => "Sentry", TelemetryTarget.DeviceBridge => "设备连接", _ => category.ToString()
@@ -1087,7 +1088,7 @@ internal sealed class IndependentGateway : IDisposable
                 else
                 {
                     if (category != TelemetryTarget.Other) _telemetry.Add(deadline, (category, cli, remote));
-                    _streams.Add(deadline, (id, host, target, remote));
+                    _streams.Add(deadline, (id, host, port, target, remote));
                     Record(Event("连接上游"));
                 }
             }
@@ -1105,7 +1106,7 @@ internal sealed class IndependentGateway : IDisposable
             // From here on a failure concerns this target only.
             negotiatingUpstream = false;
             var back = remote.GetStream();
-            if (_checkRoute != null) await _checkRoute(host, token);
+            if (_checkRoute != null) await _checkRoute(host, token, port);
             await back.WriteAsync((byte[])[.. head, .. address], token);
             var reply = await ReadAsync(back, 4, token);
             if (reply is not [5, _, 0, _]) throw new InvalidDataException();
@@ -1136,7 +1137,7 @@ internal sealed class IndependentGateway : IDisposable
             stage = "传输中断";
             side = "上游端";
             deadline.CancelAfter(Timeout.Infinite);
-            var send = PumpAsync(front, back, true, token, host, pending);
+            var send = PumpAsync(front, back, true, token, host, port, pending);
             var receive = PumpAsync(back, front, false, token);
             var finished = await Task.WhenAny(send, receive);
             if (finished == send && send.IsCompletedSuccessfully)
@@ -1169,7 +1170,7 @@ internal sealed class IndependentGateway : IDisposable
                 _streams.Remove(deadline);
                 _checkHosts = true;
             }
-            EndStreams(session, host, ex);
+            EndStreams(session, host, port, ex);
         }
         catch (Exception error)
         {
@@ -1203,7 +1204,7 @@ internal sealed class IndependentGateway : IDisposable
     }
 
     private async Task PumpAsync(Stream source, Stream destination, bool upload, CancellationToken token,
-        string? firstHost = null, ReadOnlyMemory<byte> pending = default)
+        string? firstHost = null, int port = 443, ReadOnlyMemory<byte> pending = default)
     {
         var buffer = new byte[16384];
         while (true)
@@ -1222,7 +1223,7 @@ internal sealed class IndependentGateway : IDisposable
             // Mihomo can defer route selection until the first bytes arrive.
             if (firstHost != null && _checkRoute != null)
             {
-                await _checkRoute(firstHost, token);
+                await _checkRoute(firstHost, token, port);
                 firstHost = null;
             }
             try { await destination.WriteAsync(data, token); }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ClaudeDamn.Core;
 
@@ -115,6 +116,40 @@ public sealed record ClaudeRouteRow(string Domain, string Rule, string Policy, s
 
 internal static class ClaudeRouting
 {
+    // The UDP port rules the rule repair writes. Clash may list the parts by their type names, joined with "&&".
+    private static readonly Regex PortPair = new(
+        @"^(?<open>\()?\(NETWORK,(?<network>TCP|UDP)\)(?:,|&&)\(DST-?PORT,(?<ports>[^()]+)\)(?(open)\))$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Whether a TCP connection to this port meets a rule about destination ports. Null for every other rule, and when
+    /// the ports cannot be read with certainty.
+    /// </summary>
+    internal static bool? PortRule(ClashRuleEntry rule, int port)
+    {
+        var type = rule.Type.Replace("-", "").ToLowerInvariant();
+        if (type == "dstport") return HasPort(rule.Payload, port);
+        if (type != "and" || PortPair.Match(rule.Payload.Replace(" ", "")) is not { Success: true } pair) return null;
+        var listed = HasPort(pair.Groups["ports"].Value, port);
+        return pair.Groups["network"].Value.Equals("udp", StringComparison.OrdinalIgnoreCase) && listed != null ? false : listed;
+    }
+
+    /// <param name="ports">Single ports and ranges, such as 80,443 or 100-200/8080.</param>
+    private static bool? HasPort(string ports, int port)
+    {
+        var hit = false;
+        foreach (var part in ports.Split(',', '/'))
+        {
+            var ends = part.Split('-');
+            if (ends.Length > 2 || !Port(ends[0], out var first) || !Port(ends[^1], out var last) || first > last) return null;
+            hit |= port >= first && port <= last;
+        }
+        return hit;
+
+        static bool Port(string text, out ushort value) =>
+            ushort.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
+
     internal static ClaudeRouteRow[] TunnelRoutes(ClaudeDamnConfig config) =>
         ClaudeDomainCatalog.Targets(config).Select(host =>
             new ClaudeRouteRow(host, "tunnel", "", "", CheckStatus.Unknown, "等待整条隧道的出口证明")).ToArray();
