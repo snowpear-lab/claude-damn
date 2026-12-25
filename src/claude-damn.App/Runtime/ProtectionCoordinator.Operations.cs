@@ -1338,11 +1338,12 @@ internal sealed partial class ProtectionCoordinator
         }
     }
 
-    public async Task CheckForUpdatesAsync(bool showErrors)
+    /// <summary>Returns false when GitHub gave no answer. An update found earlier then stays on offer.</summary>
+    public async Task<bool> CheckForUpdatesAsync(bool showErrors)
     {
         if (State.UpdateChecking || State.UpdateInstalling || _exiting || _allowExit)
         {
-            return;
+            return false;
         }
 
         State.UpdateChecking = true;
@@ -1354,15 +1355,16 @@ internal sealed partial class ProtectionCoordinator
             State.UpdateStatus = State.AvailableUpdate is null
                 ? $"当前已是最新版本 v{version}"
                 : $"发现新版本 v{State.AvailableUpdate.Version}";
+            return true;
         }
         catch (Exception ex)
         {
-            State.AvailableUpdate = null;
-            State.UpdateStatus = "更新检查失败，可稍后重试";
+            State.UpdateStatus = State.AvailableUpdate is { } known ? $"发现新版本 v{known.Version}" : "更新检查失败，可稍后重试";
             if (showErrors)
             {
                 _prompt.Alert("无法检查更新", UpdateNetworkMessage(ex) ?? "无法读取 GitHub 发布信息，请稍后重新检查。");
             }
+            return false;
         }
         finally
         {

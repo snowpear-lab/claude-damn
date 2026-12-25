@@ -90,8 +90,15 @@ internal sealed class CoordinatorServices
     /// <summary>Watches Claude processes, network changes and the Windows proxy setting. Off in tests.</summary>
     public bool WatchSystem { get; init; } = true;
 
-    /// <summary>Checks GitHub for an update once the window is up. Off in tests and previews.</summary>
+    public ClaudeDamnUpdateService Updates { get; init; } = new();
+
+    /// <summary>Checks GitHub for an update once the window is up, then again on its own. Off in tests and previews.</summary>
     public bool CheckUpdatesOnStart { get; init; } = true;
+
+    public TimeSpan UpdateInterval { get; init; } = TimeSpan.FromHours(6);
+
+    /// <summary>After a failed check: the proxy is often not ready yet when Windows has just started.</summary>
+    public TimeSpan UpdateRetry { get; init; } = TimeSpan.FromMinutes(15);
 
     public static CoordinatorServices Production(WebView2 webRtcWebView) => new()
     {

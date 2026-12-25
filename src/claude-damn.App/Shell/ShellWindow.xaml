@@ -163,13 +163,31 @@
         <Border Grid.Row="1" Grid.Column="1">
             <Grid>
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <ContentControl x:Name="PageHost" Focusable="False"/>
+
+                <!-- New version found in the background -->
+                <shell:HudCard Style="{StaticResource ShellHudCard}" Margin="32,6,32,10" Padding="16,11" MaxWidth="1160"
+                               Visibility="{Binding ShowUpdateNotice, Converter={StaticResource BoolToVisibility}}">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}" Content="稍后"
+                                Command="{Binding PostponeUpdateCommand}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource ShellPrimaryButton}" Content="立即更新"
+                                Command="{Binding UpdateCommand}" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                        <ui:SymbolIcon Symbol="ArrowDownload24" FontSize="20" VerticalAlignment="Center"
+                                       Foreground="{StaticResource ShellPrimaryBrush}"/>
+                        <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding UpdateNoticeTitle}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding UpdateNoticeText}" Style="{StaticResource ShellMutedText}" FontSize="13" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                </shell:HudCard>
+                <ContentControl x:Name="PageHost" Grid.Row="1" Focusable="False"/>
 
                 <!-- Activity log drawer -->
-                <Border Grid.Row="1" Height="220" Background="{StaticResource ShellCardBrush}"
+                <Border Grid.Row="2" Height="220" Background="{StaticResource ShellCardBrush}"
                         BorderBrush="{StaticResource ShellCardBorderBrush}" BorderThickness="0,1,0,0"
                         Visibility="{Binding IsActivityOpen, Converter={StaticResource BoolToVisibility}}">
                     <DockPanel Margin="24,10,16,12">

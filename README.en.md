@@ -114,7 +114,7 @@ If you use v2rayN, sing-box, or a similar proxy, read [how each proxy is verifie
 
 ### Updates
 
-claude-damn looks for a new version on GitHub when it starts. You can also click **Update check** at any time.
+claude-damn looks for a new version on GitHub when it starts and every 6 hours while it runs. If GitHub cannot be reached, it tries again after 15 minutes. When there is a new version, a notice appears at the top of the main window and in the system tray; click **Update now** to install it. You can also click **Update check** at any time.
 
 - Installing an update first closes all Claude programs, including Claude Code sessions. Save your work before you start.
 - An update is installed only after its SHA-256 checksum matches and you approve the administrator prompt. A failed update rolls back automatically. Only the latest previous version is kept.

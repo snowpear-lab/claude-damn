@@ -73,11 +73,32 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(CanUpdate))]
     private Task UpdateAsync() => _coordinator.UpdateActionAsync();
 
+    /// <summary>The bar above the page. "Later" hides it for this version until the next start.</summary>
+    [ObservableProperty]
+    private bool _showUpdateNotice;
+
+    [ObservableProperty]
+    private string _updateNoticeTitle = string.Empty;
+
+    public string UpdateNoticeText { get; } =
+        $"当前版本 v{ProtectionCoordinator.GetInstalledVersion()}。更新时会关闭所有 Claude，请先保存工作。";
+
+    private string? _postponedUpdate;
+
+    [RelayCommand]
+    private void PostponeUpdate()
+    {
+        _postponedUpdate = _coordinator.State.AvailableUpdate?.Version;
+        RefreshUpdate();
+    }
+
     private void RefreshUpdate()
     {
         var state = _coordinator.State;
         UpdateWorking = state.UpdateChecking || state.UpdateInstalling;
         HasUpdate = state.AvailableUpdate is not null;
+        if (state.AvailableUpdate is { } found) UpdateNoticeTitle = $"发现新版本 v{found.Version}";
+        ShowUpdateNotice = HasUpdate && !state.UpdateInstalling && state.AvailableUpdate!.Version != _postponedUpdate;
         UpdateStatus = state.UpdateStatus;
         Downloading = state.DownloadLabel != null;
         VersionText = state.DownloadLabel ?? _installedVersion;

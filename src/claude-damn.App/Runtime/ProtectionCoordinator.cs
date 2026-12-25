@@ -23,7 +23,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     private readonly ClaudeDamnLogger _logger;
     private readonly AccountSlotManager _accountManager;
     private readonly ClashInspector _clashInspector = new();
-    private readonly ClaudeDamnUpdateService _updateService = new();
+    private readonly ClaudeDamnUpdateService _updateService;
+    private readonly DispatcherTimer _updateTimer = new();
+    private string? _notifiedUpdate;
     private CancellationTokenSource? _downloadCancellation;
     private readonly TaskCompletionSource<bool> _closedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _checkGate = new(1, 1);
@@ -74,6 +76,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         _stateStore = services.StateStore;
         _logger = services.Logger;
         _accountManager = services.Accounts;
+        _updateService = services.Updates;
         _processMonitor = services.WatchSystem ? new WindowsClaudeProcessMonitor() : null;
         _browser = new BrowserRoute(services.SystemProxy);
         State = new AppState();
@@ -114,6 +117,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         {
             if (!_exiting && !OperationInProgress) await SyncBrowserAsync();
         };
+        _updateTimer.Tick += async (_, _) => await CheckUpdatesInBackgroundAsync();
     }
 
     public AppState State { get; }
@@ -205,8 +209,21 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     {
         if (_services.CheckUpdatesOnStart && !_exiting && !_allowExit)
         {
-            _ = CheckForUpdatesAsync(false);
+            _ = CheckUpdatesInBackgroundAsync();
         }
+    }
+
+    private async Task CheckUpdatesInBackgroundAsync()
+    {
+        _updateTimer.Stop();
+        var answered = await CheckForUpdatesAsync(false);
+        if (_disposed) return;
+        _updateTimer.Interval = answered ? _services.UpdateInterval : _services.UpdateRetry;
+        _updateTimer.Start();
+        // The window is often hidden in the tray. One balloon per version is enough.
+        if (State.AvailableUpdate is not { } update || State.UpdateInstalling || update.Version == _notifiedUpdate) return;
+        _notifiedUpdate = update.Version;
+        Notifier?.Notify($"发现新版本 v{update.Version}", "点击这里打开主窗口并更新。", warning: false, timeoutMs: 8000);
     }
 
     public void Dispose()
@@ -219,6 +236,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         _proofTimer.Stop();
         _gatewayHold.Stop();
         _browserTimer.Stop();
+        _updateTimer.Stop();
         _networkChanges.Dispose();
         _networkCycle.Dispose();
         _processMonitor?.Dispose();
