@@ -83,8 +83,8 @@ public static class RouteQuery
                 : flow.Health == null ? "[未验证] 独立网关：未读到转发状态。"
                 : denied && target == TelemetryTarget.DeviceBridge ? "[信息] 独立网关：会拦截，Claude 会向它登记本机电脑名，当前设置不让 Claude 连接"
                 : denied ? "[信息] 独立网关：会拦截，这是遥测域名，当前设置不让 Claude 连接"
-                : refusal is { Fault: RouteFault.OtherNode } ? $"[失败] 独立网关：会拒绝，其他连接不受影响。{refusal.Message.Replace("，已拒绝该连接", "")}"
-                // One refused site pauses the whole gateway until its route has been checked again.
+                : refusal is { Fault: RouteFault.OtherNode or RouteFault.Host } ? $"[失败] 独立网关：会拒绝，其他连接不受影响。{refusal.Message.Replace("，已拒绝该连接", "")}"
+                // Claude's own route is in doubt, so any connection pauses the whole gateway until it has been checked again.
                 : refusal != null ? $"[失败] 独立网关：会拒绝。Claude 访问它时，网关会暂停全部转发并重新核验。{refusal.Message.Replace("，已暂停转发", "")}"
                 : "[通过] 独立网关：会转发");
         }

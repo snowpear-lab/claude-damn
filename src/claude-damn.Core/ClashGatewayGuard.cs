@@ -7,8 +7,14 @@ public enum RouteFault
 {
     /// <summary>The route is not a verified proxy route. Everything stops.</summary>
     Policy,
-    /// <summary>Claude's node or the mode has changed. Everything stops until the new exit has been read.</summary>
+    /// <summary>Claude's node, the mode or the local proxy has changed. Everything stops until the new exit has been read.</summary>
     Moved,
+    /// <summary>The route cannot be read right now, so nothing is known to be wrong. Everything stops and is checked again at once.</summary>
+    Unreadable,
+    /// <summary>
+    /// Only this host's route is not a verified proxy route. Claude's own passed in the same reading. Its connections end.
+    /// </summary>
+    Host,
     /// <summary>Only this host takes another node than Claude. Its connection alone is refused.</summary>
     OtherNode
 }
@@ -103,7 +109,7 @@ public sealed partial class ClashInspector
         {
             token.ThrowIfCancellationRequested();
             Volatile.Write(ref _gatewayController, null);
-            throw new GatewayRouteException("无法实时核验本机 Clash，请检查控制器和上游端口，已暂停转发");
+            throw new GatewayRouteException("无法实时核验本机 Clash，请检查控制器和上游端口，已暂停转发", RouteFault.Unreadable);
         }
     }
 
@@ -125,15 +131,20 @@ public sealed partial class ClashInspector
     internal static void VerifyGatewayRoute(string mode, string host, JsonElement proxies, JsonElement? rules,
         GatewayLine? line = null)
     {
-        var node = GatewayNode(mode, host, proxies, rules);
-        var name = ClaudeDomainCatalog.Normalize(host);
-        var bound = name == ExitHost || ClaudeDomainCatalog.IsOwn(name);
-        if (line == null && !bound) return;
-        var claude = name == GatewayDomainProbe.Host ? node : GatewayNode(mode, GatewayDomainProbe.Host, proxies, rules);
+        // Claude's own route comes first: only while it holds can a fault concern a single host.
+        var claude = GatewayNode(mode, GatewayDomainProbe.Host, proxies, rules);
         // A changed node must be noticed by whichever connection comes first.
         if (line?.Holds($"{mode}\n{claude}") == false)
             throw new GatewayRouteException("Clash 的节点或模式已改变，已暂停转发，正在核验新出口", RouteFault.Moved);
-        if (bound && node != claude)
+        var name = ClaudeDomainCatalog.Normalize(host);
+        if (name == GatewayDomainProbe.Host) return;
+        string node;
+        try { node = GatewayNode(mode, host, proxies, rules); }
+        catch (GatewayRouteException ex)
+        {
+            throw new GatewayRouteException(ex.Message.Replace("已暂停转发", "已拒绝该连接"), RouteFault.Host);
+        }
+        if ((name == ExitHost || ClaudeDomainCatalog.IsOwn(name)) && node != claude)
             throw new GatewayRouteException($"Clash 规则让该域名走了与 {GatewayDomainProbe.Host} 不同的节点，已拒绝该连接", RouteFault.OtherNode);
     }
 
@@ -147,7 +158,7 @@ public sealed partial class ClashInspector
             _ => null
         };
         if (string.IsNullOrWhiteSpace(policy))
-            throw new GatewayRouteException("无法确定 Clash 规则的首个匹配项，请使用全局代理或置顶域名代理规则");
+            throw new GatewayRouteException("无法确定 Clash 规则的首个匹配项，请使用全局代理或置顶域名代理规则，已暂停转发");
         var (status, reason, node) = ClaudeRouting.GatewayPolicy(policy, proxies);
         if (status == CheckStatus.Fail)
             throw new GatewayRouteException("Clash 当前策略或回退节点可直连 (DIRECT)，已暂停转发");

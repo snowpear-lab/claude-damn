@@ -21,7 +21,7 @@ public sealed class LocalProxyGuard
     {
         token.ThrowIfCancellationRequested();
         return Volatile.Read(ref _trusted) is { } trusted && _listener() == trusted ? Task.CompletedTask
-            : throw new GatewayRouteException("本机代理已重启或更换，需要重新核验出口，已暂停转发");
+            : throw new GatewayRouteException("本机代理已重启或更换，需要重新核验出口，已暂停转发", RouteFault.Moved);
     }
 
     private static string? Listener(int port)

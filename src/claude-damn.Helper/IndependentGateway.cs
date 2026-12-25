@@ -23,6 +23,11 @@ internal sealed class IndependentGateway : IDisposable
     private readonly HashSet<int> _cliPorts = new();
     // Track pending and open tunnels by category. Only refused telemetry keeps its destination name.
     private readonly Dictionary<CancellationTokenSource, (TelemetryTarget Target, bool Cli, TcpClient Upstream)> _telemetry = new();
+    // Every pending and open tunnel. The host is only compared, never reported.
+    private readonly Dictionary<CancellationTokenSource, (long Id, string Host, string Target, TcpClient Upstream)> _streams = new();
+    private bool _checkHosts;
+    // Asks the monitor for a probe now. Several failed connections share one.
+    private readonly SemaphoreSlim _checkUpstream = new(0, 1);
     private readonly object _policyGate = new();
     private bool _blockTelemetry, _blockAnalytics;
     private long _telemetryBlocked, _analyticsBlocked, _deviceBlocked, _cliTelemetryBlocked;
@@ -312,13 +317,8 @@ internal sealed class IndependentGateway : IDisposable
         if (!Verified()) return new(false, "独立网关的 WFP 绑定未通过复核");
         lock (_events) if (current.Session != _session) return HealthSnapshot();
         using var proxy = _upstream.CreateProbeClient(_checkRoute);
-        string ip, country;
-        try { (ip, country) = await ReadExitAsync(proxy, _local == null ? ClashInspector.ExitHost : GatewayDomainProbe.Host, token); }
-        catch (GatewayRouteException ex) when (ex.Fault == RouteFault.OtherNode)
-        {
-            // The rules send the usual host elsewhere. Only the exit of Claude's own node counts.
-            (ip, country) = await ReadExitAsync(proxy, GatewayDomainProbe.Host, token);
-        }
+        var (ip, country) = _local == null ? await ReadExitAsync(proxy, token)
+            : await ReadExitAsync(proxy, GatewayDomainProbe.Host, token);
         // Unreadable rules may send Claude's domains to different exits.
         var other = _local != null && !(heartbeat && current.Ready)
             ? await ReadExitAsync(proxy, "api.anthropic.com", token) : (ip, country);
@@ -343,6 +343,16 @@ internal sealed class IndependentGateway : IDisposable
         domainTimeout.CancelAfter(remaining);
         var domain = await ProbeDomainAsync(proxy, domainTimeout.Token);
         return Verified() ? result with { Domain = domain } : new(false, "独立网关的 WFP 绑定未通过复核");
+    }
+
+    /// <summary>The rules may send the usual host elsewhere. Only the exit of Claude's own node counts.</summary>
+    internal static async Task<(string Ip, string Country)> ReadExitAsync(HttpClient proxy, CancellationToken token)
+    {
+        try { return await ReadExitAsync(proxy, ClashInspector.ExitHost, token); }
+        catch (GatewayRouteException ex) when (ex.Fault is RouteFault.OtherNode or RouteFault.Host)
+        {
+            return await ReadExitAsync(proxy, GatewayDomainProbe.Host, token);
+        }
     }
 
     internal static async Task<(string Ip, string Country)> ReadExitAsync(HttpClient proxy, string host, CancellationToken token)
@@ -427,7 +437,17 @@ internal sealed class IndependentGateway : IDisposable
                 }
                 // Private upstreams have no local Clash controller, but still enforce the exit policy.
                 if (forwarding && !RevalidateExit() || _checkRoute == null) continue;
-                try { await _checkRoute(GatewayDomainProbe.Host, token); }
+                try
+                {
+                    await _checkRoute(GatewayDomainProbe.Host, token);
+                    foreach (var host in HostsToCheck(session))
+                    {
+                        try { await _checkRoute(host, token); }
+                        catch (GatewayRouteException ex) when (ex.Fault == RouteFault.Host) { EndStreams(session, host, ex); }
+                        // Its open streams still use the node they were checked with. New ones are refused.
+                        catch (GatewayRouteException ex) when (ex.Fault == RouteFault.OtherNode) { }
+                    }
+                }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
                     if (forwarding || ex is GatewayRouteException { Fault: RouteFault.Moved }) BlockRoute(session, ex);
@@ -435,6 +455,34 @@ internal sealed class IndependentGateway : IDisposable
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    // The rules changed for one host, so they may have changed for the others in use as well.
+    private string[] HostsToCheck(Guid session)
+    {
+        lock (_events)
+        {
+            if (!_checkHosts || _session != session) return [];
+            _checkHosts = false;
+            return _streams.Values.Select(stream => stream.Host).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+    }
+
+    /// <summary>Ends the streams of one host. The others keep theirs: each passed a route check of its own.</summary>
+    private void EndStreams(Guid session, string host, GatewayRouteException error)
+    {
+        lock (_events)
+        {
+            if (_session != session) return;
+            foreach (var (connection, stream) in _streams)
+            {
+                if (!stream.Host.Equals(host, StringComparison.OrdinalIgnoreCase) || !_revoked.Add(connection)) continue;
+                _ = connection.CancelAsync();
+                stream.Upstream.Dispose();
+                Record(new(DateTimeOffset.UtcNow, stream.Id, "策略拒绝", stream.Target, null,
+                    error.Message.Replace("已拒绝该连接", "已断开该连接")));
+            }
+        }
     }
 
     // Claude's web pages use the same account as Claude Desktop, so they are cut together with it.
@@ -499,12 +547,13 @@ internal sealed class IndependentGateway : IDisposable
     {
         var detail = error is GatewayRouteException ? error.Message
             : _local == null ? "无法确认 Clash 代理路径，已暂停转发" : "无法确认本机代理程序，已暂停转发";
-        var moved = error is GatewayRouteException { Fault: RouteFault.Moved };
-        var paused = UpdateHealth(session, new(false, detail, CheckedAt: DateTimeOffset.UtcNow) { Rechecking = moved, Recoverable = moved }, failure);
-        if (moved && paused.Rechecking) _ = RecheckAsync();
+        // Neither proves the route unsafe. Forwarding stops, but Claude may stay open for a new check.
+        var recheck = error is GatewayRouteException { Fault: RouteFault.Moved or RouteFault.Unreadable };
+        var paused = UpdateHealth(session, new(false, detail, CheckedAt: DateTimeOffset.UtcNow) { Rechecking = recheck, Recoverable = recheck }, failure);
+        if (recheck && paused.Rechecking) _ = RecheckAsync();
     }
 
-    // Read the exit of the new node at once instead of at the next heartbeat.
+    // Read the exit again at once instead of at the next heartbeat.
     private async Task RecheckAsync()
     {
         try { await ProbeAsync(recheckOnly: true); }
@@ -521,9 +570,10 @@ internal sealed class IndependentGateway : IDisposable
             {
                 // A manual check can restore the relay during backoff. Resume the normal
                 // heartbeat on the next tick without issuing extra probes while offline.
-                for (var ticks = 1 << Math.Min(failures, 3); ticks > 0; ticks--)
+                // The first failures keep the normal pace: the app closes Claude after 20 seconds without an exit.
+                for (var ticks = 1 << Math.Clamp(failures - 3, 0, 3); ticks > 0; ticks--)
                 {
-                    await Task.Delay(interval, token);
+                    await _checkUpstream.WaitAsync(interval, token);
                     // A new bundled Code needs its WFP block even while the upstream is
                     // offline, when probes back off or stop before the binding check.
                     if (_managesPermit) Verified();
@@ -615,10 +665,11 @@ internal sealed class IndependentGateway : IDisposable
                 await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
         }
-        catch (GatewayRouteException ex) when (ex.Fault == RouteFault.Moved)
+        catch (GatewayRouteException ex) when (ex.Fault is RouteFault.Moved or RouteFault.Unreadable)
         {
-            // Also when it changes again during the check.
-            result = new(false, ex.Message) { Rechecking = !retry, Recoverable = true };
+            // Also when it changes again during the check. A Clash that stays away is asked once per heartbeat.
+            result = new(false, ex.Message)
+                { Rechecking = !retry && (current.Ready || ex.Fault == RouteFault.Moved), Recoverable = true };
         }
         catch (Exception ex) when (ex is GatewayRouteException or GatewayHandshakeException)
         {
@@ -630,8 +681,8 @@ internal sealed class IndependentGateway : IDisposable
             // A failed TLS handshake never contributes exit evidence. Retry only
             // the exit request with a new client and normal certificate validation.
             var transient = stage == ProbeStage.Exit && ex is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }
-                || ex is OperationCanceledException or SocketException or EndOfStreamException
-                or HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded }
+                || IsNetworkFault(ex)
+                || ex is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded }
                 or HttpRequestException { StatusCode: HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout };
             var recheck = !retry && current.Ready && transient && stage is ProbeStage.Exit or ProbeStage.Handshake;
             var reason = ex switch
@@ -696,6 +747,8 @@ internal sealed class IndependentGateway : IDisposable
                 _clientPorts.Clear();
                 _cliPorts.Clear();
                 _telemetry.Clear();
+                _streams.Clear();
+                _checkHosts = false;
                 _revoked.Clear();
                 _telemetryBlocked = _analyticsBlocked = _deviceBlocked = _cliTelemetryBlocked = 0;
                 _telemetryBlocks.Clear();
@@ -943,6 +996,7 @@ internal sealed class IndependentGateway : IDisposable
             id = ++_attempts;
         }
         var target = "TCP";
+        var host = "";
         GatewayEvent Event(string phase, long? ms = null, string reason = "") =>
             new(DateTimeOffset.UtcNow, id, phase, target, ms, reason);
         GatewayEvent? completed = null;
@@ -956,7 +1010,7 @@ internal sealed class IndependentGateway : IDisposable
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown, cut);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
-        bool TelemetryCancelled() { lock (_events) return _revoked.Contains(deadline); }
+        bool Revoked() { lock (_events) return _revoked.Contains(deadline); }
         try
         {
             local.NoDelay = true;
@@ -1007,7 +1061,7 @@ internal sealed class IndependentGateway : IDisposable
             }
             target = (git ? "Git · " : "") +
                 (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + (address[^2] * 256 + address[^1]);
-            var host = head[3] == 3
+            host = head[3] == 3
                 ? System.Text.Encoding.ASCII.GetString(address, 1, address[0])
                 : new IPAddress(address.AsSpan(0, address.Length - 2)).ToString();
             var category = head[3] == 3 ? LiveRouteAudit.ClassifyTarget(host) : TelemetryTarget.Other;
@@ -1033,6 +1087,7 @@ internal sealed class IndependentGateway : IDisposable
                 else
                 {
                     if (category != TelemetryTarget.Other) _telemetry.Add(deadline, (category, cli, remote));
+                    _streams.Add(deadline, (id, host, target, remote));
                     Record(Event("连接上游"));
                 }
             }
@@ -1047,7 +1102,7 @@ internal sealed class IndependentGateway : IDisposable
             side = "上游端";
             negotiatingUpstream = true;
             await _upstream.ConnectAsync(remote, token);
-            // A failed CONNECT to an individual target must not tear down unrelated streams.
+            // From here on a failure concerns this target only.
             negotiatingUpstream = false;
             var back = remote.GetStream();
             if (_checkRoute != null) await _checkRoute(host, token);
@@ -1100,20 +1155,29 @@ internal sealed class IndependentGateway : IDisposable
         // A cut stream says nothing about the upstream, so it must not pause the other side.
         catch (GatewayRouteException ex)
         {
-            if (shutdown.IsCancellationRequested || cut.IsCancellationRequested || TelemetryCancelled()) return;
-            if (ex.Fault == RouteFault.OtherNode) completed = Event("策略拒绝", reason: ex.Message);
-            else BlockRoute(session, ex, Event("上游策略阻断", reason: ex.Message));
+            if (shutdown.IsCancellationRequested || cut.IsCancellationRequested || Revoked()) return;
+            if (ex.Fault is not (RouteFault.OtherNode or RouteFault.Host))
+            {
+                BlockRoute(session, ex, Event("上游策略阻断", reason: ex.Message));
+                return;
+            }
+            completed = Event("策略拒绝", reason: ex.Message);
+            if (ex.Fault == RouteFault.OtherNode) return;
+            lock (_events)
+            {
+                if (_session != session) return;
+                _streams.Remove(deadline);
+                _checkHosts = true;
+            }
+            EndStreams(session, host, ex);
         }
         catch (Exception error)
         {
-            if (!denied && !shutdown.IsCancellationRequested && !cut.IsCancellationRequested && !TelemetryCancelled())
+            if (!denied && !shutdown.IsCancellationRequested && !cut.IsCancellationRequested && !Revoked())
             {
                 if (reason.Length == 0)
                     reason = error is TransferException transfer ? transfer.Message : ConnectionError(error, side);
-                var failure = Event(stage, reason: reason);
-                if (negotiatingUpstream)
-                    UpdateHealth(session, new(false, reason, CheckedAt: failure.At) { Recoverable = IsNetworkFault(error) }, failure);
-                else completed = failure;
+                completed = Event(stage, reason: reason);
             }
         }
         finally
@@ -1123,6 +1187,7 @@ internal sealed class IndependentGateway : IDisposable
                 if (_session == session)
                 {
                     _telemetry.Remove(deadline);
+                    _streams.Remove(deadline);
                     _revoked.Remove(deadline);
                     if (established)
                     {
@@ -1130,6 +1195,8 @@ internal sealed class IndependentGateway : IDisposable
                         _cliPorts.Remove(sourcePort);
                     }
                     if (completed != null) Record(completed);
+                    // One failed dial has sent nothing. The probe decides whether the upstream is gone for all.
+                    if (completed != null && negotiatingUpstream && _checkUpstream.CurrentCount == 0) _checkUpstream.Release();
                 }
             }
         }
