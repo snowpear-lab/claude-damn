@@ -139,7 +139,7 @@ claude-damn 启动后会检查 GitHub 上的新版本，也可以随时点击「
 .\install.cmd -Uninstall
 ```
 
-它会清理网络规则、启动任务和快捷方式，恢复时区，并删除程序目录。目录中有其他文件时，会保留整个目录。账号存档和设置仍留在 `%LOCALAPPDATA%\claude-damn`。
+它会清理网络规则、启动任务和快捷方式，移除写入 Claude Code 用户设置的遥测开关，恢复时区，并删除程序目录。目录中有其他文件时，会保留整个目录。账号存档和设置仍留在 `%LOCALAPPDATA%\claude-damn`。
 
 ## 主要功能
 
@@ -148,7 +148,7 @@ claude-damn 启动后会检查 GitHub 上的新版本，也可以随时点击「
 - **独立网关**：WFP（Windows 筛选平台）只放行 Claude 到网关专用端口的 TCP 连接。UDP、QUIC 和不使用代理的连接会被阻断，其他应用保持原有路由和 DNS。首页实时显示双向速率、连接、耗时和失败事件。
 - **异常时阻断**：发现异常后立即断网并结束 Claude。阻断不会自动解除，期间重新打开的 Claude 也会被关闭。「安全启动」只在未阻断且必需的检查全部通过时打开 Claude。
 - **环境检查**：[24 项检查](#24-项环境体检矩阵)覆盖代理、路由、出口、IPv6、DNS、WebRTC、时区和 IP 质量。IP 评分仅供参考。查询时默认会把出口 IP 发送给 IPQuery、ProxyCheck 和 IPLocate，可以改用自己的接口或关闭。
-- **遥测拦截**：「设置」中的一个开关管理桌面崩溃上报、分析服务和 Claude CLI 上报，默认关闭。开启后可能影响远程控制、功能开关和诊断。独立网关模式下，可在首页查看被拦截的服务、域名、时间和次数。各模式的范围见[线路、遥测与断线验证](#线路遥测与断线验证)。
+- **遥测拦截**：「设置」中的一个开关管理桌面崩溃上报、分析服务和 Claude Code 上报（包括桌面版里的会话），默认关闭。开启后远程控制和部分新功能会不可用，诊断也可能受影响。独立网关模式下，可在首页查看被拦截的服务、域名、时间和次数。各模式的范围见[线路、遥测与断线验证](#线路遥测与断线验证)。
 - **指定出口验证**：可选。在 24 项检查之外增加 `claude-routing` 硬检查，可先在「设置」点击「预检当前设置」查看结果。通过严格检查需要自行部署受控网关证明服务，普通代理规则和通用 IP 探针无法单独证明实际公网出口。
 
 独立网关使用本机代理时，核验方式取决于代理客户端：
@@ -296,8 +296,12 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | :--- | :--- | :--- |
 | 桌面崩溃上报（Sentry） | 由 Clash 拦截，对同一 Mihomo 实例的所有应用生效 | 由管理员助手拒绝，不改动 Clash |
 | 分析服务（Datadog、Segment、Statsig） | 不拦截 | 对 Desktop 和 CLI 拒绝已知域名，可能影响功能开关和诊断 |
+| Claude Code 用量统计和错误上报 | 由 Claude Code 自身关闭，包括桌面版里的会话 | 同左 |
+| 发往 `claude.ai` 的使用事件、性能数据和崩溃报告 | 无法拦截 | 无法拦截 |
 
-- **Claude CLI 用量统计和错误上报**通过环境变量关闭。`claude-damn.Cli.exe claude` 会为新进程设置 `DISABLE_TELEMETRY=1` 和 `DISABLE_ERROR_REPORTING=1`，可能影响远程控制。T3 Code 会在下次从首页启动时更新 Claude 提供方。
+- **Claude Code 用量统计和错误上报**通过 `DISABLE_TELEMETRY` 和 `DISABLE_ERROR_REPORTING` 两个环境变量关闭。保存设置和启动 claude-damn 时，会把缺少的变量写入 Claude Code 用户设置（`~/.claude/settings.json`，或 `CLAUDE_CONFIG_DIR` 指向的目录），对之后新建的会话生效，桌面版里的会话也包括在内。关闭开关或卸载时，只移除由 claude-damn 写入的变量。`claude-damn.Cli.exe claude` 也会为新进程设置它们。T3 Code 会在下次从首页启动时更新 Claude 提供方。
+- **副作用**：`DISABLE_TELEMETRY` 会让 Claude Code 停止获取功能开关，远程控制和部分新功能会不可用。
+- **无法拦截的部分**：Claude Desktop 还会向 `claude.ai` 发送使用事件、性能数据、崩溃报告和登录时的设备检查信息。它们与正常使用走同一域名，网关不解密 HTTPS，无法区分。不用时退出 Claude 可以避免后台上报。
 - **普通模式**下先退出 Claude，切换开关，点击「保存并重新检查」。确认后程序会更新扩展脚本，可能重启 Clash Verge，保留当前代理模式。
 - **独立网关**下更新并重启管理员助手后，保存设置即可。
 - 开启后若拦截未通过核验，会阻止 Claude 启动。普通模式下仍有上报连接时，也会终止已有会话。
@@ -306,6 +310,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 <details>
 <summary><strong>遥测拦截的实现细节</strong></summary>
 
+- **分析服务域名**：`datadoghq.com`、`segment.io`、`statsig.com`、`statsigcdn.com` 及其子域名，各地区的 `browser-intake-*datadoghq.com` 等性能上报域名，以及 `cdn.segment.com` 和 `a-api.anthropic.com`。
 - **独立网关**：助手直接拒绝发往 `o1158394.ingest.us.sentry.io` 的 HTTP CONNECT 和 SOCKS5 域名请求，断开该域名的旧连接。检查页显示当前连接分类和本次网关会话的拦截次数。首页按服务显示连接数，并分别列出 Desktop 和 CLI 的活跃连接与会话拦截次数。点击「遥测拦截次数」下的「查看详情」，可看到被拦截的服务、域名、时间和次数。横线表示未取得数据。
 - **Clash Verge 全局模式**：使用内核 hosts 将 `o1158394.ingest.us.sentry.io` 定向到 IPv6 丢弃地址 `100::c1a:de`，同时让内核解析器拒绝该域名的查询。程序分别检查控制器 A/AAAA 响应和 Windows 实际解析结果，并检查代理中是否仍有该域名未重定向的连接。需要启用全局扩展脚本、Mihomo DNS 和 `use-hosts`，系统 DNS 查询需由该内核接管。不会修改 Windows hosts 文件。
 - **规则模式**：要求首条有效规则为 `DOMAIN,o1158394.ingest.us.sentry.io,REJECT`。FlClash 需手动添加或移除该规则。切换模式后若未核验，请使用「诊断工具 → 修复 Clash 置顶规则」后复检。
@@ -338,7 +343,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 <details>
 <summary><strong>本机隐私检查与规则覆盖范围</strong></summary>
 
-- **隐私检查**：运行 `claude-damn.Cli.exe privacy-audit` 可查看脱敏的本机检查结果，桌面工具里的 CLI 体检也包含此报告。它检查 Desktop 活跃目录的两个 JSON 配置、Crashpad 目录、CLI 用户设置、当前工作目录和进程路径，不调用外部 CLI。CLI 体检遇到其他方式安装的 Claude Code 时会运行一次 `claude --version`。字段缺失不能证明遥测已关闭。报告不读取对话或转储正文，也不验证转发服务的最终出口。
+- **隐私检查**：运行 `claude-damn.Cli.exe privacy-audit` 可查看脱敏的本机检查结果，桌面工具里的 CLI 体检也包含此报告。它检查 Desktop 活跃目录的两个 JSON 配置、Crashpad 目录、CLI 用户设置、当前工作目录和进程路径，不调用外部 CLI。报告会说明 Claude Code 的遥测开关是否已关闭，并列出 `~/.claude/telemetry` 中没有发送成功的使用事件文件数、大小和最近时间，不读取其内容。CLI 体检遇到其他方式安装的 Claude Code 时会运行一次 `claude --version`。字段缺失不能证明遥测已关闭。报告不读取对话或转储正文，也不验证转发服务的最终出口。
 - **规则覆盖范围**：除 Desktop 安装目录外，规则还覆盖桌面内置版本，以及用官方脚本、npm、pnpm、Yarn、Bun、Volta、nvm、fnm、Scoop 或 WinGet 安装的 Claude Code EXE。其他位置的 Claude Code 不受保护，启用 CLI 防护和运行 CLI 体检时会列出它的路径。共享 Node 解释器、外部代理和任意工具进程不自动加入。候选路径数量不代表已生效的规则数量。
 - **升级后**：请刷新 WFP 和已启用的 TCP-only 规则。严格模式禁止回环时，本机 API 转发可能无法使用。
 - **精简环境变量**：启动 claude-damn 前设置环境变量 `CLAUDE_DAMN_MINIMAL_ENV=1`，可让直接启动的 Desktop EXE 仅继承基本 Windows 环境变量。此选项可能影响依赖自定义环境的工具，默认关闭，不适用于 MSIX 系统激活或独立 CLI。账号切换不会隔离整个 Windows 用户配置。

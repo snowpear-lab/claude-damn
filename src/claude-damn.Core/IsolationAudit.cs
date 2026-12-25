@@ -91,6 +91,29 @@ public static class IsolationAudit
             $"{k}：{Read(k) switch { "" => "未设置", "1" => "1", "0" => "0", _ => "已配置" }}"));
     }
 
+    /// <summary>Whether new Claude Code sessions report usage and errors, by the user settings alone.</summary>
+    internal static string TelemetrySwitches(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var env = doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("env", out var value) &&
+            value.ValueKind == JsonValueKind.Object ? value : default;
+        var missing = ClaudeCodeTelemetry.Names.Where(name => env.ValueKind != JsonValueKind.Object ||
+            !env.TryGetProperty(name, out var set) || set.ToString().Length == 0).ToArray();
+        return missing.Length == 0
+            ? "[通过] Claude Code 新会话不发送用量统计和错误报告，包括桌面版里的会话"
+            : $"[警告] Claude Code 用户设置中没有 {string.Join("、", missing)}，桌面版里的会话会照常上报。请在「设置」中开启「拦截遥测和错误上报」";
+    }
+
+    /// <summary>Events Claude Code could not send. It keeps them on disk, and nothing stays there after a successful upload.</summary>
+    internal static string UnsentEvents(string folder)
+    {
+        var queue = new DirectoryInfo(Path.Combine(folder, "telemetry"));
+        var files = queue.Exists ? queue.GetFiles("1p_failed_events.*.json") : [];
+        return files.Length == 0 ? "[信息] 没有积压的 Claude Code 使用事件"
+            : $"[信息] Claude Code 有 {files.Length} 个文件的使用事件没有发送成功，共 {AccountSlotInfo.FormatBytes(files.Sum(file => file.Length))}，" +
+              $"最近一次 {files.Max(file => file.LastWriteTime):yyyy-MM-dd HH:mm}，保存在 {queue.FullName}";
+    }
+
     internal static string DesktopFields(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -152,8 +175,7 @@ public static class IsolationAudit
             ? DescribeProcesses(processes, install.GatewayPaths, ClaudeCliLauncher.InstalledPaths())
             : DescribeProcesses(processes, install.NetworkPaths, []));
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var cliFolder = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-        if (string.IsNullOrWhiteSpace(cliFolder)) cliFolder = Path.Combine(home, ".claude");
+        var cliFolder = ClaudeCodeTelemetry.SettingsFolder();
         if (File.Exists(Path.Combine(home, ".claude.json")) || Directory.Exists(cliFolder))
             sb.AppendLine("[警告] 存在独立 CLI 状态，桌面账号切换不能保证隔离。");
         if (Environment.CurrentDirectory.Contains(Environment.UserName, StringComparison.OrdinalIgnoreCase))
@@ -178,8 +200,14 @@ public static class IsolationAudit
         {
             var file = new FileInfo(Path.Combine(cliFolder, "settings.json"));
             sb.AppendLine("CLI 用户配置（未合并进程、项目或托管设置）");
-            sb.AppendLine(!file.Exists ? "未找到配置文件" : file.Length > 1048576
-                ? "配置超过读取限制" : SettingsSummary(File.ReadAllText(file.FullName)));
+            if (!file.Exists) sb.AppendLine("未找到配置文件");
+            else if (file.Length > 1048576) sb.AppendLine("配置超过读取限制");
+            else
+            {
+                var json = File.ReadAllText(file.FullName);
+                sb.AppendLine(SettingsSummary(json)).AppendLine(TelemetrySwitches(json));
+            }
+            sb.AppendLine(UnsentEvents(cliFolder));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {

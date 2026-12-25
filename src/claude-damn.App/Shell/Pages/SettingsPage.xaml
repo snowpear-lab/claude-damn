@@ -314,7 +314,7 @@
                                            Visibility="{Binding GatewayMode, Converter={StaticResource BoolToVisibility}}"/>
                                 <TextBlock Text="通过 Clash 规则或 DNS 阻断 Claude Desktop 的 Sentry 上报域名，影响共用代理的应用。请先退出 Claude，保存后可能重启代理。分析服务域名仅在独立网关模式拦截。" Style="{StaticResource RowHint}"
                                            Visibility="{Binding GatewayMode, Converter={StaticResource InverseBoolToVisibility}}"/>
-                                <TextBlock Text="同时关闭由本工具新启动的 Claude CLI 的用量统计和错误上报，可能影响远程控制。T3 Code 会在下次从首页启动时更新。关闭此开关后，请在 T3 Code 中手动移除两个 DISABLE_ 变量。" Style="{StaticResource RowHint}"/>
+                                <TextBlock Text="同时关闭 Claude Code 新会话的用量统计和错误上报，包括桌面版里的会话。会在 Claude Code 用户设置中写入两个 DISABLE_ 变量，关闭此开关时移除。远程控制和部分新功能会不可用。T3 Code 会在下次从首页启动时更新，关闭此开关后请在其中手动移除这两个变量。" Style="{StaticResource RowHint}"/>
                             </StackPanel>
                         </DockPanel>
                         <Border Background="{Binding TelemetryTone, Converter={StaticResource ToneSoftBrush}}" CornerRadius="8" Padding="12,9" Margin="0,14,0,0">

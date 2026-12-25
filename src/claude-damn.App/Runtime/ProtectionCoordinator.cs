@@ -173,6 +173,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     public async Task StartAsync()
     {
         await RecoverAccountSwitchAsync();
+        // Covers a switch turned on by an older version, and settings that were rewritten since.
+        if (_config.DisableCliTelemetry) SyncClaudeCode();
         var helperReady = await EnsureHelperAvailableAsync();
         if (_exiting || _allowExit)
         {

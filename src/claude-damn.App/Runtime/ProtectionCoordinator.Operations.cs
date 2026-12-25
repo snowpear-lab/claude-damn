@@ -1077,6 +1077,8 @@ internal sealed partial class ProtectionCoordinator
                 AppendToolOutput("[警告] " + tcpOnlyNotice.TrimStart('；'));
             }
 
+            var codeNotice = latestDisk.DisableCliTelemetry || savedConfig.DisableCliTelemetry ? SyncClaudeCode() : string.Empty;
+
             ClashRuleFixResult? repair = null;
             if (telemetry?.RepairVerge == true)
             {
@@ -1112,8 +1114,9 @@ internal sealed partial class ProtectionCoordinator
                 else protectionWarning = "未检测到在线 VPN/TUN 网卡，请连接后在诊断工具中刷新 WFP。";
             }
 
+            wfpNotice += codeNotice;
             report(new SettingsMessage($"✓ 设置已保存至 config.json{tcpOnlyNotice}{wfpNotice}，正在重新执行完整检查…",
-                "StatusOkBrush", SettingsMessageTarget.Settings));
+                codeNotice.Length == 0 ? "StatusOkBrush" : "StatusWarnBrush", SettingsMessageTarget.Settings));
             _logger.LogAction("save-config", "ok", 0, enabled: _config.LoggingEnabled);
             var fresh = await RunCheckAsync(true);
             if (quickProtection)
@@ -1127,7 +1130,7 @@ internal sealed partial class ProtectionCoordinator
             {
                 var (result, verified) = SettingsService.DescribeTelemetryResult(telemetry, repair, savedConfig, fresh);
                 var text = "设置已保存。" + result;
-                var tone = verified ? "StatusOkBrush" : "StatusWarnBrush";
+                var tone = verified && codeNotice.Length == 0 ? "StatusOkBrush" : "StatusWarnBrush";
                 report(new SettingsMessage(text, tone, SettingsMessageTarget.Telemetry));
                 report(new SettingsMessage(text + tcpOnlyNotice + wfpNotice, tone, SettingsMessageTarget.Settings));
             }
@@ -1139,6 +1142,21 @@ internal sealed partial class ProtectionCoordinator
             if (removedLock) await RunCheckAsync(true);
         }
     });
+
+    /// <summary>Brings the settings of Claude Code in line with the saved switch. Returns a notice when that failed.</summary>
+    private string SyncClaudeCode()
+    {
+        try
+        {
+            _services.SyncClaudeCode(_config.DisableCliTelemetry);
+            return string.Empty;
+        }
+        catch (Exception ex)
+        {
+            AppendToolOutput($"[警告] {ex.Message}");
+            return $"；Claude Code 遥测开关未更新（{ex.Message}）";
+        }
+    }
 
     // ---------------------------------------------------------------- accounts
 

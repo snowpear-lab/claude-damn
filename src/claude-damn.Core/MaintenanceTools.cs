@@ -36,8 +36,7 @@ public static class CliInspector
         if (t3.Dedicated != null)
             sb.AppendLine($"[通过] T3 Code 专用程序：{t3.Dedicated}" + (t3.CanUpdate ? $"，可更新到 {t3.Installed}" : ""));
 
-        var configDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-        if (string.IsNullOrWhiteSpace(configDir)) configDir = Path.Combine(home, ".claude");
+        var configDir = ClaudeCodeTelemetry.SettingsFolder();
         sb.AppendLine(Directory.Exists(configDir)
             ? $"[通过] 配置目录：{configDir}（{AccountSlotInfo.FormatBytes(MeasureDirectoryBytes(configDir))}）"
             : "[信息] 配置目录：未创建（尚未运行过 CLI）");

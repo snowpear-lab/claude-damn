@@ -23,6 +23,8 @@ public sealed class ClaudeDamnCliContext
     public Func<bool, bool, IReadOnlyList<string>> CheckT3Providers { get; init; } = T3CodeLauncher.CheckProviders;
     public Func<ClaudeDamnConfig, string?, bool, CancellationToken, Task<(bool Success, string Text)>> CheckT3 { get; init; } = T3CodeCheck.RunAsync;
     public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
+    /// <summary>Writes the telemetry switch to the user settings of Claude Code, or takes it back.</summary>
+    public Action<bool> SyncClaudeCode { get; init; } = ClaudeCodeTelemetry.Sync;
     public ISystemProxy SystemProxy { get; init; } = new WindowsSystemProxy();
     public Func<GatewayFlow, GatewayRouteCheck?> GuardWindow { get; init; } = ClaudeWindow.Guard;
     public Func<string, ClaudeDamnConfig, GatewayFlow?, Func<GatewayFlow, GatewayRouteCheck?>, CancellationToken, Task<(bool Success, string Text)>>
@@ -405,7 +407,7 @@ public static class ClaudeDamnCliRunner
                     ctx.Out.WriteLine(audit.Summary);
                     if (audit.GatewaySample is { Services: not null } counts)
                         ctx.Out.WriteLine($"Desktop 活跃 {counts.Sentry + counts.Analytics - counts.CliActive} · 拦截 {counts.Blocked - counts.CliBlocked}，CLI 活跃 {counts.CliActive} · 拦截 {counts.CliBlocked}");
-                    ctx.Out.WriteLine(config.DisableCliTelemetry ? "CLI 启动器将关闭用量统计和错误上报，外部启动需单独配置" : "CLI 启动器沿用原遥测设置");
+                    ctx.Out.WriteLine(config.DisableCliTelemetry ? "Claude Code 的用量统计和错误上报设为关闭，用 privacy-audit 核对" : "Claude Code 沿用原遥测设置");
                     if (!table.Observation.Succeeded)
                     {
                         ctx.Error.WriteLine("进程端点表未采集");
@@ -819,6 +821,11 @@ public static class ClaudeDamnCliRunner
                             if (!response.TryGetProperty("ok", out var applied) || !applied.GetBoolean())
                                 throw new InvalidOperationException("设置已保存，但 TCP-only 策略未确认生效；请启动助手并显式修复");
                         }
+                    }
+                    if (config.DisableCliTelemetry || updated.DisableCliTelemetry)
+                    {
+                        try { ctx.SyncClaudeCode(updated.DisableCliTelemetry); }
+                        catch (Exception ex) { throw new InvalidOperationException("检查设置已保存，但" + ex.Message, ex); }
                     }
                     if (config.DisableCliTelemetry != updated.DisableCliTelemetry)
                         ctx.Out.WriteLine("CLI 遥测设置适用于新启动的会话。T3 Code 请从 claude-damn 首页重新启动，以更新 Claude 提供方的环境变量。");

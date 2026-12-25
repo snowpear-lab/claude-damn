@@ -23,7 +23,7 @@ public static class ClaudeCliLauncher
     ];
 
     public static IReadOnlyList<KeyValuePair<string, string>> Variables(bool disableTelemetry) =>
-        disableTelemetry ? [.. ProxyVariables, new("DISABLE_TELEMETRY", "1"), new("DISABLE_ERROR_REPORTING", "1")] : ProxyVariables;
+        disableTelemetry ? [.. ProxyVariables, .. ClaudeCodeTelemetry.Names.Select(name => KeyValuePair.Create(name, "1"))] : ProxyVariables;
 
     public static string VariableText(bool disableTelemetry) =>
         string.Join(Environment.NewLine, Variables(disableTelemetry).Select(v => $"{v.Key}={v.Value}"));
@@ -60,10 +60,7 @@ public static class ClaudeCliLauncher
     // A CLI pointed at a relay on this machine never reaches the gateway, and WFP blocks that port.
     public static bool UsesLocalApi()
     {
-        var folder = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-        if (string.IsNullOrWhiteSpace(folder))
-            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
-        try { return UsesLocalApi(File.ReadAllText(Path.Combine(folder, "settings.json"))); }
+        try { return UsesLocalApi(File.ReadAllText(Path.Combine(ClaudeCodeTelemetry.SettingsFolder(), "settings.json"))); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         { return false; }
     }

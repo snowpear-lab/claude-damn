@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ClaudeDamn.Core;
 
@@ -9,7 +10,7 @@ public enum TelemetryTarget { Other, DesktopIngest, Sentry, Datadog, Segment, St
 public enum ClientRoute { None = 0, Proxy = 1, Direct = 2, Rejected = 4, Unknown = 8 }
 
 // Only keep in-scope, uniquely attributed HTTPS hosts in memory. Never log hosts or node names.
-public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Rejected,
+public sealed partial record LiveRouteAudit(int Total, int Proxied, int Direct, int Rejected,
     int Sentry, int DesktopIngestCount, int Analytics, bool RejectVerified, string Issue = "",
     bool UnsafeRoute = false, bool Required = false, bool Collected = true, bool TelemetryEnabled = false)
 {
@@ -20,11 +21,16 @@ public sealed record LiveRouteAudit(int Total, int Proxied, int Direct, int Reje
     {
         if (host == DesktopIngest) return TelemetryTarget.DesktopIngest;
         if (ClaudeDomainCatalog.BelongsTo(host, "sentry.io")) return TelemetryTarget.Sentry;
-        if (ClaudeDomainCatalog.BelongsTo(host, "datadoghq.com")) return TelemetryTarget.Datadog;
-        if (ClaudeDomainCatalog.BelongsTo(host, "segment.io")) return TelemetryTarget.Segment;
-        if (ClaudeDomainCatalog.BelongsTo(host, "statsig.com")) return TelemetryTarget.Statsig;
+        if (ClaudeDomainCatalog.BelongsTo(host, "datadoghq.com") || DatadogIntake().IsMatch(host)) return TelemetryTarget.Datadog;
+        // Claude's own address for Segment events. The rest of anthropic.com is needed to work.
+        if (ClaudeDomainCatalog.BelongsTo(host, "segment.io") || host is "cdn.segment.com" or "a-api.anthropic.com") return TelemetryTarget.Segment;
+        if (ClaudeDomainCatalog.BelongsTo(host, "statsig.com") || ClaudeDomainCatalog.BelongsTo(host, "statsigcdn.com")) return TelemetryTarget.Statsig;
         return TelemetryTarget.Other;
     }
+
+    // Performance reports of web pages go to a domain of their own for each region, such as browser-intake-us5-datadoghq.com.
+    [GeneratedRegex(@"\Abrowser-intake-([a-z0-9]+-)?(datadoghq\.(com|eu)|ddog-gov\.com)\z")]
+    private static partial Regex DatadogIntake();
 
     public GatewayTelemetry? GatewaySample { get; init; }
     public AnalyticsCounts? Services { get; init; }

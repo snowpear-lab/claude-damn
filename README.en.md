@@ -141,7 +141,7 @@ To uninstall, run this in the extracted folder:
 .\install.cmd -Uninstall
 ```
 
-This removes the network rules, startup tasks, and shortcut, restores the timezone, and deletes the program folder. If the folder holds other files, the whole folder is kept. Account data and settings stay in `%LOCALAPPDATA%\claude-damn`.
+This removes the network rules, startup tasks, shortcut, and the telemetry variables it added to the Claude Code settings, restores the timezone, and deletes the program folder. If the folder holds other files, the whole folder is kept. Account data and settings stay in `%LOCALAPPDATA%\claude-damn`.
 
 ## Features
 
@@ -150,7 +150,7 @@ This removes the network rules, startup tasks, and shortcut, restores the timezo
 - **Independent gateway**: WFP (Windows Filtering Platform) allows Claude to reach only the gateway port over TCP. UDP, QUIC, and connections that skip the proxy are blocked. Other apps keep their routes and DNS. The home page shows live upload and download rates, connections, latency, and failures.
 - **Blocking on faults**: When a fault is detected, Claude loses its connection and is closed at once. The block does not lift by itself, and Claude is closed again if it is reopened in the meantime. **Safe start** opens Claude only when nothing is blocked and every required check passes.
 - **Environment checks**: [24 checks](#24-point-check-matrix) cover the proxy, routes, exit, IPv6, DNS, WebRTC, timezone, and IP quality. The IP score is only a reference. By default, the lookup sends your exit IP to IPQuery, ProxyCheck, and IPLocate. You can use your own endpoint or turn it off.
-- **Telemetry blocking**: One switch in **Settings** covers Desktop crash reports, analytics services, and Claude CLI usage and error reporting. It is off by default and can affect Remote Control, feature flags, and diagnostics. Analytics services are blocked only in independent gateway mode, where the home page also lists each blocked service, domain, time, and count.
+- **Telemetry blocking**: One switch in **Settings** covers Desktop crash reports, analytics services, and Claude Code usage and error reporting, including sessions inside the desktop app. For Claude Code it adds `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` to the user settings and removes them when you turn it off. It is off by default. While it is on, Remote Control and some new features do not work, and diagnostics can be affected. Usage events that Desktop sends to `claude.ai` itself cannot be blocked. Analytics services are blocked only in independent gateway mode, where the home page also lists each blocked service, domain, time, and count.
 - **Verified exit**: Optional. It adds the hard check `claude-routing` to the 24 checks. Click **Preview these settings** in **Settings** to see the result first. Passing the strict check needs a controlled gateway attestation service that you deploy yourself. Ordinary proxy rules and IP probes cannot prove the actual public exit on their own.
 
 When the independent gateway uses a local proxy, how it is verified depends on the proxy client:
