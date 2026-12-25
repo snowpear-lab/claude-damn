@@ -56,9 +56,10 @@ internal sealed class IndependentGateway : IDisposable
             }
         };
     }
-    // Ends the CLI's streams only. Desktop streams, the session and its health stay as they are.
-    private CancellationTokenSource _cliTraffic = new();
-    private bool _cliBlocked;
+    // Each side is cut by itself. The other side's streams, the session and its health stay as they are.
+    private CancellationTokenSource _desktopTraffic = new(), _cliTraffic = new();
+    private bool _desktopBlocked, _cliBlocked;
+    internal bool DesktopBlocked { get { lock (_events) return _desktopBlocked; } }
     internal bool CliBlocked { get { lock (_events) return _cliBlocked; } }
     private readonly Task _accept;
     private Guid _session = Guid.NewGuid();
@@ -167,8 +168,10 @@ internal sealed class IndependentGateway : IDisposable
         {
             relay._permit = WfpNetworkPolicy.OpenGatewayPermit(install);
             relay._managesPermit = true;
-            // Nothing is forwarded before the first probe, so a restart cannot reopen a cut CLI.
-            relay.BlockCli(new ClaudeDamnStateStore().Load().CliBlocked);
+            // Nothing is forwarded before the first probe, so a restart cannot reopen a side that was cut.
+            var state = new ClaudeDamnStateStore().Load();
+            relay.BlockDesktop(state.Blocked);
+            relay.BlockCli(state.CliBlocked);
             relay.StartMonitoring(TimeSpan.FromSeconds(5));
             return relay;
         }
@@ -687,18 +690,23 @@ internal sealed class IndependentGateway : IDisposable
         return result;
     }
 
-    /// <summary>Ends every CLI stream and refuses new ones until it is called again with false.</summary>
-    internal void BlockCli(bool blocked)
+    /// <summary>Ends every stream of Claude Desktop and refuses new ones until it is called again with false.</summary>
+    internal void BlockDesktop(bool blocked) => Block(ref _desktopBlocked, ref _desktopTraffic, blocked);
+
+    /// <summary>The same for the CLI.</summary>
+    internal void BlockCli(bool blocked) => Block(ref _cliBlocked, ref _cliTraffic, blocked);
+
+    private void Block(ref bool state, ref CancellationTokenSource traffic, bool blocked)
     {
         CancellationTokenSource? previous = null;
         lock (_events)
         {
-            if (_cliBlocked == blocked) return;
-            _cliBlocked = blocked;
+            if (state == blocked) return;
+            state = blocked;
             if (blocked)
             {
-                previous = _cliTraffic;
-                _cliTraffic = new();
+                previous = traffic;
+                traffic = new();
             }
         }
         previous?.Cancel();
@@ -896,12 +904,11 @@ internal sealed class IndependentGateway : IDisposable
         Guid session;
         var cli = kind is ClientKind.Cli or ClientKind.CliGitHttps;
         var git = kind is ClientKind.GitHttps or ClientKind.CliGitHttps;
-        // Never cancelled for Desktop.
-        CancellationToken cut = default;
+        CancellationToken cut;
         lock (_events)
         {
-            if (_traffic?.Token != shutdown || cli && _cliBlocked) return;
-            if (cli) cut = _cliTraffic.Token;
+            if (_traffic?.Token != shutdown || (cli ? _cliBlocked : _desktopBlocked)) return;
+            cut = (cli ? _cliTraffic : _desktopTraffic).Token;
             session = _session;
             id = ++_attempts;
         }
@@ -1032,7 +1039,8 @@ internal sealed class IndependentGateway : IDisposable
             var ms = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             lock (_events)
             {
-                if (_session != session || _revoked.Contains(deadline) || cli && _cliTraffic.Token != cut) return;
+                if (_session != session || _revoked.Contains(deadline) ||
+                    (cli ? _cliTraffic : _desktopTraffic).Token != cut) return;
                 _connected++;
                 _latency = ms;
                 _clientPorts.Add(sourcePort);
@@ -1059,7 +1067,7 @@ internal sealed class IndependentGateway : IDisposable
             }
             completed = Event("已结束");
         }
-        // A cut CLI stream says nothing about the upstream, so it must not pause Desktop.
+        // A cut stream says nothing about the upstream, so it must not pause the other side.
         catch (GatewayRouteException ex)
         {
             if (shutdown.IsCancellationRequested || cut.IsCancellationRequested || TelemetryCancelled()) return;

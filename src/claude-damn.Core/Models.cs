@@ -393,7 +393,8 @@ public sealed record NetworkSnapshot(
     string? CliProtectionIssue = null,
     bool CliRelayBlocked = false,
     bool? T3SettingsVerified = null,
-    TimeSpan ExitSampleSpan = default);
+    TimeSpan ExitSampleSpan = default,
+    bool DesktopRelayBlocked = false);
 
 public sealed record LaunchGateDecision(
     bool Allowed,
@@ -414,7 +415,8 @@ public sealed record HelperStatusSnapshot(
     bool GatewayReady = false,
     string? CliProtectionIssue = null,
     bool CliRelayBlocked = false,
-    bool T3OnlyBound = false);
+    bool T3OnlyBound = false,
+    bool DesktopRelayBlocked = false);
 
 public sealed record ClaudeDamnReport(
     DateTimeOffset ObservedAt,

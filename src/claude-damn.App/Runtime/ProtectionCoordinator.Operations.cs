@@ -1495,7 +1495,7 @@ internal sealed partial class ProtectionCoordinator
             await WaitForUpdaterReadyAsync(updater, readyPath);
 
             State.UpdateStatus = "更新包已验证，正在安全退出并切换版本…";
-            _ = ExitAsync();
+            _ = ExitAsync(updating: true);
             await _closedSignal.Task.WaitAsync(TimeSpan.FromMinutes(4));
         }
         catch (Exception ex)

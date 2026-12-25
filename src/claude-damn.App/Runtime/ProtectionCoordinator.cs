@@ -648,6 +648,12 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         State.Monitor = monitor;
         State.RecordIpQualityScore(monitor);
         State.Presented = report;
+        if (report.Network.DesktopRelayBlocked && !_blocked)
+        {
+            _trip = BlockNotice.Restore(_stateStore.Load()) ??
+                new BlockNotice("管理员助手仍在阻断 Claude Desktop，请检查并解除阻断。", null);
+            SaveClaudeDamnState(report.ObservedAt);
+        }
         if (_config.ProtectCli && report.Cli?.Network.CliRelayBlocked == true && !State.CliBlocked)
         {
             State.CliTrip = BlockNotice.RestoreCli(_stateStore.Load()) ??
@@ -713,25 +719,29 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     private async Task BlockAndNotifyAsync(ClaudeDamnReport report, IReadOnlyList<CheckResult> failures, string? trigger)
     {
-        var enforcing = _blocked;
+        var original = _trip;
+        var relaunched = original is not null && report.ProtectedProcesses.Count > 0;
         var firewall = await SendProtectionAsync("apply-block", report);
         var at = DateTimeOffset.UtcNow;
         if (!(await SendProtectionAsync("terminate-tree", report)).Success)
             await TerminateLocallyAsync(report, cli: false);
-        // A relaunch while locked must not replace the original cause with a
+        // A relaunch or a retry while locked must not replace the original cause with a
         // generic failure, especially when the new network checks are healthy.
-        _trip = _trip is { } original && firewall.Success && !original.Unconfirmed
-            ? original : BlockNotice.Create(failures, trigger, firewall.Success ? null : firewall.Detail, at);
+        var error = firewall.Success ? null : firewall.Detail;
+        _trip = original?.WithFirewall(error) ?? BlockNotice.Create(failures, trigger, error, at);
         SetBlockedBadge();
 
         SaveClaudeDamnState(report.ObservedAt);
-        if (!enforcing) RecordNetworkEvent(NetworkEventKind.Blocked, BlockReason.Of(failures, trigger, _config.IndependentGatewayEnabled));
-        if (!firewall.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
-        _logger.LogAction(enforcing ? "enforce-block" : "trip-block", firewall.Success ? "blocked" : "block-failed-terminated",
+        if (original is null) RecordNetworkEvent(NetworkEventKind.Blocked, BlockReason.Of(failures, trigger, _config.IndependentGatewayEnabled));
+        _logger.LogAction(original is null ? "trip-block" : "enforce-block", firewall.Success ? "blocked" : "block-failed-terminated",
             0, report.Checks, _config.LoggingEnabled);
+        // A retry repeats with every check until the helper confirms the block. Only its result is news.
+        if (original is not null && !relaunched && original.Unconfirmed != firewall.Success) return;
+        if (!firewall.Success) RecordNetworkEvent(NetworkEventKind.BlockUnconfirmed);
         Notifier?.Notify(firewall.Success ? "已触发 Claude 保护阻断" : "已触发 Claude 保护，防火墙阻断未确认",
-            enforcing ? "阻断尚未解除，已请求终止重新启动的 Claude。请先检查并解除阻断。" :
-                BlockNotice.Notification(failures, trigger), warning: true, timeoutMs: 8000);
+            original is null ? BlockNotice.Notification(failures, trigger)
+                : relaunched ? "阻断尚未解除，已请求终止重新启动的 Claude。请先检查并解除阻断。"
+                : "请在首页检查 Claude Desktop 的阻断状态。", warning: true, timeoutMs: 8000);
     }
 
     private void SetBlockedBadge()
@@ -766,6 +776,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     {
         _trip = null;
         SaveClaudeDamnState(lastCheckedAt);
+        // Present() restores a block it finds in the report, and a failed check presents this one again.
+        if (_lastReport is { Network.DesktopRelayBlocked: true } last)
+            _lastReport = last with { Network = last.Network with { DesktopRelayBlocked = false } };
     }
 
     private async Task ApplyProtectionDecisionAsync(ClaudeDamnReport report, string? trigger = null)
@@ -806,10 +819,12 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             ProtectionAction.ApplyBlockAndTerminate or ProtectionAction.EnforceExistingBlockTerminateOnly;
 
         // Submit both commands before waiting for either response. The helper serializes firewall mutations.
+        // A block the helper did not confirm is repeated, or the gateway could still serve a relaunched client.
         var cutCli = cli is not null && cliDecision is not null && !(waitCli && waiting) &&
             (Cut(cliDecision) || State.CliTrip is { Unconfirmed: true } && cli.Network.HelperAlive);
         var cliBlock = cutCli ? BlockCliAsync(cli!, cliDecision!.BlockingFailures, trigger) : Task.CompletedTask;
-        if (Cut(desktopDecision) && !(waitDesktop && waiting))
+        if (!(waitDesktop && waiting) &&
+            (Cut(desktopDecision) || _trip is { Unconfirmed: true } && report.Network.HelperAlive))
             await BlockAndNotifyAsync(report, desktopDecision.BlockingFailures, trigger);
         await cliBlock;
         SetReportProtectionState(report);
@@ -1039,9 +1054,29 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     // ---------------------------------------------------------------- exit
 
-    /// <summary>Stops checks, ends Claude, restores timezone and network policy. Raises <see cref="ExitApproved"/> on success.</summary>
-    public async Task ExitAsync()
+    private bool ConfirmBlockedExit()
     {
+        var who = _blocked && State.CliBlocked ? "Claude Desktop 和 Claude CLI" : _blocked ? "Claude Desktop" : "Claude CLI";
+        _prompt.ShowMainWindow();
+        return _prompt.Confirm("退出后仍保持阻断",
+            $"{who} 正处于阻断状态，退出程序不会解除。\n\n" +
+            $"在重新打开 claude-damn 并通过检查之前，{who} 无法联网。如需继续使用，请取消退出，先在首页检查并恢复。",
+            action: "仍要退出");
+    }
+
+    /// <summary>
+    /// Stops checks, ends Claude, restores timezone and network policy. A block stays: only a passed check lifts it.
+    /// Raises <see cref="ExitApproved"/> on success.
+    /// </summary>
+    /// <param name="updating">The new version opens by itself, so there is nothing to ask.</param>
+    public async Task ExitAsync(bool updating = false)
+    {
+        // Asked before the checks below, because other work can begin while the question is open.
+        if (!updating && !_exiting && !_allowExit && (_blocked || State.CliBlocked) && !ConfirmBlockedExit())
+        {
+            return;
+        }
+
         if (_exiting || _allowExit)
         {
             return;
@@ -1076,15 +1111,14 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 return;
             }
 
-            var clearRes = await SendHelperAsync("clear-block", _lastReport);
-            if (clearRes.Success)
+            // A block keeps its rules, including the WFP lock. The next start restores it from the saved state,
+            // and so does the gateway if the helper restarts before that.
+            if (!_blocked)
             {
-                ClearTrip(_lastReport?.ObservedAt);
+                await SendHelperAsync("clear-block", _lastReport);
+                // The managed tunnel has an independent lifetime. Keep its persistent lock across UI exits.
+                if (!_config.ManagedGatewayEnabled && !_config.IndependentGatewayEnabled) await SendHelperAsync("wfp-disable", null);
             }
-            if (State.CliBlocked && (await SendHelperAsync("cli-clear-block", _lastReport)).Success) ClearCliTrip();
-
-            // The managed tunnel has an independent lifetime. Keep its persistent lock across UI exits.
-            if (!_config.ManagedGatewayEnabled && !_config.IndependentGatewayEnabled) await SendHelperAsync("wfp-disable", null);
             if (_config.TcpOnlyEnabled || _lastReport?.Network.TcpOnlyState is "active" or "stale" or "invalid")
             {
                 var tcpOnly = await SendHelperAsync("tcp-only-disable", null);
@@ -1206,7 +1240,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             GatewayReady: result.GatewayReady,
             CliProtectionIssue: result.CliIssue,
             CliRelayBlocked: result.CliRelayBlocked,
-            T3OnlyBound: result.T3OnlyBound);
+            T3OnlyBound: result.T3OnlyBound,
+            DesktopRelayBlocked: result.DesktopRelayBlocked);
     }
 
     private async Task<HelperCallResult> ApplySavedTcpOnlyAsync()

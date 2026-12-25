@@ -52,8 +52,15 @@ internal sealed record BlockNotice(string Reason, DateTimeOffset? At, bool Uncon
             lines.Add($"{check.Title}（{check.StatusLabel}）：{check.Detail}");
         }
         if (lines.Count == 0) lines.Add("无法确认当前网络环境，请重新检查");
-        if (firewallError is not null) lines.Add($"未能确认防火墙阻断：{firewallError}");
-        return new(string.Join("\n", lines), at, firewallError is not null);
+        return new BlockNotice(string.Join("\n", lines), at).WithFirewall(firewallError);
+    }
+
+    /// <summary>The same interruption after another attempt to block. Only the result of the firewall changes.</summary>
+    public BlockNotice WithFirewall(string? error)
+    {
+        const string failed = "\n未能确认防火墙阻断：";
+        var cause = Reason.Split(failed, 2)[0];
+        return new(error is null ? cause : cause + failed + error, At, error is not null);
     }
 
     public ClaudeDamnState ApplyTo(ClaudeDamnState state) =>

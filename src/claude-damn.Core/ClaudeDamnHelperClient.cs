@@ -39,7 +39,7 @@ public static class ClaudeDamnHelperClient
                 response.TryGetProperty("firewallActiveRuleCount", out var count) && count.TryGetInt32(out var number) ? number : 0,
                 Text("firewallDetail"), Flag("firewallPolicyEffective"), Text("tcpOnlyState"), Text("tcpOnlyDetail"),
                 Flag("gatewayReady") == true, GatewayHealth.CliIssue(response), Flag("cliBlocked") == true,
-                GatewayHealth.T3OnlyBound(response));
+                GatewayHealth.T3OnlyBound(response), Flag("desktopBlocked") == true);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { return null; }

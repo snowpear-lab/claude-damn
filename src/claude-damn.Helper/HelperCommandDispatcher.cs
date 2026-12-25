@@ -298,6 +298,7 @@ internal sealed class HelperCommandDispatcher
                     supportsCliBlock = true,
                     supportsT3Only = true,
                     t3OnlyBound,
+                    desktopBlocked = relay?.DesktopBlocked == true,
                     cliBlocked = relay?.CliBlocked == true,
                     gatewayReady = _gateway?.Matches(request.AdapterGuid, request.AllowLoopback) == true,
                     firewallApiOk = fw.ApiOk,
@@ -436,6 +437,8 @@ internal sealed class HelperCommandDispatcher
 
                 if (request.Command == "apply-block")
                 {
+                    // The gateway first: it ends open streams at once, whatever the firewall does with loopback.
+                    _gateway?.Independent?.BlockDesktop(true);
                     var discovered = _executor.DiscoverClaudeExecutablePaths();
                     var allBlockPaths = paths
                         .Concat(discovered)
@@ -457,7 +460,9 @@ internal sealed class HelperCommandDispatcher
 
                 if (request.Command == "clear-block")
                 {
+                    // Keep refusing Desktop if its rules could not be removed.
                     await _executor.ClearFirewallGroupAsync(groupName);
+                    _gateway?.Independent?.BlockDesktop(false);
                     return new { ok = true, command = request.Command, paths = 0, group = groupName };
                 }
 

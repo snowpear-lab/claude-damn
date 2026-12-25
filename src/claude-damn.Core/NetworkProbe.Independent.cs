@@ -281,6 +281,7 @@ public sealed partial class WindowsEnvironmentProbe
             CliProtectionIssue: helper?.CliProtectionIssue ??
                 (config.GatewayT3Only && helper?.T3OnlyBound != true ? GatewayHealth.T3BindingMissing : null),
             CliRelayBlocked: helper?.CliRelayBlocked == true,
+            DesktopRelayBlocked: helper?.DesktopRelayBlocked == true,
             T3SettingsVerified: config.GatewayT3Only ?
                 T3CodeLauncher.HasDedicatedCopy() && T3CodeLauncher.CheckProviders(config.DisableCliTelemetry, true).Count == 0 : null);
     }
