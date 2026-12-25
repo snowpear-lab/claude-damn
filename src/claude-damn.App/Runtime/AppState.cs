@@ -63,26 +63,10 @@ internal sealed partial class AppState : ObservableObject
     /// <summary>Last WFP enable/refresh error shown next to the WFP control.</summary>
     [ObservableProperty] private string _wfpError = string.Empty;
 
-    /// <summary>Comparable samples for this session, published together with RenderRevision.</summary>
-    public IReadOnlyList<IpQualityScorePoint> IpQualityHistory { get; private set; } = [];
-
     public bool Blocked => Trip is not null;
     public bool CliBlocked => CliTrip is not null;
 
     public bool IsBusy => CurrentOperation is not null;
-
-    internal void RecordIpQualityScore(MonitorSnapshot monitor)
-    {
-        if (monitor.IpQualityPoint is not { } point) return;
-        var last = IpQualityHistory.LastOrDefault();
-        if (last == point) return;
-        if (last is null || last.Address != point.Address || last.Coverage != point.Coverage ||
-            last.ObservedAt > point.ObservedAt)
-            IpQualityHistory = [point];
-        else
-            IpQualityHistory = IpQualityHistory.Where(p => p.ObservedAt != point.ObservedAt)
-                .Append(point).TakeLast(12).ToArray();
-    }
 
     partial void OnTripChanged(BlockNotice? value) => OnPropertyChanged(nameof(Blocked));
     partial void OnCliTripChanged(BlockNotice? value) => OnPropertyChanged(nameof(CliBlocked));

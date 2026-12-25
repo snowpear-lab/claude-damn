@@ -120,35 +120,3 @@ internal sealed class StatusBeacon : FrameworkElement
         Point On(double degrees) => new(center.X + radius * Math.Cos(degrees * Math.PI / 180), center.Y + radius * Math.Sin(degrees * Math.PI / 180));
     }
 }
-
-/// <summary>A segmented level bar. Only a full score lights every cell.</summary>
-internal sealed class MeterBar : FrameworkElement
-{
-    private static DependencyProperty Register(string name, Type type, object? value) => DependencyProperty.Register(name, type,
-        typeof(MeterBar), new FrameworkPropertyMetadata(value, FrameworkPropertyMetadataOptions.AffectsRender));
-    public static readonly DependencyProperty FractionProperty = Register(nameof(Fraction), typeof(double), 0d);
-    public static readonly DependencyProperty InkProperty = Register(nameof(Ink), typeof(Brush), null);
-    public static readonly DependencyProperty TrackProperty = Register(nameof(Track), typeof(Brush), null);
-    public double Fraction { get => (double)GetValue(FractionProperty); set => SetValue(FractionProperty, value); }
-    public Brush? Ink { get => (Brush?)GetValue(InkProperty); set => SetValue(InkProperty, value); }
-    public Brush? Track { get => (Brush?)GetValue(TrackProperty); set => SetValue(TrackProperty, value); }
-
-    internal static int Lit(double fraction, int cells) => fraction <= 0 ? 0 : fraction >= 1 ? cells
-        : Math.Clamp((int)Math.Round(fraction * cells), 1, cells - 1);
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        const double width = 5, step = 8;
-        var cells = (int)((ActualWidth + step - width) / step);
-        if (cells < 2) return;
-        var lit = Lit(Fraction, cells);
-        for (var i = 0; i < lit; i++)
-            dc.DrawRoundedRectangle(Ink is null ? null : Tint.At(Ink, 0.42 + 0.58 * (i + 1) / lit), null, Cell(i), 1.5, 1.5);
-        var rest = new GeometryGroup();
-        for (var i = lit; i < cells; i++) rest.Children.Add(new RectangleGeometry(Cell(i), 1.5, 1.5));
-        rest.Freeze();
-        dc.DrawGeometry(Track, null, rest);
-
-        Rect Cell(int i) => new(i * step, 0, width, ActualHeight);
-    }
-}

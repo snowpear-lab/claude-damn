@@ -26,7 +26,7 @@ public sealed partial class WindowsEnvironmentProbe
     }
 
     private async Task<ReputationSample?> CaptureReputationAsync(ClaudeDamnConfig config, string ip,
-        bool full, CancellationToken token, GatewayHealth? gateway = null)
+        CancellationToken token, GatewayHealth? gateway = null)
     {
         token.ThrowIfCancellationRequested();
         var now = _clock.UtcNow;
@@ -38,24 +38,25 @@ public sealed partial class WindowsEnvironmentProbe
             return _lastReputation = null;
 
         if (config.IsCheckDisabled(ClaudeDamnCheckIds.IpRepBlacklist)) settings = settings with { QueryDrop = false };
-        // Light checks run every few seconds. Keep the real collection time, and
-        // retry a failed lookup after a minute or immediately on explicit recheck.
-        var refresh = config.RefreshReputation;
-        if (!refresh && _lastReputation is { } last && last.Ip == ip && last.Settings == settings &&
-            last.GatewaySession == gateway?.Session)
+        // Only an explicit request may send the exit IP to a provider. Every other
+        // check repeats the last answer for this exit, with its real collection time.
+        if (!config.RefreshReputation)
         {
-            if (last.Record is { } cached ? IpReputationService.IsFresh(cached, settings, now)
-                : !full && now >= last.Observation.ObservedAt && now - last.Observation.ObservedAt < TimeSpan.FromMinutes(1))
+            if (_lastReputation is { } last && last.Ip == ip && last.Settings == settings &&
+                last.GatewaySession == gateway?.Session &&
+                (last.Record is { } kept ? IpReputationService.IsFresh(kept, settings, now)
+                    : now >= last.Observation.ObservedAt && now - last.Observation.ObservedAt < TimeSpan.FromHours(1)))
                 return last with { Observation = last.Observation with { IsCached = true } };
-            refresh = last.Record == null;
+            return _lastReputation = _ipReputationService.ReadFresh(ip, settings, now) is { } stored
+                ? new(ip, settings, gateway?.Session, stored, new(true, stored.CheckedAt, IsCached: true)) : null;
         }
 
         var (record, error) = gateway is null
-            ? await _ipReputationService.LookupAsync(ip, settings, now, token, deferCacheWrite: false, forceRefresh: refresh)
-            : await LookupGatewayReputationAsync(gateway, settings, now, token, refresh);
+            ? await _ipReputationService.LookupAsync(ip, settings, now, token)
+            : await LookupGatewayReputationAsync(gateway, settings, now, token);
         token.ThrowIfCancellationRequested();
         var sample = new ReputationSample(ip, settings, gateway?.Session, record,
-            new(record != null, record?.CheckedAt ?? _clock.UtcNow, error, record?.CheckedAt < now));
+            new(record != null, record?.CheckedAt ?? _clock.UtcNow, error));
         if (gateway is null) _lastReputation = sample;
         return sample;
     }
@@ -78,7 +79,7 @@ public sealed partial class WindowsEnvironmentProbe
     }
 
     private async Task<(IpReputationRecord? Record, string Error)> LookupGatewayReputationAsync(
-        GatewayHealth gateway, IpReputationConfig settings, DateTimeOffset now, CancellationToken token, bool refresh)
+        GatewayHealth gateway, IpReputationConfig settings, DateTimeOffset now, CancellationToken token)
     {
         // Keep provider URLs and keys in the unprivileged client. Never fall back
         // to the system proxy or the ordinary TUN client in independent mode.
@@ -90,7 +91,7 @@ public sealed partial class WindowsEnvironmentProbe
             if (upstream is null) return (null, "独立网关上游或出口未通过核验，已跳过信誉查询");
             using var client = GatewayProbeClient(upstream);
             var result = await _ipReputationService.WithClient(client).LookupAsync(
-                gateway.Ip, settings, now, timeout.Token, deferCacheWrite: true, forceRefresh: refresh);
+                gateway.Ip, settings, now, timeout.Token, deferCacheWrite: true);
             if (result.Record != null && (await VerifiedUpstreamAsync(gateway, timeout.Token) != upstream ||
                 !gateway.IsFresh(_clock.UtcNow)))
                 return (null, "查询期间网关会话或出口已变化，请重新检测");

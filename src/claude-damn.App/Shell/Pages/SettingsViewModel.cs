@@ -63,7 +63,6 @@ internal sealed partial class SettingsForm : ObservableObject
     [ObservableProperty] private string _ipRepUrl = string.Empty;
     [ObservableProperty] private string _ipRepKey = string.Empty;
     [ObservableProperty] private string _ipRepThreshold = string.Empty;
-    [ObservableProperty] private string _ipRepCacheHours = string.Empty;
     [ObservableProperty] private bool _ipRepCrossValidate;
     [ObservableProperty] private bool _ipRepQueryIsc;
     [ObservableProperty] private string _ipRepKeyStatus = string.Empty;
@@ -117,7 +116,6 @@ internal sealed partial class SettingsForm : ObservableObject
             ? "已配置 API Key（留空且 URL 未变时保持原密钥）"
             : "未配置 API Key";
         IpRepThreshold = (config.IpReputation?.Threshold ?? 25).ToString("0.#", CultureInfo.InvariantCulture);
-        IpRepCacheHours = (config.IpReputation?.EffectiveCacheHours ?? 1).ToString(CultureInfo.InvariantCulture);
         IpRepCrossValidate = config.IpReputation?.CrossValidate ?? true;
         IpRepQueryIsc = config.IpReputation?.QueryIsc ?? false;
 
@@ -180,10 +178,9 @@ internal sealed partial class SettingsForm : ObservableObject
         {
             if (!double.TryParse(IpRepThreshold.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var threshold))
                 throw new ArgumentException("IP 信誉风险分阈值必须是数字（0-100）");
-            if (!int.TryParse(IpRepCacheHours.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var hours) ||
-                hours is < 1 or > 2160)
-                throw new ArgumentException("IP 信誉缓存时长必须是 1–2160 的整数（小时）");
-            ipRep = new IpReputationConfig(repUrl, IpRepKey, threshold, CrossValidate: IpRepCrossValidate, QueryIsc: IpRepQueryIsc).WithCacheHours(hours);
+            // The form does not show how long a result is kept. The config file and the CLI still set it.
+            ipRep = new IpReputationConfig(repUrl, IpRepKey, threshold, CrossValidate: IpRepCrossValidate, QueryIsc: IpRepQueryIsc)
+                .WithCacheHours((DraftBase ?? Baseline).IpReputation?.EffectiveCacheHours ?? 1);
         }
 
         return RoutingDraft() with
@@ -234,7 +231,6 @@ internal sealed partial class SettingsForm : ObservableObject
         Text("IP 信誉数据源", IpRepUrl, b.IpReputation?.Url);
         if (!string.IsNullOrEmpty(IpRepKey)) changes.Add("IP 信誉 API Key");
         Text("IP 信誉阈值", IpRepThreshold, (b.IpReputation?.Threshold ?? 25).ToString("0.#", CultureInfo.InvariantCulture));
-        Text("IP 信誉缓存小时数", IpRepCacheHours, (b.IpReputation?.EffectiveCacheHours ?? 1).ToString(CultureInfo.InvariantCulture));
         Flag("IP 信誉交叉验证", IpRepCrossValidate, b.IpReputation?.CrossValidate ?? true);
         Flag("SANS ISC 历史报告", IpRepQueryIsc, b.IpReputation?.QueryIsc ?? false);
         if (OptionalChecks.Any(option => option.IsEnabled == b.IsCheckDisabled(option.Id))) changes.Add("可选检查项");

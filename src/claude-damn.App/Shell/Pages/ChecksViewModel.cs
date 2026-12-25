@@ -46,7 +46,8 @@ internal sealed record CheckDetail(
     string Source,
     string Evidence,
     IReadOnlyList<CheckFact> Facts,
-    string Advice)
+    string Advice,
+    string RetestText)
 {
     public bool HasAdvice => Advice.Length != 0;
     public bool HasFacts => Facts.Count != 0;
@@ -113,7 +114,7 @@ internal static class ChecksComposer
             .Select(entry => new CheckItem(
                 entry.Row.Check.Id,
                 entry.Row.Check.Title,
-                CheckLabels.Status(entry.Row.Check.Status),
+                CheckLabels.Status(entry.Row.Check),
                 entry.Row.Reading,
                 CheckLabels.Tone(entry.Row.Check.Status),
                 entry.Row.Check.Blocking,
@@ -134,14 +135,15 @@ internal static class ChecksComposer
         return new CheckDetail(
             row.Check.Id,
             row.Check.Title,
-            CheckLabels.Status(row.Check.Status),
+            CheckLabels.Status(row.Check),
             CheckLabels.Tone(row.Check.Status),
             row.Check.Blocking,
             row.Reading,
             row.Source,
             evidence,
             Facts(row.Check, config, report?.Network.IndependentGateway?.Dns),
-            Advice(row.Check));
+            Advice(row.Check),
+            row.Check.NotQueried ? "检测" : "复检");
     }
 
     private static IReadOnlyList<CheckFact> Facts(CheckResult check, ClaudeDamnConfig config, DnsWatch? dns)
@@ -264,9 +266,8 @@ internal static class ChecksComposer
         if (check.Evidence.TryGetValue("next_step", out var hint) && !string.IsNullOrWhiteSpace(hint)) return hint;
         if (ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id))
             return check.Evidence.GetValueOrDefault("cross_check")?.Contains("有分歧") == true
-                ? "各来源的判断有分歧。请对照下方读数，确认当前出口和主源的检测结果。"
-                : check.Status == CheckStatus.Fail ? "请核实当前出口的风险标记，切换到可信出口后重新检查。"
-                : "请核对设置中的 IP 信誉数据源。缺少读数的项目不参与评分。";
+                ? "各来源的判断有分歧，请对照下方读数自行判断。结果仅作提示，不影响防护和启动。"
+                : "结果仅作提示，不影响防护和启动。查询失败或缺少读数时，请核对设置中的 IP 信誉数据源。";
         return check.Id switch
         {
             ClaudeDamnCheckIds.IpConsistency => "请核对运行期间使用的节点。如需限定可用出口，可在设置的「出口与地区」中启用出口 IP 白名单。",

@@ -189,7 +189,7 @@
                                     <Button Style="{StaticResource ShellSecondaryButton}" Command="{Binding RetestCommand}">
                                         <StackPanel Orientation="Horizontal">
                                             <ui:SymbolIcon Symbol="ArrowClockwise24" FontSize="14"/>
-                                            <TextBlock Text="复检" Margin="6,0,0,0"/>
+                                            <TextBlock Text="{Binding Detail.RetestText, FallbackValue=复检}" Margin="6,0,0,0"/>
                                         </StackPanel>
                                     </Button>
                                     <Button Style="{StaticResource ShellGhostButton}" Command="{Binding CopyCommand}" Margin="8,0,0,0" Padding="10,7">

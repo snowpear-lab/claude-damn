@@ -295,11 +295,11 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     public Task<bool> FullCheckAsync() =>
         RunExclusiveAsync("正在执行完整环境检查…", async () =>
         {
-            await ConfirmExitAsync(await RunCheckAsync(true, refreshReputation: true));
+            await ConfirmExitAsync(await RunCheckAsync(true));
             await RefreshT3SignInAsync();
         });
 
-    public async Task<ClaudeDamnReport?> RunCheckAsync(bool full, bool refreshReputation = false)
+    public async Task<ClaudeDamnReport?> RunCheckAsync(bool full)
     {
         if (!await EnterCheckAsync())
         {
@@ -308,7 +308,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
         try
         {
-            var report = await RunCheckCoreAsync(full, refreshReputation);
+            var report = await RunCheckCoreAsync(full);
             if (report is not null) StartExitAllowlist(report);
             return report;
         }
@@ -358,7 +358,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         try
         {
             State.StatusLine = full
-                ? "正在执行完整检查（VPN / WFP / DNS / IPv6 / WebRTC / Clash / ASN / 信誉）…"
+                ? "正在执行完整检查（VPN / WFP / DNS / IPv6 / WebRTC / Clash / ASN）…"
                 : "正在执行轻量网络与进程检查…";
             using var cycleTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token, _networkCycle.Token);
             cycleTimeout.CancelAfter(TimeSpan.FromSeconds(full ? 45 : 20));
@@ -583,9 +583,10 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             // No usable baseline means this is a full cycle, with the same
             // deadline, stale evidence handling and protection decisions.
             if (_lastReport is null || _fullCheckPending)
-                return await RunCheckCoreAsync(full: true, refreshReputation: ClaudeDamnCheckIds.IpReputationIds.Contains(checkId)) is not null;
-            var title = State.Monitor?.Rows.FirstOrDefault(row => row.Check.Id == checkId)?.Check.Title ?? checkId;
-            State.StatusLine = $"正在复检「{title}」…";
+                return await RunCheckCoreAsync(full: true, refreshReputation: _config.QueriesReputation(checkId)) is not null;
+            var target = State.Monitor?.Rows.FirstOrDefault(row => row.Check.Id == checkId)?.Check;
+            var title = target?.Title ?? checkId;
+            State.StatusLine = target?.NotQueried == true ? $"正在检测「{title}」…" : $"正在复检「{title}」…";
             using var retestTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token, _networkCycle.Token);
             retestTimeout.CancelAfter(TimeSpan.FromSeconds(25));
             var report = await _checks.RunSingleCheckAsync(_lastReport, checkId, _config, retestTimeout.Token);
@@ -649,7 +650,6 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         TrackNetworkStatus(report);
         var monitor = new MonitorSnapshot(report, _config);
         State.Monitor = monitor;
-        State.RecordIpQualityScore(monitor);
         State.Presented = report;
         if (report.Network.DesktopRelayBlocked && !_blocked)
         {

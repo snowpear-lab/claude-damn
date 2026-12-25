@@ -20,7 +20,6 @@ internal sealed class ShellPalette : INotifyPropertyChanged
         ["Divider"] = (Hex("#1F2A43"), Hex("#E2E9F4")),
         ["Hover"] = (Hex("#1B263D"), Hex("#EDF3FC")),
         ["Selected"] = (Hex("#29FF7A45"), Hex("#1ADB4A10")),
-        ["Track"] = (Hex("#27334E"), Hex("#D9E2F0")),
         ["NavHover"] = (Hex("#182238"), Hex("#DFE8F6")),
         ["Inset"] = (Hex("#080D18"), Hex("#F2F6FC")),
         ["InputBorder"] = (Hex("#566A93"), Hex("#7E8FAC")),

@@ -149,7 +149,7 @@ This removes the network rules, startup tasks, shortcut, and the telemetry varia
 - **Independent gateway**: WFP (Windows Filtering Platform) allows Claude to reach only the gateway port over TCP. UDP, QUIC, and connections that skip the proxy are blocked. Other apps keep their routes and DNS. The home page shows live upload and download rates, connections, latency, and failures.
 - **Blocking on faults**: When a fault is detected, Claude loses its connection and is closed at once, and the independent gateway drops and refuses its connections. The block does not lift by itself, and Claude is closed again if it is reopened in the meantime. The block also stays after claude-damn exits. Open it again and pass the check, then you can unblock. **Safe start** opens Claude only when nothing is blocked and every required check passes.
 - **New exits need your confirmation**: The independent gateway records the exit IP in use at its first passed check. If the exit later changes to another IP, Claude stays offline until you click **Confirm the new exit** on the home page. A confirmed exit is not asked about again. If you do not want this, turn off the exit IP allowlist under **Settings** → **Exit and region**.
-- **Environment checks**: [24 checks](#24-point-check-matrix) cover the proxy, routes, exit, IPv6, DNS, WebRTC, timezone, and IP quality. The IP score is only a reference. By default, the lookup sends your exit IP to IPQuery, ProxyCheck, and IPLocate. You can use your own endpoint or turn it off.
+- **Environment checks**: [24 checks](#24-point-check-matrix) cover the proxy, routes, exit, IPv6, DNS, WebRTC, timezone, and IP quality. IP quality is looked up only when you click “Check IP quality”. The result is advisory and never blocks Claude. By default, the lookup sends your exit IP to IPQuery, ProxyCheck, and IPLocate. You can use your own endpoint or turn it off.
 - **Telemetry blocking**: One switch in **Settings** covers Desktop usage events and crash reports, the device link, analytics services, and Claude Code usage and error reporting, including sessions inside the desktop app. For Claude Code it adds `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` to the user settings and removes them when you turn it off. It is off by default. While it is on, Remote Control and some new features do not work, and diagnostics can be affected. Desktop sends its usage events and crash reports to `claude.ai`, the same address as the chat, so claude-damn starts Desktop with `CI=false`, which makes Desktop hold them back. This is undocumented and can stop working after an update; `claude-damn.Cli.exe privacy-audit` checks it in the Desktop log. Programs that Claude starts see the variable too, and the few that only test whether `CI` exists will act as in CI. In normal mode this does not reach the MSIX version. Your account, exit IP, chats, and the system details sent with them cannot be blocked, nor can performance data from the claude.ai page. The device link (`bridge.claudeusercontent.com`) registers your computer name so that phone and cloud sessions can use this PC; with it blocked they cannot, and Claude in Chrome may not work. The device link and analytics services are blocked only in independent gateway mode, where the home page also lists each blocked service, domain, time, and count.
 - **Verified exit**: Optional. It adds the hard check `claude-routing` to the 24 checks. Click **Preview these settings** in **Settings** to see the result first. Passing the strict check needs a controlled gateway attestation service that you deploy yourself. Ordinary proxy rules and IP probes cannot prove the actual public exit on their own.
 
@@ -218,21 +218,21 @@ This section applies to normal mode. Independent gateway mode passes `--proxy-se
 **claude-damn** lets Claude Desktop route exclusively through your VPN/TUN interface while other tools (such as Codex or browsers) continue using the Windows system proxy untouched:
 
 - **Safe Launch & Post-Switch Auto-Launch** pass Electron's `--no-proxy-server` flag (via CLI arguments for classic EXE, and Windows app activation parameters for MSIX). Classic EXE child processes also strip inherited `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` environment variables without altering system proxy settings.
-- **Strict Kernel Enforcement**: Enable **WFP Strict Mode** and keep **"Allow Local Loopback"** turned **OFF**. `--no-proxy-server` bypasses the system proxy while WFP blocks any non-TUN traffic—both layers complement each other and are not interchangeable.
+- **Strict Kernel Enforcement**: Enable **WFP Strict Mode** and keep **"Allow loopback"** turned **OFF**. `--no-proxy-server` bypasses the system proxy while WFP blocks any non-TUN traffic—both layers complement each other and are not interchangeable.
 
 > [!IMPORTANT]
 > Fully close any running Claude Desktop instance before launching via claude-damn (existing instances are rejected so Electron single-instance forwarding cannot drop `--no-proxy-server`). Launching Claude directly from a desktop shortcut or Windows startup will not attach `--no-proxy-server`, and strict WFP will continue blocking loopback proxy connections. Downstream proxy node selection behind TUN remains governed by your Clash/TUN rules.
 
 ## 24-Point Check Matrix
 
-The table describes normal mode. Independent gateway mode skips check 3 and uses check 4 to verify the gateway and its exit. Timezone, IPv6, exit stability, and IP reputation become advisory and do not affect launch. This mode adds `dns-leak`, which records `Warn` when Claude's own domains are looked up through Windows. Other websites opened in Claude Desktop's built-in browser are only listed. It does not affect launch either.
+The table describes normal mode. Independent gateway mode skips check 3 and uses check 4 to verify the gateway and its exit. Timezone, IPv6, and exit stability become advisory and do not affect launch. Checks 20–23 are advisory in every mode and show **Not checked** until you run the lookup. In gateway mode, the ASN check uses the same lookup. This mode adds `dns-leak`, which records `Warn` when Claude's own domains are looked up through Windows. Other websites opened in Claude Desktop's built-in browser are only listed. It does not affect launch either.
 
 <details>
 <summary><strong>Click to expand the complete 24-point check matrix</strong></summary>
 
 | # | Check ID | Check | Cadence | Enforcement | Pass Condition & Failure Behavior |
 | :---: | :--- | :--- | :--- | :--- | :--- |
-| 1 | `claude-process` | Claude Process Tree | 5 s | Info | Current-user Claude process detected (`Warn` if stopped; non-blocking) |
+| 1 | `claude-process` | Claude Process Tree | 5 s | Info | Current-user Claude process detected (not running is normal and records `Ok`) |
 | 2 | `proxy-client` | Proxy Client | 5 s | **Hard** | Target or auto-detected proxy client/service online; failure blocks & skips external probes |
 | 3 | `vpn-adapter` | VPN/TUN Adapter | 5 s | **Hard** | Virtual adapter `Up` with non-APIPA IPv4; failure blocks & skips external probes |
 | 4 | `default-route` | Target Best Route | 5 s | **Hard** | Best route for probe targets & active Claude destinations uses TUN (split-route aware); bypass/read error blocks |
@@ -251,10 +251,10 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
 | 17 | `client-language` | Client Language | 30 min / Manual | Optional | Claude `config.json` `locale` prefix matches target (`Warn`) |
 | 18 | `asn` | ASN Network Type | 30 min / Manual | Optional | `ipinfo.io` + `PeeringDB` classify exit as `Cable/DSL/ISP` (`Warn` otherwise) |
 | 19 | `claude-domains` | Claude HTTPS | 30 min / Context | Optional | Valid HTTP numeric response (`2xx`/`3xx` normal; expected API `401` auth-required; `403`/`429` `Warn`) |
-| 20 | `ip-rep-score` | IP Risk Score | 30 min / Manual | Optional *(Pluggable)* | Risk score below the threshold (25 by default). Uses IPQuery, cross-checked with ProxyCheck and IPLocate, or a custom HTTPS endpoint |
-| 21 | `ip-rep-proxy` | IP Proxy Flags | 30 min / Manual | Optional *(Pluggable)* | Public proxy, VPN, and Tor flags all false |
-| 22 | `ip-rep-hosting` | IP Hosting Flag | 30 min / Manual | Optional *(Pluggable)* | Non-datacenter/hosting IP (a hit is `Warn`, non-blocking) |
-| 23 | `ip-rep-blacklist` | IP Blacklist | 30 min / Manual | Optional *(Pluggable)* | No match in the Spamhaus DROP IPv4 list, checked locally (a hit is `Warn`, non-blocking). Custom endpoints must report `0` hits |
+| 20 | `ip-rep-score` | IP Risk Score | Manual | Advisory *(Pluggable)* | Risk score below the threshold (25 by default; `Warn` at or above it). Uses IPQuery, cross-checked with ProxyCheck and IPLocate, or a custom HTTPS endpoint |
+| 21 | `ip-rep-proxy` | IP Proxy Flags | Manual | Advisory *(Pluggable)* | Public proxy, VPN, and Tor flags all false (a hit is `Warn`) |
+| 22 | `ip-rep-hosting` | IP Hosting Flag | Manual | Advisory *(Pluggable)* | Non-datacenter/hosting IP (a hit is `Warn`) |
+| 23 | `ip-rep-blacklist` | IP Blacklist | Manual | Advisory *(Pluggable)* | No match in the Spamhaus DROP IPv4 list, checked locally (a hit is `Warn`). Custom endpoints must report `0` hits |
 | 24 | `tcp-only-policy` | Claude TCP-Only | 5 s | **Hard** *(When On)* | Dedicated UDP-block rule group verified for current-user Claude EXE/MSIX (`Skip` when off) |
 
 </details>
@@ -283,8 +283,8 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
   - **One-Click Region Re-Adaptation (`set-region`)**: Re-detects egress country, timezone, and expected locale after switching proxy nodes (rejects `CN` exits) and syncs the Windows timezone
   - Clash Verge / FlClash runtime mode & pinned kernel rules audit. Standard mode uses 16 rules (13 domain suffixes + 3 UDP-only STUN ports). Strict exit mode uses 27 (16 suffixes + 8 hosts + 3 STUN ports). Custom domains add to the count. FlClash controller ports are discovered automatically
   - Egress ASN network classification (`ipinfo.io` + `PeeringDB`) & Claude HTTPS ecosystem reachability
-  - IP quality score from six items: risk score, proxy flags, hosting, blacklist, abuse or compromise, and exit stability. The worst finding caps the total: 20 for a proxy, VPN, Tor, abuse, or blacklist hit, 50 for a hosting address, and 80 when residential status is unconfirmed. The score is only a reference
-  - By default, the exit IP is sent to IPQuery, ProxyCheck, and IPLocate, and the Spamhaus DROP list is downloaded and matched locally. You can use a custom HTTPS endpoint or turn the lookup off.
+  - Manual IP quality lookup. Click “Check IP quality” on the home page to see the risk score, proxy flags, hosting, blacklist, and per-source readings on the Checks page. The result is advisory and does not affect protection or launch
+  - By default, the lookup sends the exit IP to IPQuery, ProxyCheck, and IPLocate, then downloads the Spamhaus DROP list and matches it locally. You can use a custom HTTPS endpoint or turn the lookup off.
 
 </details>
 

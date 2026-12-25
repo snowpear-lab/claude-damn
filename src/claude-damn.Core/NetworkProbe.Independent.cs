@@ -183,7 +183,7 @@ public sealed partial class WindowsEnvironmentProbe
             clashAudit = await InspectClashNullableAsync(config, token);
             RecordClashRules(clashAudit);
         }
-        var reputation = await CaptureReputationAsync(config, health.Ip, full, token, health);
+        var reputation = await CaptureReputationAsync(config, health.Ip, token, health);
         // An optional provider may take several seconds. Re-read the local relay
         // after a lookup, even if it timed out, without interrupting its backoff.
         if (health.Ready && reputation is { Observation.IsCached: false })
@@ -277,8 +277,7 @@ public sealed partial class WindowsEnvironmentProbe
             FirewallApiOk: helper?.FirewallApiOk == true, FirewallPolicyEffective: helper?.FirewallPolicyEffective,
             FirewallDetail: helper?.FirewallDetail ?? "", FirewallActiveRuleCount: helper?.FirewallActiveRuleCount ?? 0,
             TcpOnlyState: helper?.TcpOnlyState, TcpOnlyDetail: helper?.TcpOnlyDetail ?? "",
-            IpReputation: reputation?.Record, IpReputationError: reputation?.Observation.Error ??
-                (health.Ready ? "" : "独立网关出口未通过核验，已跳过 IP 信誉查询"),
+            IpReputation: reputation?.Record, IpReputationError: reputation?.Observation.Error ?? "",
             Observations: observations, TcpEndpoints: table.Tcp, UdpEndpoints: table.Udp, CapturedAt: now,
             ContextChanged: changed, IndependentGateway: health, InternalSocketPairs: internalPairs,
             CliProtectionIssue: helper?.CliProtectionIssue ??

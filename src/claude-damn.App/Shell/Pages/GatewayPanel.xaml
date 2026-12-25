@@ -190,9 +190,9 @@
                         <Border Style="{StaticResource ShellChip}" Margin="10,0,12,0" Background="{Binding Tone, Converter={StaticResource ToneSoftBrush}}">
                             <TextBlock Text="{Binding Status}" Foreground="{Binding Tone, Converter={StaticResource ToneBrush}}" FontSize="12"/>
                         </Border>
-                        <TextBlock Text="{Binding Source}" VerticalAlignment="Center" Style="{StaticResource ShellCaption}"/>
+                        <TextBlock Text="{Binding Heading}" VerticalAlignment="Center" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"/>
                     </DockPanel>
-                    <Grid Margin="0,9,0,8">
+                    <Grid x:Name="TelemetryNumbers" Margin="0,9,0,8" Visibility="{Binding HasData, Converter={StaticResource BoolToVisibility}}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="5*"/>
                             <ColumnDefinition>
@@ -236,8 +236,9 @@
                             </StackPanel>
                         </Button>
                     </Grid>
-                    <TextBlock Text="{Binding Note}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"/>
-                    <Grid Visibility="{Binding HasBlocked, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding Note}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"
+                               Visibility="{Binding HasData, Converter={StaticResource BoolToVisibility}}"/>
+                    <Grid Visibility="{Binding ShowBlocked, Converter={StaticResource BoolToVisibility}}">
                         <Border x:Name="BlockedDetails" Visibility="Collapsed" Background="{StaticResource ShellInsetBrush}"
                                 CornerRadius="8" Padding="14,10,14,12" Margin="0,12,0,0">
                             <StackPanel>

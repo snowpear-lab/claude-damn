@@ -187,6 +187,10 @@ public sealed record CheckResult(
         Status == CheckStatus.Skip ||
         (Status == CheckStatus.Warn && !Blocking);
 
+    /// <summary>Waits for a click. Nothing was sent, so there is no result to judge.</summary>
+    [JsonIgnore]
+    public bool NotQueried => Status == CheckStatus.Skip && Evidence.GetValueOrDefault("collection_state") == "not-queried";
+
     public string StatusSymbol => Status switch
     {
         CheckStatus.Ok => "✓",
@@ -201,7 +205,7 @@ public sealed record CheckResult(
         CheckStatus.Ok => "✓ 通过",
         CheckStatus.Warn => "⚠ 警告",
         CheckStatus.Fail => "✕ 失败",
-        CheckStatus.Skip => "⏭ 已跳过",
+        CheckStatus.Skip => NotQueried ? "⏭ 未检测" : "⏭ 已跳过",
         _ => "? 未验证"
     };
 }
@@ -393,7 +397,6 @@ public sealed record NetworkSnapshot(
     string? CliProtectionIssue = null,
     bool CliRelayBlocked = false,
     bool? T3SettingsVerified = null,
-    TimeSpan ExitSampleSpan = default,
     bool DesktopRelayBlocked = false);
 
 public sealed record LaunchGateDecision(
@@ -540,7 +543,11 @@ public sealed record ClaudeDamnConfig(
     // The window of its own for Claude. Here every site is forwarded.
     public const int WindowPort = 37431;
     public static bool IsGatewayPort(int port) => port is IndependentPort or BrowserPort or WindowPort;
+    /// <summary>Set only for an explicit request. Without it no check sends the exit IP to a reputation provider.</summary>
     [JsonIgnore] public bool RefreshReputation { get; init; }
+    /// <summary>The gateway reads the exit's ASN from the reputation sources, so asking for it is the same query.</summary>
+    public bool QueriesReputation(string checkId) => ClaudeDamnCheckIds.IpReputationIds.Contains(checkId) ||
+        (IndependentGatewayEnabled && checkId == ClaudeDamnCheckIds.Asn);
     [JsonIgnore] public bool ProtectCli => IndependentGatewayEnabled && CliScope != GatewayCliScope.Off;
     public const string GatewayAdapter = "claude-damn-tun";
 

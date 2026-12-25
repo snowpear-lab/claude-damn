@@ -567,7 +567,8 @@ public sealed class ClaudeDamnCheckEngine
         checks.Add(Result(
             ClaudeDamnCheckIds.ClaudeProcess,
             "Claude 进程树",
-            processes.Count > 0 ? CheckStatus.Ok : CheckStatus.Warn,
+            // Not running is normal, so there is nothing for the user to handle.
+            CheckStatus.Ok,
             blocking: false,
             processes.Count > 0 ? $"已识别 {processes.Count} 个进程" : "当前没有识别到 Claude Desktop 进程"));
 
@@ -616,10 +617,8 @@ public sealed class ClaudeDamnCheckEngine
                 checks.Add(EvaluateClientLanguage(config, network) with { Blocking = false });
                 checks.Add(EvaluateAsn(config, network) with { Blocking = false });
             }
-            // The independent gateway's launch gate enforces the gateway and exit
-            // policy. Reputation is diagnostic here and must not terminate Claude.
             if (ready)
-                checks.AddRange(EvaluateIpReputation(config, network).Select(check => check with { Blocking = false }));
+                checks.AddRange(EvaluateIpReputation(config, network));
             return AttachEvidence(checks, config, network, processes);
         }
 
@@ -1561,6 +1560,12 @@ public sealed class ClaudeDamnCheckEngine
             return Skipped(ClaudeDamnCheckIds.Asn, "ASN 网络类型");
         }
 
+        if (config.QueriesReputation(ClaudeDamnCheckIds.Asn) && network.IpReputation is null &&
+            string.IsNullOrWhiteSpace(network.IpReputationError))
+        {
+            return NotQueried(ClaudeDamnCheckIds.Asn, "ASN 网络类型", "尚未检测，随 IP 质量一起查询");
+        }
+
         if (string.IsNullOrWhiteSpace(network.AsnOrg))
         {
             return Result(
@@ -1645,148 +1650,69 @@ public sealed class ClaudeDamnCheckEngine
         return OptionalResult(config, id, title, status, blockingWhenFail: true, summary) with { HttpsResults = results };
     }
 
+    /// <summary>Advisory in every mode: a hit is a warning and never blocks Claude.</summary>
     private static IReadOnlyList<CheckResult> EvaluateIpReputation(ClaudeDamnConfig config, NetworkSnapshot network)
     {
-        var results = new List<CheckResult>(4);
         var rep = network.IpReputation;
-        var unavailable = config.IpReputation is null || string.IsNullOrWhiteSpace(config.IpReputation.Url)
-            ? "未配置信誉数据源（可在「设置 → IP 信誉数据源」中配置 HTTPS 接口）"
-            : !string.IsNullOrWhiteSpace(network.IpReputationError)
-                ? network.IpReputationError
-                : rep is null
-                    ? "信誉数据源探测失败或未返回可用数据"
-                    : string.Empty;
+        var error = network.IpReputationError;
+        CheckResult Check(string id, string title, Func<IpReputationRecord, CheckResult> evaluate) =>
+            config.IsCheckDisabled(id) ? Skipped(id, title)
+            : string.IsNullOrWhiteSpace(config.IpReputation?.Url)
+                ? NotQueried(id, title, "未配置信誉数据源（可在「设置 → IP 信誉数据源」中配置 HTTPS 接口）")
+            : !string.IsNullOrWhiteSpace(error) ? Result(id, title, CheckStatus.Warn, false, error)
+            : rep is null ? NotQueried(id, title, "尚未检测，可在首页点击「检测 IP 质量」")
+            : evaluate(rep);
+        static CheckResult Advise(string id, string title, bool clean, string detail) =>
+            Result(id, title, clean ? CheckStatus.Ok : CheckStatus.Warn, false, detail);
 
-        // 1. Score
-        if (config.IsCheckDisabled(ClaudeDamnCheckIds.IpRepScore))
+        var results = new List<CheckResult>
         {
-            results.Add(Skipped(ClaudeDamnCheckIds.IpRepScore, "IP 纯净度"));
-        }
-        else if (!string.IsNullOrEmpty(unavailable))
-        {
-            results.Add(Result(ClaudeDamnCheckIds.IpRepScore, "IP 纯净度", CheckStatus.Warn, false, unavailable));
-        }
-        else if (rep!.Score.HasValue)
-        {
-            var threshold = config.IpReputation!.Threshold;
-            var levelSuffix = string.IsNullOrWhiteSpace(rep.Level) ? string.Empty : $" · {rep.Level}";
-            var dirty = threshold > 0 && rep.Score.Value >= threshold;
-            results.Add(OptionalResult(
-                config,
-                ClaudeDamnCheckIds.IpRepScore,
-                "IP 纯净度",
-                dirty ? CheckStatus.Fail : CheckStatus.Ok,
-                blockingWhenFail: true,
-                $"风险分 {rep.Score.Value:0.#}{levelSuffix}" + (threshold > 0 ? $"（阈值 {threshold:0.#}）" : string.Empty)));
-        }
-        else
-        {
-            results.Add(Result(ClaudeDamnCheckIds.IpRepScore, "IP 纯净度", CheckStatus.Warn, false, "数据源未提供风险分（缺字段不视为无风险）"));
-        }
-
-        // 2. Proxy / VPN / Tor flags
-        if (config.IsCheckDisabled(ClaudeDamnCheckIds.IpRepProxy))
-        {
-            results.Add(Skipped(ClaudeDamnCheckIds.IpRepProxy, "IP 代理标记"));
-        }
-        else if (!string.IsNullOrEmpty(unavailable))
-        {
-            results.Add(Result(ClaudeDamnCheckIds.IpRepProxy, "IP 代理标记", CheckStatus.Warn, false, unavailable));
-        }
-        else
-        {
-            var flags = new List<string>();
-            var hit = false;
-            var hasUnknown = false;
-            void InspectFlag(bool? value, string label)
+            Check(ClaudeDamnCheckIds.IpRepScore, "IP 纯净度", record =>
             {
-                if (!value.HasValue)
-                {
-                    flags.Add($"{label} 未知");
-                    hasUnknown = true;
-                }
-                else if (value.Value)
-                {
-                    flags.Add($"{label} 命中");
-                    hit = true;
-                }
-                else
-                {
-                    flags.Add($"{label} 否");
-                }
-            }
-
-            InspectFlag(rep!.IsProxy, "公开代理");
-            InspectFlag(rep.IsVpn, "VPN");
-            InspectFlag(rep.IsTor, "Tor");
-            var status = hit ? CheckStatus.Fail : hasUnknown ? CheckStatus.Warn : CheckStatus.Ok;
-            results.Add(OptionalResult(config, ClaudeDamnCheckIds.IpRepProxy, "IP 代理标记", status, blockingWhenFail: true, string.Join(" · ", flags)));
-        }
-
-        // 3. Hosting / Datacenter
-        if (config.IsCheckDisabled(ClaudeDamnCheckIds.IpRepHosting))
-        {
-            results.Add(Skipped(ClaudeDamnCheckIds.IpRepHosting, "IP 机房属性"));
-        }
-        else if (!string.IsNullOrEmpty(unavailable))
-        {
-            results.Add(Result(ClaudeDamnCheckIds.IpRepHosting, "IP 机房属性", CheckStatus.Warn, false, unavailable));
-        }
-        else if (rep!.IsHosting.HasValue)
-        {
-            results.Add(Result(
-                ClaudeDamnCheckIds.IpRepHosting,
-                "IP 机房属性",
-                rep.IsHosting.Value ? CheckStatus.Warn : CheckStatus.Ok,
-                blocking: false,
-                rep.IsHosting.Value ? "机房/数据中心地址" : "非机房地址"));
-        }
-        else
-        {
-            results.Add(Result(ClaudeDamnCheckIds.IpRepHosting, "IP 机房属性", CheckStatus.Warn, false, "数据源未提供机房属性"));
-        }
-
-        // 4. Blacklist
-        if (config.IsCheckDisabled(ClaudeDamnCheckIds.IpRepBlacklist))
-        {
-            results.Add(Skipped(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单"));
-        }
-        else if (!string.IsNullOrEmpty(unavailable))
-        {
-            results.Add(Result(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", CheckStatus.Warn, false, unavailable));
-        }
-        else if (rep!.BlacklistCount.HasValue)
-        {
-            var dirty = rep.BlacklistCount.Value >= 1;
-            if (rep.Drop is { } drop)
+                const string id = ClaudeDamnCheckIds.IpRepScore;
+                if (record.Score is not { } score) return Advise(id, "IP 纯净度", false, "数据源未提供风险分（缺字段不视为无风险）");
+                var threshold = config.IpReputation!.Threshold;
+                return Advise(id, "IP 纯净度", threshold <= 0 || score < threshold,
+                    $"风险分 {score:0.#}" + (string.IsNullOrWhiteSpace(record.Level) ? "" : $" · {record.Level}") +
+                    (threshold > 0 ? $"（阈值 {threshold:0.#}）" : ""));
+            }),
+            Check(ClaudeDamnCheckIds.IpRepProxy, "IP 代理标记", record =>
             {
-                results.Add(Result(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", dirty ? CheckStatus.Warn : CheckStatus.Ok,
-                    false, $"Spamhaus DROP IPv4 · {(dirty ? "命中" : "未命中")} · 名单 {drop.Published:yyyy-MM-dd} UTC"));
-            }
-            else results.Add(OptionalResult(
-                config,
-                ClaudeDamnCheckIds.IpRepBlacklist,
-                "IP 黑名单",
-                dirty ? CheckStatus.Fail : CheckStatus.Ok,
-                blockingWhenFail: true,
-                dirty ? $"黑名单/滥用命中 {rep.BlacklistCount.Value:0.#} 项" : $"未命中（{rep.BlacklistCount.Value:0.#}）"));
-        }
-        else if (config.IpReputation?.Url == IpReputationConfig.DefaultFreeUrl)
-        {
-            // Missing or incomplete list data must never count as a negative match.
-            results.Add(new(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", CheckStatus.Skip, false,
-                rep.Drop?.Error is { } error ? $"Spamhaus DROP 未核验 · {error}" : "当前数据源未提供黑名单计数",
-                new Dictionary<string, string> { ["collection_state"] = "not-provided" }));
-        }
-        else
-        {
-            results.Add(Result(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", CheckStatus.Warn, false, "数据源未提供黑名单信息"));
-        }
+                var flags = new[] { (Label: "公开代理", Hit: record.IsProxy), (Label: "VPN", Hit: record.IsVpn), (Label: "Tor", Hit: record.IsTor) };
+                return Advise(ClaudeDamnCheckIds.IpRepProxy, "IP 代理标记", flags.All(flag => flag.Hit == false),
+                    string.Join(" · ", flags.Select(flag => $"{flag.Label} {flag.Hit switch { true => "命中", false => "否", _ => "未知" }}")));
+            }),
+            Check(ClaudeDamnCheckIds.IpRepHosting, "IP 机房属性", record =>
+                Advise(ClaudeDamnCheckIds.IpRepHosting, "IP 机房属性", record.IsHosting == false, record.IsHosting switch
+                {
+                    true => "机房/数据中心地址",
+                    false => "非机房地址",
+                    _ => "数据源未提供机房属性"
+                })),
+            Check(ClaudeDamnCheckIds.IpRepBlacklist, "IP 黑名单", record =>
+            {
+                const string id = ClaudeDamnCheckIds.IpRepBlacklist;
+                const string title = "IP 黑名单";
+                if (record.BlacklistCount is { } count)
+                    return Advise(id, title, count < 1, record.Drop is { } drop
+                        ? $"Spamhaus DROP IPv4 · {(count >= 1 ? "命中" : "未命中")} · 名单 {drop.Published:yyyy-MM-dd} UTC"
+                        : count >= 1 ? $"黑名单/滥用命中 {count:0.#} 项" : $"未命中（{count:0.#}）");
+                if (config.IpReputation?.Url != IpReputationConfig.DefaultFreeUrl)
+                    return Advise(id, title, false, "数据源未提供黑名单信息");
+                // Missing or incomplete list data must never count as a negative match.
+                return new(id, title, CheckStatus.Skip, false,
+                    record.Drop?.Error is { } problem ? $"Spamhaus DROP 未核验 · {problem}" : "当前数据源未提供黑名单计数",
+                    new Dictionary<string, string> { ["collection_state"] = "not-provided" });
+            })
+        };
 
-        if (unavailable.Length == 0 && rep?.Sources is { } sources)
+        if (string.IsNullOrWhiteSpace(error) && !string.IsNullOrWhiteSpace(config.IpReputation?.Url) && rep?.Sources is { } sources)
             IpReputationComparison.Annotate(results, sources, config, rep);
         return results;
     }
+
+    private static CheckResult NotQueried(string id, string title, string detail) =>
+        new(id, title, CheckStatus.Skip, false, detail, new Dictionary<string, string> { ["collection_state"] = "not-queried" });
 
     private static CheckResult OptionalResult(
         ClaudeDamnConfig config,
@@ -1962,8 +1888,6 @@ public sealed class ClaudeDamnCheckEngine
             }
             else
             {
-                if (ClaudeDamnCheckIds.IpReputationIds.Contains(check.Id))
-                    ev["configured"] = !string.IsNullOrWhiteSpace(config.IpReputation?.Url) ? "true" : "false";
                 switch (check.Id)
                 {
                     case ClaudeDamnCheckIds.ClaudeProcess:

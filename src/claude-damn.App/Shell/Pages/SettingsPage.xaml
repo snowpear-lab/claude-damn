@@ -421,7 +421,7 @@
                     <Expander.Header>
                         <StackPanel>
                             <TextBlock Text="IP 信誉数据源" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock Text="仅支持 HTTPS，密钥只发给主源。留空关闭检测，自定义接口单独查询。" Style="{StaticResource RowHint}"/>
+                            <TextBlock Text="只在点击「检测 IP 质量」或复检时查询，结果仅作提示，不会阻断 Claude。仅支持 HTTPS，密钥只发给主源，留空关闭检测。" Style="{StaticResource RowHint}"/>
                         </StackPanel>
                     </Expander.Header>
                     <Grid>
@@ -443,12 +443,10 @@
                             <PasswordBox Style="{StaticResource ShellPassword}" x:Name="IpRepKeyBox" PasswordChanged="IpRepKeyBox_PasswordChanged" AutomationProperties.Name="IP 信誉 API Key"/>
                             <TextBlock Text="{Binding Form.IpRepKeyStatus}" Style="{StaticResource RowHint}"/>
                         </StackPanel>
-                        <TextBlock Grid.Row="2" Text="阈值 / 缓存时长" Style="{StaticResource FieldLabel}"/>
+                        <TextBlock Grid.Row="2" Text="风险分阈值" Style="{StaticResource FieldLabel}"/>
                         <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal">
                             <ui:TextBox Width="90" Text="{Binding Form.IpRepThreshold, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="风险分阈值"/>
-                            <TextBlock Text="风险分阈值（0–100）" Style="{StaticResource FieldLabel}" Margin="8,0,24,0"/>
-                            <ui:TextBox Width="76" Text="{Binding Form.IpRepCacheHours, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="缓存小时数"/>
-                            <TextBlock Text="小时（1–2160）" Style="{StaticResource FieldLabel}" Margin="8,0,0,0"/>
+                            <TextBlock Text="0–100，达到时显示警告" Style="{StaticResource FieldLabel}" Margin="8,0,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Margin="0,12,0,0">
                             <CheckBox IsChecked="{Binding Form.IpRepCrossValidate}" Content="默认 IPQuery 同时向 ProxyCheck、IPLocate 查询出口 IP"/>

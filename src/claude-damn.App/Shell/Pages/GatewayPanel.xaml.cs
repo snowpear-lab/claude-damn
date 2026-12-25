@@ -51,6 +51,10 @@ internal sealed record TelemetryView(string Status, Tone Tone, string Source, Fl
     // Rule-based proxies don't report what they refused.
     public BlockedView? Blocked { get; init; }
     public bool HasBlocked => Blocked != null;
+    /// <summary>Without a sample every number is a dash, so the panel shrinks to its heading and the note.</summary>
+    public bool HasData => Metrics.Any(metric => metric.Value != "—");
+    public bool ShowBlocked => HasBlocked && HasData;
+    public string Heading => HasData ? Source : Note;
 
     internal static TelemetryView Compose(ClaudeDamnConfig config, ClaudeDamnReport? report, GatewayFlow? flow)
     {

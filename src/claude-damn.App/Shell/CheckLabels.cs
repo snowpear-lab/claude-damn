@@ -14,6 +14,8 @@ internal static class CheckLabels
         _ => "未验证"
     };
 
+    public static string Status(CheckResult check) => check.NotQueried ? "未检测" : Status(check.Status);
+
     public static Tone Tone(CheckStatus status) => status switch
     {
         CheckStatus.Ok => Shell.Tone.Ok,

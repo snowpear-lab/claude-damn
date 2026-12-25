@@ -49,7 +49,7 @@ public sealed partial class IpReputationService
 
     internal async Task<(IpReputationRecord? Record, string Error)> LookupAsync(
         string exitIp, IpReputationConfig config, DateTimeOffset nowUtc, CancellationToken cancellationToken,
-        bool deferCacheWrite, bool forceRefresh = false)
+        bool deferCacheWrite)
     {
         if (string.IsNullOrWhiteSpace(exitIp))
         {
@@ -63,41 +63,32 @@ public sealed partial class IpReputationService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var cacheKey = CacheKey(exitIp, config);
-        var cache = ReadCache();
-        cache.TryGetValue(cacheKey, out var cached);
-        if (!forceRefresh && cached is not null)
-        {
-            if (IsFresh(cached, config, nowUtc))
-            {
-                return (cached, string.Empty);
-            }
-        }
-
         var (fetched, failure) = config.UseBuiltInSources
             ? await CrossCheckAsync(exitIp, config, nowUtc, cancellationToken)
             : await FetchFromProviderAsync(exitIp, config.Url, config.Key, nowUtc, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (fetched is null)
         {
-            return (null, (forceRefresh ? "实时查询失败，" : cached is null ? "信誉查询失败，" : "信誉缓存已过期，刷新失败，") + failure);
+            return (null, "信誉查询失败，" + failure);
         }
 
         if (!deferCacheWrite)
         {
-            cache[cacheKey] = fetched;
-            WriteCache(cache);
+            StoreVerified(exitIp, config, fetched);
         }
         return (fetched, string.Empty);
     }
+
+    /// <summary>The last result for this exit, from the local file only.</summary>
+    internal IpReputationRecord? ReadFresh(string exitIp, IpReputationConfig config, DateTimeOffset now) =>
+        ReadCache().TryGetValue(CacheKey(exitIp, config), out var record) && record != null && IsFresh(record, config, now)
+            ? record : null;
 
     internal static bool IsFresh(IpReputationRecord record, IpReputationConfig config, DateTimeOffset now)
     {
         if (!HasReading(record) || record.Score is < 0 or > 100 || record.BlacklistCount is < 0) return false;
         var ttl = TimeSpan.FromHours(Math.Clamp(config.EffectiveCacheHours, 1, 2160));
         if (record.Drop?.Published is { } published && now - published > TimeSpan.FromDays(3)) return false;
-        if (record.Sources is { Count: < 3 } || record.Drop?.Error != null || record.Isc?.Error != null)
-            ttl = TimeSpan.FromMinutes(15);
         return now >= record.CheckedAt && now - record.CheckedAt < ttl;
     }
 

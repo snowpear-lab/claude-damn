@@ -10,7 +10,6 @@
     <SolidColorBrush x:Key="ShellDividerBrush" Color="{Binding [Divider], Source={StaticResource ShellPalette}}"/>
     <SolidColorBrush x:Key="ShellHoverBrush" Color="{Binding [Hover], Source={StaticResource ShellPalette}}"/>
     <SolidColorBrush x:Key="ShellSelectedBrush" Color="{Binding [Selected], Source={StaticResource ShellPalette}}"/>
-    <SolidColorBrush x:Key="ShellTrackBrush" Color="{Binding [Track], Source={StaticResource ShellPalette}}"/>
     <SolidColorBrush x:Key="ShellNavHoverBrush" Color="{Binding [NavHover], Source={StaticResource ShellPalette}}"/>
     <SolidColorBrush x:Key="ShellInsetBrush" Color="{Binding [Inset], Source={StaticResource ShellPalette}}"/>
     <SolidColorBrush x:Key="ShellTextBrush" Color="{Binding [Text], Source={StaticResource ShellPalette}}"/>
