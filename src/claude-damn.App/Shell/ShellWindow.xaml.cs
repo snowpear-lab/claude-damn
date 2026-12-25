@@ -187,13 +187,13 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
 
     internal AccountsViewModel Accounts => _accountsViewModel;
 
-    private string? PickSnapshotExport(string slot)
+    private string? PickSnapshotExport(string? slot)
     {
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
-            Title = UiText.Show($"导出账号 {slot} 加密快照"),
+            Title = UiText.Show(slot is null ? "备份当前账号" : $"导出账号 {slot} 加密快照"),
             Filter = UiText.Show("Claude 加密快照 (*.csnap)|*.csnap"),
-            FileName = $"claude-slot-{slot}-{DateTime.Now:yyyyMMdd}.csnap"
+            FileName = slot is null ? $"claude-backup-{DateTime.Now:yyyyMMdd-HHmm}.csnap" : $"claude-slot-{slot}-{DateTime.Now:yyyyMMdd}.csnap"
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }

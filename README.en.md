@@ -187,7 +187,7 @@ Both options go through the independent gateway. When the gateway is not running
 - **Four slots, A–D**: Each slot keeps its own sign-in and data. You can name the slots, and the names stay on this PC. Switching is refused while Claude is blocked or the environment check fails. A failed switch rolls back, and one cut short by a power loss is recovered.
 - **Clearing an archive**: Archives you no longer need can be cleared after a confirmation. This cannot be undone.
 - **Shared files**: Paths listed in `keep-in-workspace.txt` are shared by all accounts. Absolute paths, `..` traversal, and symlinks are rejected.
-- **Encrypted snapshots**: Export a slot to a password-protected `.csnap` file, or import one. The format is compatible with `claude-switcher`.
+- **Encrypted snapshots**: Back up any account, including the one in use, to a password-protected `.csnap` file, and import it into any empty slot. The format is compatible with `claude-switcher`.
 
 ### Tools
 

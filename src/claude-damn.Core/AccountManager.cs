@@ -24,13 +24,15 @@ public sealed class AccountSlotManager
     private readonly Func<bool>? _stopClaudeOverride;
     private readonly Func<bool>? _startClaudeOverride;
     private readonly Func<bool>? _stopCliOverride;
+    private readonly Func<bool>? _claudeOpenOverride;
 
     public AccountSlotManager(
         string? baseDir = null,
         string? claudeDataDir = null,
         Func<bool>? stopClaudeOverride = null,
         Func<bool>? startClaudeOverride = null,
-        Func<bool>? stopCliOverride = null)
+        Func<bool>? stopCliOverride = null,
+        Func<bool>? claudeOpenOverride = null)
     {
         _baseDir = baseDir ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -39,6 +41,7 @@ public sealed class AccountSlotManager
         _stopClaudeOverride = stopClaudeOverride;
         _startClaudeOverride = startClaudeOverride;
         _stopCliOverride = stopCliOverride;
+        _claudeOpenOverride = claudeOpenOverride;
     }
 
     private string ClaudeDataDir => _claudeDataDirOverride ?? ClaudeInstallDiscovery.Discover(forceRefresh: true).ActiveDataPath;
@@ -52,6 +55,8 @@ public sealed class AccountSlotManager
     private string JournalPath => Path.Combine(StagingRoot, "switch.json");
     // Older versions write it too: that folder is archived and only has to be deleted.
     private string CleanupPath => Path.Combine(StagingRoot, "cleanup.json");
+    // Unencrypted account data while a snapshot is made or read. What a cut-short run leaves here is removed by the next one.
+    private string SnapshotWorkPath => Path.Combine(StagingRoot, "snapshot");
     private string ArchivePath(string slot) => Path.Combine(AccountsRoot, slot);
 
     // A folder can only be renamed within its drive. Both paths stay on the one that holds Claude's data.
@@ -388,39 +393,135 @@ public sealed class AccountSlotManager
             return new AccountOperationResult(false, unsettled);
         }
 
+        // Its archive is older than the data in use.
+        if (string.Equals(GetCurrentSlot(), slot, StringComparison.Ordinal))
+        {
+            return new AccountOperationResult(false, $"账号 {slot} 正在使用中，请在账号管理页备份当前账号，或先切换到其他槽位再导出");
+        }
+
         var source = ArchivePath(slot);
         if (!Directory.Exists(source))
         {
             return new AccountOperationResult(false, $"账号 {slot} 没有已归档快照");
         }
 
-        if (string.Equals(GetCurrentSlot(), slot, StringComparison.Ordinal))
+        return (RefuseExport(destinationFile, password) ?? ClearSnapshotWork()) is { } refused
+            ? new AccountOperationResult(false, refused)
+            : WriteSnapshot(source, slot, destinationFile, password, $"账号 {slot} 已加密导出到 {Path.GetFullPath(destinationFile)}");
+    }
+
+    /// <summary>
+    /// Exports the account in use, also before it has a slot. Claude is closed only while its data is copied. The file is
+    /// made from that copy, which takes much longer.
+    /// </summary>
+    /// <param name="canLaunch">Whether Claude may be started again. Asked once its data is copied, and only if it was open.</param>
+    public AccountOperationResult BackupCurrent(string destinationFile, string password, Func<bool>? canLaunch = null) =>
+        RunSerialized(() => BackupCurrentCore(destinationFile, password, canLaunch));
+
+    private AccountOperationResult BackupCurrentCore(string destinationFile, string password, Func<bool>? canLaunch)
+    {
+        // Everything that can refuse the backup comes before Claude is closed.
+        if (RefuseExport(destinationFile, password) is { } refused)
         {
-            return new AccountOperationResult(false, $"账号 {slot} 正在使用中，请先切换到其他槽位完成归档后再导出");
+            return new AccountOperationResult(false, refused);
         }
 
-        if (string.IsNullOrWhiteSpace(destinationFile))
+        // An interrupted switch is settled if it can be. Until then, the data in place need not be the account's.
+        TryRecover(claudeClosed: false);
+        if (File.Exists(JournalPath))
         {
-            return new AccountOperationResult(false, "请指定快照导出文件路径");
+            return new AccountOperationResult(false, "上次切换账号还没有完成，请再切换一次账号，成功后再备份");
         }
 
-        var fullDest = Path.GetFullPath(destinationFile);
-        if (File.Exists(fullDest))
+        if (ClearSnapshotWork() is { } inUse)
         {
-            return new AccountOperationResult(false, "目标文件已存在，请换一个文件名");
+            return new AccountOperationResult(false, inUse);
         }
 
-        if (string.IsNullOrEmpty(password) || password.Length < 8)
-        {
-            return new AccountOperationResult(false, "快照密码至少需要 8 位");
-        }
-
-        var tempZip = Path.Combine(Path.GetTempPath(), $"cdg-export-{Guid.NewGuid():N}.zip");
+        var data = ClaudeDataDir;
         try
         {
-            EncryptedSnapshotService.CreateNormalizedZip(source, tempZip, slot);
-            EncryptedSnapshotService.ProtectFile(tempZip, fullDest, password);
-            return new AccountOperationResult(true, $"账号 {slot} 已加密导出到 {fullDest}");
+            if (!Directory.Exists(data) || !Directory.EnumerateFileSystemEntries(data).Any())
+            {
+                return new AccountOperationResult(false, "没有找到正在使用的 Claude 数据，没有可以备份的内容");
+            }
+
+            if (EncryptedSnapshotService.TooLarge(data) is { } tooLarge)
+            {
+                return new AccountOperationResult(false, tooLarge);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Claude is still changing its files. The copy is measured again.
+        }
+
+        if (!StopClaudeGracefully(out var wasOpen))
+        {
+            return new AccountOperationResult(false, "Claude 未能退出，请手动关闭 Claude 后重试");
+        }
+
+        var copy = Path.Combine(SnapshotWorkPath, "data");
+        var failure = string.Empty;
+        try
+        {
+            CopyDirectory(data, copy, durable: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            failure = $"复制 Claude 数据失败，没有备份（{ex.Message}）";
+        }
+
+        var reopened = string.Empty;
+        // Opened by the user in the meantime, it was writing to the files that were copied.
+        if (ClaudeOpen()) failure = "复制数据时 Claude 又被打开，没有备份，请重试";
+        else if (wasOpen) reopened = canLaunch?.Invoke() != false && StartClaude() ? "。已重新打开 Claude" : "。Claude 已关闭，请从首页安全启动";
+        if (failure.Length > 0)
+        {
+            TryDeleteDirectory(SnapshotWorkPath);
+            return new AccountOperationResult(false, failure + reopened);
+        }
+
+        var slot = GetCurrentSlot() is { Length: > 0 } current ? current : FreeSlot() ?? Slots[0];
+        var result = WriteSnapshot(copy, slot, destinationFile, password, $"当前账号已备份到 {Path.GetFullPath(destinationFile)}");
+        return result with { Message = result.Message + reopened };
+    }
+
+    /// <summary>Why no snapshot can be written there with this password, or null.</summary>
+    private static string? RefuseExport(string destinationFile, string password) =>
+        string.IsNullOrWhiteSpace(destinationFile) ? "请指定快照导出文件路径"
+        : File.Exists(Path.GetFullPath(destinationFile)) ? "目标文件已存在，请换一个文件名"
+        : string.IsNullOrEmpty(password) || password.Length < 8 ? "快照密码至少需要 8 位" : null;
+
+    /// <summary>Why the work folder cannot be used, or null. Files left from another account must not get into this one's.</summary>
+    private string? ClearSnapshotWork()
+    {
+        try
+        {
+            DeleteDirectory(SnapshotWorkPath);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"上次导出或导入留下的临时文件被占用，请稍后重试（{ex.Message}）";
+        }
+    }
+
+    private AccountOperationResult WriteSnapshot(string source, string slot, string destinationFile, string password, string done)
+    {
+        var fullDest = Path.GetFullPath(destinationFile);
+        var zip = Path.Combine(SnapshotWorkPath, "snapshot.zip");
+        try
+        {
+            if (EncryptedSnapshotService.TooLarge(source) is { } tooLarge)
+            {
+                return new AccountOperationResult(false, tooLarge);
+            }
+
+            Directory.CreateDirectory(SnapshotWorkPath);
+            EncryptedSnapshotService.CreateNormalizedZip(source, zip, slot);
+            EncryptedSnapshotService.ProtectFile(zip, fullDest, password);
+            return new AccountOperationResult(true, done);
         }
         catch (Exception ex)
         {
@@ -429,7 +530,7 @@ public sealed class AccountSlotManager
         }
         finally
         {
-            try { File.Delete(tempZip); } catch { }
+            TryDeleteDirectory(SnapshotWorkPath);
         }
     }
 
@@ -483,26 +584,32 @@ public sealed class AccountSlotManager
             }
         }
 
-        var tempZip = Path.Combine(Path.GetTempPath(), $"cdg-import-{Guid.NewGuid():N}.zip");
-        var extractDir = Path.Combine(Path.GetTempPath(), $"cdg-extract-{Guid.NewGuid():N}");
+        if (ClearSnapshotWork() is { } inUse)
+        {
+            return new AccountOperationResult(false, inUse);
+        }
+
+        var zip = Path.Combine(SnapshotWorkPath, "snapshot.zip");
+        var extracted = Path.Combine(SnapshotWorkPath, "data");
         var ownsStage = false;
         try
         {
-            if (!EncryptedSnapshotService.UnprotectFile(sourceFile, tempZip, password))
+            Directory.CreateDirectory(SnapshotWorkPath);
+            if (!EncryptedSnapshotService.UnprotectFile(sourceFile, zip, password))
             {
                 return new AccountOperationResult(false, "密码错误或快照文件已被篡改/损坏");
             }
 
-            EncryptedSnapshotService.ValidateSnapshotArchive(tempZip, targetSlot);
-            Directory.CreateDirectory(extractDir);
-            EncryptedSnapshotService.ExtractSnapshotArchive(tempZip, extractDir);
+            var origin = EncryptedSnapshotService.ValidateSnapshotArchive(zip);
+            EncryptedSnapshotService.ExtractSnapshotArchive(zip, extracted);
 
             Directory.CreateDirectory(AccountsRoot);
             ownsStage = true;
-            CopyDirectory(extractDir, stage);
+            CopyDirectory(extracted, stage);
             Directory.Move(stage, destination);
             ownsStage = false;
-            return new AccountOperationResult(true, $"已成功导入加密快照到槽位 {targetSlot}（切换时生效）");
+            return new AccountOperationResult(true, $"已成功导入加密快照到槽位 {targetSlot}（切换时生效）" +
+                (origin == targetSlot ? string.Empty : $"。快照导出时在槽位 {origin}"));
         }
         catch (Exception ex)
         {
@@ -515,8 +622,7 @@ public sealed class AccountSlotManager
         }
         finally
         {
-            try { File.Delete(tempZip); } catch { }
-            TryDeleteDirectory(extractDir);
+            TryDeleteDirectory(SnapshotWorkPath);
         }
     }
 
@@ -618,15 +724,24 @@ public sealed class AccountSlotManager
     /// Puts back the data of a switch that was cut short, so that Claude does not start without it. Fails only while
     /// that data is still missing. The message is empty when there is nothing to tell.
     /// </summary>
-    public AccountOperationResult RecoverInterrupted() => !SwitchUnfinished
-        ? new AccountOperationResult(true, string.Empty)
-        : RunSerialized(() =>
+    public AccountOperationResult RecoverInterrupted()
+    {
+        var nothing = new AccountOperationResult(true, string.Empty);
+        if (!SwitchUnfinished)
+        {
+            // Claude need not wait for this. If the lock is taken, the folder is in use right now.
+            if (Directory.Exists(SnapshotWorkPath)) RunSerialized(() => { TryDeleteDirectory(SnapshotWorkPath); return nothing; });
+            return nothing;
+        }
+
+        return RunSerialized(() =>
         {
             var recovery = TryRecover(claudeClosed: false);
             if (recovery.Success) return new AccountOperationResult(true, recovery.Note);
             // Anything else that is left can wait for the next switch.
-            return DataInPlace() ? new AccountOperationResult(true, string.Empty) : new AccountOperationResult(false, recovery.Note);
+            return DataInPlace() ? nothing : new AccountOperationResult(false, recovery.Note);
         });
+    }
 
     private bool DataInPlace()
     {
@@ -664,6 +779,7 @@ public sealed class AccountSlotManager
     {
         // Older versions parked copies of the shared files here, and refused every switch while the folder existed.
         TryDeleteDirectory(Path.Combine(_baseDir, "keep-stage"));
+        TryDeleteDirectory(SnapshotWorkPath);
         RepairArchives();
 
         var current = Retry(() => ReadCurrentSlot());
@@ -772,8 +888,8 @@ public sealed class AccountSlotManager
     public string? FreeSlot(params string[] reserved)
     {
         var free = Slots.Where(slot => !reserved.Contains(slot) && !Directory.Exists(ArchivePath(slot))).ToArray();
-        // The first account becomes A. Next to imported ones it goes to the end: a snapshot fits only the slot it came
-        // from, and more of them may follow.
+        // The first account becomes A. Next to imported ones it goes to the end, out of the way of those that may follow:
+        // they are usually put back into the slot they came from.
         return free.Length == Slots.Count ? free[0] : free.LastOrDefault();
     }
 
@@ -947,12 +1063,15 @@ public sealed class AccountSlotManager
         return WindowsProcessInspector.FindCliBlockingSwitch().Count == 0;
     }
 
+    private bool ClaudeOpen() => _claudeOpenOverride?.Invoke() ??
+        (_stopClaudeOverride is null && new WindowsProcessInspector().FindClaudeProcessTree().Count > 0);
+
     private bool StopClaudeGracefully(out bool wasOpen)
     {
-        wasOpen = true;
+        wasOpen = _claudeOpenOverride?.Invoke() ?? true;
         if (_stopClaudeOverride is not null)
         {
-            return _stopClaudeOverride();
+            return !wasOpen || _stopClaudeOverride();
         }
 
         var inspector = new WindowsProcessInspector();
@@ -1023,7 +1142,7 @@ public sealed class AccountSlotManager
         RecurseSubdirectories = true, IgnoreInaccessible = false, AttributesToSkip = FileAttributes.ReparsePoint
     };
 
-    private static void CopyDirectory(string sourceDir, string destDir)
+    private static void CopyDirectory(string sourceDir, string destDir, bool durable = true)
     {
         Directory.CreateDirectory(destDir);
         foreach (var dir in Directory.EnumerateDirectories(sourceDir, "*", WithoutLinks))
@@ -1033,16 +1152,17 @@ public sealed class AccountSlotManager
 
         foreach (var file in Directory.EnumerateFiles(sourceDir, "*", WithoutLinks))
         {
-            CopyFile(file, Path.Combine(destDir, Path.GetRelativePath(sourceDir, file)));
+            CopyFile(file, Path.Combine(destDir, Path.GetRelativePath(sourceDir, file)), durable);
         }
     }
 
     // Waits for the disk. A copy that a power cut leaves empty would otherwise replace the good archive one switch later.
-    private static void CopyFile(string source, string destination)
+    private static void CopyFile(string source, string destination, bool durable = true)
     {
         // Windows neither overwrites nor flushes a read-only file.
         if (File.Exists(destination)) File.SetAttributes(destination, FileAttributes.Normal);
-        File.Copy(source, destination, overwrite: true);
+        Retry(() => File.Copy(source, destination, overwrite: true));
+        if (!durable) return;
         var attributes = File.GetAttributes(destination);
         var readOnly = attributes.HasFlag(FileAttributes.ReadOnly);
         if (readOnly) File.SetAttributes(destination, attributes & ~FileAttributes.ReadOnly);

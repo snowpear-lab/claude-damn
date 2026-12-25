@@ -138,7 +138,7 @@
                     <Border Style="{StaticResource ShellCard}" Padding="20,18">
                         <StackPanel>
                             <TextBlock Style="{StaticResource ShellCaption}" TextWrapping="Wrap" LineHeight="18"
-                                       Text="把槽位导出成 .csnap 文件，带到其他电脑导入。导出只限已归档、未在使用的槽位，导入只能写入空槽位。格式与 claude-switcher 互通。"/>
+                                       Text="把账号加密保存成 .csnap 文件，用来备份或带到其他电脑。快照可以导入任意空槽位。换电脑或重装系统后，通常需要重新登录。格式与 claude-switcher 互通。"/>
 
                             <TextBlock Text="槽位" Style="{StaticResource ShellMutedText}" Margin="0,16,0,6"/>
                             <Border Style="{StaticResource ShellSegmentTrack}" HorizontalAlignment="Left">
@@ -165,20 +165,20 @@
 
                             <TextBlock Text="{Binding SnapshotHint}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap" Margin="0,10,0,0"/>
 
-                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-                                <Button Style="{StaticResource ShellSecondaryButton}" Command="{Binding ExportSnapshotCommand}" Margin="0,0,10,0">
+                            <WrapPanel Margin="0,14,0,-8">
+                                <Button Style="{StaticResource ShellSecondaryButton}" Command="{Binding ExportSnapshotCommand}" Margin="0,0,10,8">
                                     <StackPanel Orientation="Horizontal">
                                         <ui:SymbolIcon Symbol="ArrowExportUp20" FontSize="15" Margin="0,0,6,0"/>
-                                        <TextBlock Text="导出快照…"/>
+                                        <TextBlock Text="{Binding ExportText}"/>
                                     </StackPanel>
                                 </Button>
-                                <Button Style="{StaticResource ShellSecondaryButton}" Command="{Binding ImportSnapshotCommand}">
+                                <Button Style="{StaticResource ShellSecondaryButton}" Command="{Binding ImportSnapshotCommand}" Margin="0,0,0,8">
                                     <StackPanel Orientation="Horizontal">
                                         <ui:SymbolIcon Symbol="ArrowImport20" FontSize="15" Margin="0,0,6,0"/>
                                         <TextBlock Text="导入快照…"/>
                                     </StackPanel>
                                 </Button>
-                            </StackPanel>
+                            </WrapPanel>
                         </StackPanel>
                     </Border>
                 </StackPanel>

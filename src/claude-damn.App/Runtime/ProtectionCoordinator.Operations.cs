@@ -1202,6 +1202,39 @@ internal sealed partial class ProtectionCoordinator
         return outcome;
     }
 
+    /// <summary>
+    /// Exports the account in use. An open Claude is closed while its data is copied, then started again. Null when not started.
+    /// </summary>
+    public async Task<AccountOperationResult?> BackupCurrentAsync(string fileName, string password)
+    {
+        AccountOperationResult? outcome = null;
+        await RunExclusiveAsync("正在备份当前账号…", async () =>
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                outcome = await Task.Run(() => _accountManager.BackupCurrent(fileName, password, MayReopenClaude));
+            }
+            catch (Exception ex)
+            {
+                outcome = new AccountOperationResult(false, $"备份异常：{ex.Message}");
+            }
+            _logger.LogAction("backup-account", outcome.Success ? "ok" : "fail", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+        });
+        return outcome;
+    }
+
+    // Copying the data can outlast what a check from before proves, so there is a new one, with the rules of a safe launch.
+    // Called from the thread of the backup.
+    private bool MayReopenClaude() => _dispatcher.Invoke(async () =>
+    {
+        var version = _networkChanges.Version;
+        var report = await RunCheckAsync(_lastReport is null || _fullCheckPending);
+        return ProtectionPolicyEvaluator.EvaluateLaunchGate(report, _blocked, _ignoreWebRtc).Allowed &&
+            NetworkCurrent(version) && _configStore.IsCurrent(_configFingerprint) &&
+            ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow);
+    }).GetAwaiter().GetResult();
+
     public async Task<AccountOperationResult?> ExportSnapshotAsync(string slot, string fileName, string password)
     {
         AccountOperationResult? outcome = null;

@@ -59,7 +59,7 @@ public static class EncryptedSnapshotService
             {
                 output.Position = 40;
                 output.Write(mac);
-                output.Flush();
+                output.Flush(flushToDisk: true);
             }
         }
         finally
@@ -182,7 +182,8 @@ public static class EncryptedSnapshotService
         metaStream.Write(metaBytes);
     }
 
-    public static void ValidateSnapshotArchive(string zipPath, string expectedSlot)
+    /// <summary>Checks an unpacked snapshot file and returns the slot it was exported from. It may go into any other one.</summary>
+    public static string ValidateSnapshotArchive(string zipPath)
     {
         using var stream = File.OpenRead(zipPath);
         using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
@@ -235,20 +236,29 @@ public static class EncryptedSnapshotService
         var format = root.TryGetProperty("format", out var f) ? f.GetString() : null;
         var version = root.TryGetProperty("version", out var v) && v.TryGetInt32(out var ver) ? ver : 0;
         var account = root.TryGetProperty("account", out var a) ? a.GetString() : null;
-        if (format != "claude-switcher-snapshot" || version != 1)
+        if (format != "claude-switcher-snapshot" || version != 1 || account is null || !Regex.IsMatch(account, "^[A-D]$"))
         {
             throw new InvalidDataException("快照格式不受支持");
         }
 
-        if (string.IsNullOrEmpty(account) || !Regex.IsMatch(account, "^[A-D]$") ||
-            !string.Equals(account, expectedSlot, StringComparison.Ordinal))
-        {
-            throw new InvalidDataException($"快照账号槽位不匹配（快照为 {account ?? "未知"}，目标为 {expectedSlot}）");
-        }
+        return account;
     }
 
     private const int MaxArchiveEntries = 100_000;
     private const long MaxUncompressedBytes = 4L * 1024 * 1024 * 1024; // 4 GiB
+
+    /// <summary>Why a snapshot of this folder could not be imported again, or null.</summary>
+    internal static string? TooLarge(string folder, int maxEntries = MaxArchiveEntries, long maxBytes = MaxUncompressedBytes)
+    {
+        var (entries, bytes) = (1, 0L); // The metadata is an entry too.
+        foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos("*", AccountSlotManager.WithoutLinks))
+        {
+            entries++;
+            if (entry is FileInfo file) bytes += file.Length;
+        }
+
+        return entries > maxEntries || bytes > maxBytes ? "数据超过快照上限（4 GB 或 10 万个文件），导出后将无法导入" : null;
+    }
 
     public static void ExtractSnapshotArchive(string zipPath, string destinationDir)
     {

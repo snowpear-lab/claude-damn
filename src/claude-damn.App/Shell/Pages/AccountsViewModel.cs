@@ -90,14 +90,15 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
 
     private readonly ProtectionCoordinator _coordinator;
     private readonly Func<string, string, string, bool> _confirm;
-    private readonly Func<string, string?> _pickExportFile;
+    private readonly Func<string?, string?> _pickExportFile;
     private readonly Func<string, string?> _pickImportFile;
     private string _savedKeepPaths = string.Empty;
     private bool _working;
 
     /// <param name="confirm">Asks with a title, a text and the label of the button that agrees.</param>
+    /// <param name="pickExportFile">Chooses the file for a slot, or for the account in use when the slot is null.</param>
     public AccountsViewModel(ProtectionCoordinator coordinator, Func<string, string, string, bool> confirm,
-        Func<string, string?> pickExportFile, Func<string, string?> pickImportFile)
+        Func<string?, string?> pickExportFile, Func<string, string?> pickImportFile)
     {
         _coordinator = coordinator;
         _confirm = confirm;
@@ -107,6 +108,8 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
         coordinator.State.PropertyChanged += State_PropertyChanged;
         LoadKeepPaths();
         Refresh();
+        // Either one offers the backup of the account in use.
+        if ((Slots.FirstOrDefault(card => card.IsCurrent) ?? Slots.FirstOrDefault(card => !card.HasArchive)) is { } backup) SnapshotSlot = backup.Slot;
     }
 
     public IReadOnlyList<SlotCard> Slots { get; }
@@ -127,7 +130,7 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
     // ------------------------------------------------------------ snapshots
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(SnapshotCard), nameof(SnapshotHint), nameof(CanExport), nameof(CanImport))]
+    [NotifyPropertyChangedFor(nameof(SnapshotCard), nameof(SnapshotHint), nameof(ExportText), nameof(CanExport), nameof(CanImport))]
     [NotifyCanExecuteChangedFor(nameof(ExportSnapshotCommand), nameof(ImportSnapshotCommand))]
     private string _snapshotSlot = "A";
 
@@ -144,24 +147,37 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
 
     public SlotCard SnapshotCard => Slots.First(card => card.Slot == SnapshotSlot);
 
-    /// <summary>Export needs an archived slot that is not in use; import needs an empty slot.</summary>
+    /// <summary>The account in use has no slot before the first switch. Until then an empty slot offers its backup.</summary>
+    private bool ExportsCurrent => SnapshotCard.IsCurrent || !SnapshotCard.HasArchive && Slots.All(card => !card.IsCurrent);
+
+    public string ExportText => ExportsCurrent ? "备份当前账号…" : "导出快照…";
+
+    /// <summary>Any slot with data can be exported; import needs an empty slot.</summary>
     public string SnapshotHint
     {
         get
         {
             var card = SnapshotCard;
-            if (card.IsCurrent) return $"槽位 {card.Label} 正在使用中。请先切换到其他槽位再导出。导入只能写入空槽位。";
+            var ready = Password.Length >= MinimumPasswordLength;
+            if (card.IsCurrent)
+                return ready
+                    ? $"槽位 {card.Label} 正在使用中，可以备份。备份时会短暂关闭 Claude。"
+                    : $"槽位 {card.Label} 正在使用中。输入至少 {MinimumPasswordLength} 位密码后可以备份。";
             if (card.HasArchive)
-                return Password.Length >= MinimumPasswordLength
+                return ready
                     ? $"槽位 {card.Label} 已归档，可以导出。"
                     : $"槽位 {card.Label} 已归档。输入至少 {MinimumPasswordLength} 位密码后可以导出。";
-            return Password.Length > 0
+            var import = Password.Length > 0
                 ? $"槽位 {card.Label} 为空，可以从 .csnap 导入。"
                 : $"槽位 {card.Label} 为空。输入快照的密码后可以导入。";
+            if (!ExportsCurrent) return import;
+            return import + (ready
+                ? "正在使用的账号还没有槽位，可以直接备份。备份时会短暂关闭 Claude。"
+                : $"正在使用的账号还没有槽位，设置至少 {MinimumPasswordLength} 位密码后可以直接备份。");
         }
     }
 
-    public bool CanExport => Idle && SnapshotCard is { IsCurrent: false, HasArchive: true } && Password.Length >= MinimumPasswordLength;
+    public bool CanExport => Idle && (ExportsCurrent || SnapshotCard.HasArchive) && Password.Length >= MinimumPasswordLength;
 
     public bool CanImport => Idle && SnapshotCard is { IsCurrent: false, HasArchive: false } && Password.Length > 0;
 
@@ -203,6 +219,7 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
         }
 
         OnPropertyChanged(nameof(SnapshotHint));
+        OnPropertyChanged(nameof(ExportText));
         OnPropertyChanged(nameof(CanExport));
         OnPropertyChanged(nameof(CanImport));
         ExportSnapshotCommand.NotifyCanExecuteChanged();
@@ -328,14 +345,22 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var file = _pickExportFile(slot);
+        var backup = ExportsCurrent;
+        var file = _pickExportFile(backup ? null : slot);
         if (file is null || !Idle) return;
-        Show($"正在加密导出槽位 {slot}…", Tone.Neutral);
+        if (backup && !_confirm("备份当前账号",
+                "会短暂关闭 Claude，复制好数据并通过检查后重新打开，然后继续加密。请先保存 Claude 里正在进行的工作。\n" +
+                "备份包含登录和本机数据。请记住密码，忘记后无法恢复。", "关闭并备份"))
+            return;
+
+        Show(backup ? "正在备份当前账号…" : $"正在加密导出槽位 {slot}…", Tone.Neutral);
         try
         {
             AccountOperationResult? result = null;
-            await WorkAsync(async () => result = await _coordinator.ExportSnapshotAsync(slot, file, password));
-            if (result is not null) Show(result);
+            await WorkAsync(async () => result = backup
+                ? await _coordinator.BackupCurrentAsync(file, password)
+                : await _coordinator.ExportSnapshotAsync(slot, file, password));
+            Show(result ?? new(false, "正在进行其他操作，没有导出，请稍后重试"));
         }
         finally
         {
@@ -361,7 +386,7 @@ internal sealed partial class AccountsViewModel : ObservableObject, IDisposable
         {
             AccountOperationResult? result = null;
             await WorkAsync(async () => result = await _coordinator.ImportSnapshotAsync(slot, file, password));
-            if (result is not null) Show(result);
+            Show(result ?? new(false, "正在进行其他操作，没有导入，请稍后重试"));
         }
         finally
         {
