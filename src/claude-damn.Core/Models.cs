@@ -520,6 +520,8 @@ public sealed record ClaudeDamnConfig(
     bool DisableCliTelemetry = false,
     bool GatewayT3Only = false,
     bool GatewayBrowserEnabled = false,
+    // The list begins by itself with the first verified exit, but only once: switching it off stays the user's choice.
+    bool ExitIpAllowlistStarted = false,
     // Set for a portable Clash client, whose settings are not in the user profile.
     string? ClashFolder = null)
 {

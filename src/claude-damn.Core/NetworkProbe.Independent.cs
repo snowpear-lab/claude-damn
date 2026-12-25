@@ -132,9 +132,12 @@ public sealed partial class WindowsEnvironmentProbe
             // for the paused session, once, and never trusts the previous exit.
             var session = health.Session;
             reply = await send("gateway-recheck", token);
+            const string changed = "网关复核期间会话已改变";
             if (!reply.TryGetProperty("health", out var updated) ||
-                updated.Deserialize<GatewayHealth>() is not { } verified || verified.Session != session)
-                return new(false, "网关复核期间会话已改变");
+                updated.Deserialize<GatewayHealth>() is not { } verified) return new(false, changed);
+            // Clash was switched again meanwhile. The next poll reads the new session from the start.
+            if (verified.Ready && verified.Session != session)
+                return new(false, changed, CheckedAt: verified.CheckedAt) { Recoverable = true };
             health = verified;
         }
         if (!health.Ready) return health;

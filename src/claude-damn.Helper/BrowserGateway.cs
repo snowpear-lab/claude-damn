@@ -5,6 +5,13 @@ using ClaudeDamn.Core;
 
 namespace ClaudeDamn.Helper;
 
+/// <param name="Session">Ends when forwarding is paused.</param>
+/// <param name="Cut">Ends when Claude Desktop is blocked.</param>
+internal readonly record struct BrowserPermit(CancellationToken Session, CancellationToken Cut)
+{
+    public bool Ended => Session.IsCancellationRequested || Cut.IsCancellationRequested;
+}
+
 /// <summary>
 /// Entrance for browsers: HTTPS to the sites <c>classify</c> accepts, over the same upstream.
 /// It forwards only while the main gateway does. A failure here ends that connection alone, so nothing a
@@ -16,7 +23,7 @@ internal sealed class BrowserGateway : IDisposable
     private readonly GatewayUpstream _upstream;
     private readonly GatewayRouteCheck? _checkRoute;
     private readonly Func<string, BrowserHost> _classify;
-    private readonly Func<CancellationToken?> _permit;
+    private readonly Func<BrowserHost, BrowserPermit?> _permit;
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(256);
     private readonly object _gate = new();
@@ -25,9 +32,9 @@ internal sealed class BrowserGateway : IDisposable
     private long _connected, _refused;
     private string _failure = "";
 
-    /// <param name="permit">The running session, or null while forwarding is paused.</param>
+    /// <param name="permit">Null while this kind of host is not forwarded.</param>
     internal BrowserGateway(GatewayUpstream upstream, GatewayRouteCheck? checkRoute, Func<string, BrowserHost> classify,
-        Func<CancellationToken?> permit, int port)
+        Func<BrowserHost, BrowserPermit?> permit, int port)
     {
         _upstream = upstream;
         _checkRoute = checkRoute;
@@ -100,20 +107,20 @@ internal sealed class BrowserGateway : IDisposable
             await Reply("403 Forbidden");
             return;
         }
-        if (_permit() is not { } session)
+        if (_permit(kind) is not { } permit)
         {
             lock (_gate) _refused++;
             await Reply("503 Service Unavailable");
             return;
         }
-        await RelayAsync(front, pending, host, kind, session, Reply);
+        await RelayAsync(front, pending, host, kind, permit, Reply);
     }
 
     private async Task RelayAsync(NetworkStream front, ReadOnlyMemory<byte> pending, string host, BrowserHost kind,
-        CancellationToken session, Func<string, Task> reply)
+        BrowserPermit permit, Func<string, Task> reply)
     {
         using var remote = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
-        using var stream = CancellationTokenSource.CreateLinkedTokenSource(session, _stop.Token);
+        using var stream = CancellationTokenSource.CreateLinkedTokenSource(permit.Session, permit.Cut, _stop.Token);
         stream.CancelAfter(TimeSpan.FromSeconds(12));
         var token = stream.Token;
         // Shared hosts follow the user's own Clash rules. Refusing them here would break other websites.
@@ -137,7 +144,7 @@ internal sealed class BrowserGateway : IDisposable
             }
             catch (Exception error)
             {
-                if (session.IsCancellationRequested || _stop.IsCancellationRequested) return;
+                if (permit.Ended || _stop.IsCancellationRequested) return;
                 lock (_gate)
                 {
                     _refused++;
@@ -184,7 +191,7 @@ internal sealed class BrowserGateway : IDisposable
             catch (Exception error)
             {
                 if (send.Exception?.InnerException is GatewayRouteException route)
-                    lock (_gate) _failure = route.Message.Replace("已暂停转发", "已断开该连接");
+                    lock (_gate) _failure = route.Message.Replace("已暂停转发", "已断开该连接").Replace("已拒绝该连接", "已断开该连接");
                 else if (error is not (OperationCanceledException or IOException or SocketException)) throw;
             }
         }

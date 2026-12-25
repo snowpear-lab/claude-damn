@@ -264,7 +264,7 @@
                                              AutomationProperties.Name="启用出口 IP 白名单"/>
                             <StackPanel>
                                 <TextBlock Text="出口 IP 白名单" Style="{StaticResource RowTitle}"/>
-                                <TextBlock Text="开启后，名单外的出口会阻止 Claude 联网。期望国家和固定 IP 仍须匹配。允许多个出口时，请留空上方的期望出口 IP。"
+                                <TextBlock Text="名单外的出口会阻止 Claude 联网。独立网关第一次通过检查时会自动开启并记下当时的出口，以后出口变化需在首页确认才恢复。关闭后，符合期望国家的新出口会直接放行。允许多个出口时，请留空上方的期望出口 IP。"
                                            Style="{StaticResource RowHint}"/>
                             </StackPanel>
                         </DockPanel>

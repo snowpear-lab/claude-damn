@@ -129,6 +129,7 @@ public sealed class BrowserRoute(ISystemProxy system)
             ? "独立网关未运行，浏览器暂时打不开 Claude 网页。" : "独立网关启动后自动接入。",
         _ when flow.Browser == null => UpdateHelper,
         _ when !flow.Browser.Listening => flow.Browser.Error.Length > 0 ? flow.Browser.Error : "正在打开浏览器入口…",
+        _ when flow.DesktopBlocked => "Claude 桌面版已阻断，浏览器也一并断开 Claude 网页。解除阻断后恢复。",
         _ when flow.Health is not { Ready: true } => "网关暂停转发，浏览器暂时打不开 Claude 网页。",
         BrowserRouteState.Waiting => "正在写入 Windows 代理脚本…",
         _ => $"{flow.Browser.Active} 条连接 · 只转发 Claude 相关域名，其他网站照常访问" +

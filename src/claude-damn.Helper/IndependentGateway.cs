@@ -69,6 +69,7 @@ internal sealed class IndependentGateway : IDisposable
     private readonly GatewayRouteCheck? _checkRoute, _checkBrowser;
     // Set when the upstream is not Clash. It then takes the place of both checks.
     private readonly LocalProxyGuard? _local;
+    private readonly GatewayLine _line;
     private GatewayHealth _health;
     internal Func<ClaudeDamnConfig>? ReadExitPolicy { get; init; }
     // Without a port the entrance is left out.
@@ -100,7 +101,7 @@ internal sealed class IndependentGateway : IDisposable
 
     internal IndependentGateway(GatewayProfile upstream, Func<IPEndPoint, ClientKind> authorize, int port,
         Func<CancellationToken, Task<GatewayHealth>>? testProbe = null, GatewayRouteCheck? checkRoute = null,
-        LocalProxyGuard? local = null)
+        LocalProxyGuard? local = null, GatewayLine? line = null)
     {
         _upstream = upstream;
         _authorize = authorize;
@@ -108,7 +109,8 @@ internal sealed class IndependentGateway : IDisposable
         if (testProbe == null) ReadExitPolicy = new ClaudeDamnConfigStore().Load;
         _local = upstream.ExitOnly ? local ?? new(upstream.Port) : null;
         if (_local != null) checkRoute ??= _local.CheckAsync;
-        GatewayRouteCheck? Guard() => checkRoute ?? (testProbe == null ? ClashInspector.GatewayGuard(upstream) : null);
+        _line = line ?? new();
+        GatewayRouteCheck? Guard() => checkRoute ?? (testProbe == null ? ClashInspector.GatewayGuard(upstream, _line) : null);
         _checkRoute = Guard();
         _checkBrowser = Guard();
         _health = new(false, "正在验证上游出口", Session: _session);
@@ -310,7 +312,13 @@ internal sealed class IndependentGateway : IDisposable
         if (!Verified()) return new(false, "独立网关的 WFP 绑定未通过复核");
         lock (_events) if (current.Session != _session) return HealthSnapshot();
         using var proxy = _upstream.CreateProbeClient(_checkRoute);
-        var (ip, country) = await ReadExitAsync(proxy, _local == null ? "www.cloudflare.com" : GatewayDomainProbe.Host, token);
+        string ip, country;
+        try { (ip, country) = await ReadExitAsync(proxy, _local == null ? ClashInspector.ExitHost : GatewayDomainProbe.Host, token); }
+        catch (GatewayRouteException ex) when (ex.Fault == RouteFault.OtherNode)
+        {
+            // The rules send the usual host elsewhere. Only the exit of Claude's own node counts.
+            (ip, country) = await ReadExitAsync(proxy, GatewayDomainProbe.Host, token);
+        }
         // Unreadable rules may send Claude's domains to different exits.
         var other = _local != null && !(heartbeat && current.Ready)
             ? await ReadExitAsync(proxy, "api.anthropic.com", token) : (ip, country);
@@ -409,28 +417,33 @@ internal sealed class IndependentGateway : IDisposable
             {
                 FollowEntrances();
                 Guid session;
+                bool forwarding;
                 lock (_events)
                 {
-                    if (_traffic == null) continue;
+                    forwarding = _traffic != null;
+                    // A refused exit ends as soon as another node is selected.
+                    if (!forwarding && _health.Ip.Length == 0) continue;
                     session = _session;
                 }
                 // Private upstreams have no local Clash controller, but still enforce the exit policy.
-                if (!RevalidateExit() || _checkRoute == null) continue;
+                if (forwarding && !RevalidateExit() || _checkRoute == null) continue;
                 try { await _checkRoute(GatewayDomainProbe.Host, token); }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
-                    BlockRoute(session, ex);
+                    if (forwarding || ex is GatewayRouteException { Fault: RouteFault.Moved }) BlockRoute(session, ex);
                 }
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    /// <summary>The running session, or null while forwarding is paused.</summary>
-    private CancellationToken? Permit()
+    // Claude's web pages use the same account as Claude Desktop, so they are cut together with it.
+    private BrowserPermit? Permit(BrowserHost host)
     {
         if (!RevalidateExit()) return null;
-        lock (_events) return _traffic?.Token;
+        lock (_events)
+            return _traffic is not { } session || host == BrowserHost.Claude && _desktopBlocked ? null
+                : new(session.Token, host == BrowserHost.Claude ? _desktopTraffic.Token : default);
     }
 
     // Also while forwarding is paused. The ordinary browsers' entrance follows its setting.
@@ -486,7 +499,16 @@ internal sealed class IndependentGateway : IDisposable
     {
         var detail = error is GatewayRouteException ? error.Message
             : _local == null ? "无法确认 Clash 代理路径，已暂停转发" : "无法确认本机代理程序，已暂停转发";
-        UpdateHealth(session, new(false, detail, CheckedAt: DateTimeOffset.UtcNow), failure);
+        var moved = error is GatewayRouteException { Fault: RouteFault.Moved };
+        var paused = UpdateHealth(session, new(false, detail, CheckedAt: DateTimeOffset.UtcNow) { Rechecking = moved, Recoverable = moved }, failure);
+        if (moved && paused.Rechecking) _ = RecheckAsync();
+    }
+
+    // Read the exit of the new node at once instead of at the next heartbeat.
+    private async Task RecheckAsync()
+    {
+        try { await ProbeAsync(recheckOnly: true); }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
     }
 
     private async Task MonitorAsync(TimeSpan interval)
@@ -560,13 +582,16 @@ internal sealed class IndependentGateway : IDisposable
         try
         {
             // While forwarding, a new listener must first pause it.
-            if (!current.Ready) _local?.Trust();
+            if (!current.Ready)
+            {
+                _local?.Trust();
+                _line.Forget();
+            }
             if (_checkRoute != null) await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
-            // Leave time for the next heartbeat and HTTPS timeout before evidence expires at 45s.
-            // Without readable rules the exit is the only evidence, so read it more often.
+            // A provider can change the exit of the same node, and only this request shows it.
             var now = DateTimeOffset.UtcNow;
             if (heartbeat && current is { Ready: true, CheckedAt: { } at } &&
-                now >= at && now - at < TimeSpan.FromSeconds(_local == null ? 30 : 10))
+                now >= at && now - at < TimeSpan.FromSeconds(10))
             {
                 stage = ProbeStage.Handshake;
                 timeout.CancelAfter(TimeSpan.FromSeconds(2));
@@ -589,6 +614,11 @@ internal sealed class IndependentGateway : IDisposable
             if (result.Ready && _checkRoute != null)
                 await _checkRoute(GatewayDomainProbe.Host, timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
+        }
+        catch (GatewayRouteException ex) when (ex.Fault == RouteFault.Moved)
+        {
+            // Also when it changes again during the check.
+            result = new(false, ex.Message) { Rechecking = !retry, Recoverable = true };
         }
         catch (Exception ex) when (ex is GatewayRouteException or GatewayHandshakeException)
         {
@@ -690,7 +720,7 @@ internal sealed class IndependentGateway : IDisposable
         return result;
     }
 
-    /// <summary>Ends every stream of Claude Desktop and refuses new ones until it is called again with false.</summary>
+    /// <summary>Ends every stream of Claude Desktop and of Claude's web pages, and refuses new ones until it is called again with false.</summary>
     internal void BlockDesktop(bool blocked) => Block(ref _desktopBlocked, ref _desktopTraffic, blocked);
 
     /// <summary>The same for the CLI.</summary>
@@ -721,7 +751,7 @@ internal sealed class IndependentGateway : IDisposable
                 $"{_upstream.Server}:{_upstream.Port}", HealthSnapshot(), _reconnects, _clientPorts.ToArray(), _lastFailure,
                 _cliPorts.ToArray(), _cliBlocked)
             {
-                ExitOnly = _upstream.ExitOnly,
+                ExitOnly = _upstream.ExitOnly, DesktopBlocked = _desktopBlocked,
                 TelemetryBlocks = _telemetryBlocks.Values.OrderByDescending(b => b.Last).ToArray(),
                 Browser = _browser?.Snapshot(), Window = _window?.Snapshot(), Direct = Direct?.Snapshot()
             };
@@ -1071,7 +1101,8 @@ internal sealed class IndependentGateway : IDisposable
         catch (GatewayRouteException ex)
         {
             if (shutdown.IsCancellationRequested || cut.IsCancellationRequested || TelemetryCancelled()) return;
-            BlockRoute(session, ex, Event("上游策略阻断", reason: ex.Message));
+            if (ex.Fault == RouteFault.OtherNode) completed = Event("策略拒绝", reason: ex.Message);
+            else BlockRoute(session, ex, Event("上游策略阻断", reason: ex.Message));
         }
         catch (Exception error)
         {

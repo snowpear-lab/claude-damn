@@ -20,6 +20,8 @@ internal sealed record ClientStatus(string Label, string Detail, string Action, 
         var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(report, false, state.IgnoreWebRtc);
         if (!gate.Allowed)
         {
+            if (ProtectionPolicyEvaluator.PendingExit(state.Config, report.Network.IndependentGateway) is not null)
+                return new("已暂停", "出口 IP 已变化", "确认新出口", Tone.Warn);
             var waiting = state.GatewayWaiting && ProtectionPolicyEvaluator.CanWaitForGateway(state.Config, report, DateTimeOffset.UtcNow);
             return new(waiting ? "已暂停" : "有风险", waiting ? "等待上游恢复" :
                 (gate.BlockingFailures.FirstOrDefault()?.Title ?? "网关检查") + "未通过", "重新检查", waiting ? Tone.Warn : Tone.Error);
@@ -66,6 +68,8 @@ internal sealed record ProtectionOverview(string Title, string Detail, Tone Tone
             if (state.CliTrip is { } c) lines.Add("Claude CLI  ·  " + c.Reason);
             reason = string.Join("\n\n", lines);
         }
+        else if (ProtectionPolicyEvaluator.PendingExit(state.Config, state.Presented?.Network.IndependentGateway) is { } exit)
+            (title, detail, tone) = ("出口 IP 已变化", $"新出口 {exit.Ip}（{exit.Country}），确认前 Claude 保持断网", Tone.Warn);
         else if (state.GatewayWaiting)
             (title, detail, tone) = ("等待网关恢复", "上游暂时中断，已暂停转发和启动", Tone.Warn);
         else if (dual && state.Presented is { } report)

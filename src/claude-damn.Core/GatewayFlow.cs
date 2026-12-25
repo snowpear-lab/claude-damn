@@ -21,6 +21,9 @@ public sealed record GatewayFlow(Guid Session, DateTimeOffset At, long Attempts,
     /// <summary>The upstream is a local proxy whose rules cannot be read.</summary>
     public bool ExitOnly { get; init; }
 
+    /// <summary>Claude Desktop is blocked, and Claude's web pages with it.</summary>
+    public bool DesktopBlocked { get; init; }
+
     // Null when the assistant predates the browser entrance.
     public BrowserFlow? Browser { get; init; }
 

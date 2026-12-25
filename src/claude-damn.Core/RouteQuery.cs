@@ -25,11 +25,11 @@ public static class RouteQuery
         var client = ProxyClientModes.Normalize(config.ProxyClientMode);
         var clash = client == ProxyClientModes.Auto || ProxyClientModes.IsClash(client);
         var route = clash ? await ClashInspector.ReadRouteAsync(config, host, token) : null;
-        string? refusal = null;
+        GatewayRouteException? refusal = null;
         if (config.IndependentGatewayEnabled && flow is { Health.Ready: true } && guard(flow) is { } check)
         {
             try { await check(host, token); }
-            catch (GatewayRouteException ex) { refusal = ex.Message.Replace("，已暂停转发", ""); }
+            catch (GatewayRouteException ex) { refusal = ex; }
         }
         return Report(host, config, clash ? null : ProxyClientModes.DisplayName(client), route, flow, refusal);
     }
@@ -37,7 +37,7 @@ public static class RouteQuery
     /// <param name="otherClient">Name of a client without the Clash control interface, or null.</param>
     /// <param name="refusal">Why the gateway would not carry the site, or null.</param>
     internal static (bool Success, string Text) Report(string host, ClaudeDamnConfig config, string? otherClient, ClashRoute? route,
-        GatewayFlow? flow, string? refusal)
+        GatewayFlow? flow, GatewayRouteException? refusal)
     {
         var text = new StringBuilder($"# 线路查询 {host} {DateTime.Now:yyyy-MM-dd HH:mm:ss}").AppendLine();
         var success = route?.Status == CheckStatus.Ok || otherClient != null;
@@ -83,8 +83,9 @@ public static class RouteQuery
                 : flow.Health == null ? "[未验证] 独立网关：未读到转发状态。"
                 : denied && target == TelemetryTarget.DeviceBridge ? "[信息] 独立网关：会拦截，Claude 会向它登记本机电脑名，当前设置不让 Claude 连接"
                 : denied ? "[信息] 独立网关：会拦截，这是遥测域名，当前设置不让 Claude 连接"
+                : refusal is { Fault: RouteFault.OtherNode } ? $"[失败] 独立网关：会拒绝，其他连接不受影响。{refusal.Message.Replace("，已拒绝该连接", "")}"
                 // One refused site pauses the whole gateway until its route has been checked again.
-                : refusal != null ? $"[失败] 独立网关：会拒绝。Claude 访问它时，网关会暂停全部转发并重新核验。{refusal}"
+                : refusal != null ? $"[失败] 独立网关：会拒绝。Claude 访问它时，网关会暂停全部转发并重新核验。{refusal.Message.Replace("，已暂停转发", "")}"
                 : "[通过] 独立网关：会转发");
         }
         return (success, text.ToString().TrimEnd());
@@ -124,7 +125,7 @@ internal sealed record ClashRoute(string Mode, string Rule, IReadOnlyList<string
             type = Text(node, "type");
             name = Text(node, "now");
         }
-        var (status, reason) = ClaudeRouting.GatewayPolicy(policy, proxies);
+        var (status, reason, _) = ClaudeRouting.GatewayPolicy(policy, proxies);
         return new(mode, rule, path, type, status, reason, live);
     }
 

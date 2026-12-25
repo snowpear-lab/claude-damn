@@ -26,6 +26,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     private readonly ClaudeDamnUpdateService _updateService;
     private readonly DispatcherTimer _updateTimer = new();
     private string? _notifiedUpdate;
+    private string? _notifiedExit;
     private CancellationTokenSource? _downloadCancellation;
     private readonly TaskCompletionSource<bool> _closedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _checkGate = new(1, 1);
@@ -294,7 +295,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     public Task<bool> FullCheckAsync() =>
         RunExclusiveAsync("正在执行完整环境检查…", async () =>
         {
-            await RunCheckAsync(true, refreshReputation: true);
+            await ConfirmExitAsync(await RunCheckAsync(true, refreshReputation: true));
             await RefreshT3SignInAsync();
         });
 
@@ -307,7 +308,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
         try
         {
-            return await RunCheckCoreAsync(full, refreshReputation);
+            var report = await RunCheckCoreAsync(full, refreshReputation);
+            if (report is not null) StartExitAllowlist(report);
+            return report;
         }
         finally
         {
@@ -676,6 +679,72 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         State.RenderRevision++;
     }
 
+    // ---------------------------------------------------------------- confirmed exits
+
+    // The first verified exit begins the list, so that any later one has to be confirmed. A fixed exit needs no list.
+    private void StartExitAllowlist(ClaudeDamnReport report)
+    {
+        if (_config is not { IndependentGatewayEnabled: true, ExitIpAllowlistEnabled: false, ExitIpAllowlistStarted: false } ||
+            _config.ExitIpAllowlist is { Count: > 0 } || !string.IsNullOrWhiteSpace(_config.ExpectedExitIp) ||
+            report.Network.IndependentGateway is not { SupportsExitIpAllowlist: true } exit ||
+            !ProtectionPolicyEvaluator.RoutingEvidenceCurrent(_config, report, DateTimeOffset.UtcNow) ||
+            !_configStore.IsCurrent(_configFingerprint)) return;
+        try
+        {
+            _configStore.Save(_config with { ExitIpAllowlistEnabled = true, ExitIpAllowlist = [exit.Ip] }, true);
+            // This exit is the one just verified, so the report stays valid.
+            if (!_configStore.TryReloadIfChanged(ref _configFingerprint, out var saved)) return;
+            _config = saved;
+            ConfigLoaded?.Invoke(_config, false);
+            _logger.LogAction("exit-allowlist", "started", 0, enabled: _config.LoggingEnabled);
+        }
+        catch (Exception)
+        {
+            // The next check tries again.
+            _logger.LogAction("exit-allowlist", "fail", 0, enabled: _config.LoggingEnabled);
+        }
+    }
+
+    /// <summary>
+    /// Asks about an exit that only waits for the user, and checks again after a yes.
+    /// Null when the user declined or when there is no new result.
+    /// </summary>
+    private async Task<ClaudeDamnReport?> ConfirmExitAsync(ClaudeDamnReport? report)
+    {
+        while (report is not null && PendingExit(report) is { } exit)
+            report = await AcceptExitAsync(exit) ? await RunCheckAsync(true) : null;
+        return report;
+    }
+
+    private async Task<bool> AcceptExitAsync(GatewayHealth exit)
+    {
+        _prompt.ShowMainWindow();
+        var known = _config.ExitIpAllowlist is { Count: > 0 } list ? string.Join("、", list.TakeLast(3)) : "无";
+        if (!_prompt.Confirm("出口 IP 已变化",
+            $"新出口：{exit.Ip}（{exit.Country}）\n已确认的出口：{known}\n\n" +
+            "确认之前，Claude 保持断网。确认后会记住这个出口，以后不再询问。\n\n" +
+            "如果不是你换的节点，请取消，并检查代理客户端。", action: "使用新出口"))
+        {
+            State.StatusLine = $"新出口 {exit.Ip} 尚未确认，Claude 保持断网";
+            return false;
+        }
+        if (!await EnterCheckAsync()) return false;
+        try
+        {
+            SyncExternalConfigIfChanged();
+            _configStore.Save(_config with { ExitIpAllowlist = [.. _config.ExitIpAllowlist ?? [], exit.Ip] }, true);
+            SyncExternalConfigIfChanged();
+            _logger.LogAction("exit-allowlist", "confirmed", 0, enabled: _config.LoggingEnabled);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _prompt.Alert("新出口未确认", $"无法保存出口 IP 白名单：{ex.Message}");
+            return false;
+        }
+        finally { _checkGate.Release(); }
+    }
+
     // ---------------------------------------------------------------- protection decisions
 
     private async Task TerminateLocallyAsync(ClaudeDamnReport report, bool cli)
@@ -759,6 +828,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     private void SetReportProtectionState(ClaudeDamnReport report)
     {
         if (_blocked || State.CliBlocked) SetBlockedBadge();
+        else if (PendingExit(report) is not null) SetBadge("等待确认出口", "StatusWarnBackgroundBrush", "StatusWarnBrush");
         else if (State.GatewayWaiting) SetBadge("等待网关恢复", "StatusWarnBackgroundBrush", "StatusWarnBrush");
         else if (report.Cli is { } cli && GetEffectiveBlockingFailures(cli).Count > 0 &&
             GetEffectiveBlockingFailures(report).Count == 0)
@@ -827,8 +897,24 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             (Cut(desktopDecision) || _trip is { Unconfirmed: true } && report.Network.HelperAlive))
             await BlockAndNotifyAsync(report, desktopDecision.BlockingFailures, trigger);
         await cliBlock;
+        NotifyPendingExit(report);
         SetReportProtectionState(report);
         SaveClaudeDamnState(report.ObservedAt);
+    }
+
+    private GatewayHealth? PendingExit(ClaudeDamnReport report) =>
+        ProtectionPolicyEvaluator.PendingExit(_config, report.Network.IndependentGateway);
+
+    // Also without a running Claude, because its web pages stay cut as well. One balloon per exit is enough.
+    private void NotifyPendingExit(ClaudeDamnReport report)
+    {
+        if (report.Network.IndependentGateway is { Ready: true }) _notifiedExit = null;
+        if (PendingExit(report) is not { } exit) return;
+        State.StatusLine = $"出口 IP 已变为 {exit.Ip}（{exit.Country}），已暂停转发，确认后恢复";
+        if (exit.Ip == _notifiedExit) return;
+        _notifiedExit = exit.Ip;
+        Notifier?.Notify("出口 IP 已变化", $"新出口 {exit.Ip}（{exit.Country}）。Claude 已断网，点击这里打开主窗口确认。",
+            warning: true, timeoutMs: 8000);
     }
 
     private void ResetGatewayWait(bool recovered)
@@ -848,7 +934,20 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             ResetGatewayWait(recovered);
             return false;
         }
-        if (_gatewayHoldExpired || State.GatewayWaiting && Stopwatch.GetElapsedTime(_gatewayHoldStarted) >= _gatewayHold.Interval)
+        if (PendingExit(report) is not null)
+        {
+            // Only the user can end this one, so it has no deadline. A later outage gets the whole grace.
+            _gatewayHold.Stop();
+            _gatewayHoldExpired = false;
+            if (!State.GatewayWaiting)
+            {
+                _gatewayHoldStarted = Stopwatch.GetTimestamp();
+                _logger.LogAction("gateway-hold", "unconfirmed-exit", 0, report.AllChecks, _config.LoggingEnabled);
+            }
+            State.GatewayWaiting = true;
+            return true;
+        }
+        if (_gatewayHoldExpired || _gatewayHold.IsEnabled && Stopwatch.GetElapsedTime(_gatewayHoldStarted) >= _gatewayHold.Interval)
         {
             _gatewayHold.Stop();
             _gatewayHoldExpired = true;
@@ -929,6 +1028,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             }
         }
 
+        report = await ConfirmExitAsync(report);
+        if (report is null) return;
+
         var side = cli ? report.Cli : report;
         if (side is null || cli && !_config.ProtectCli)
         {
@@ -1006,6 +1108,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         {
             var version = _networkChanges.Version;
             var report = await RunCheckAsync(_lastReport is null || _fullCheckPending);
+            // Desktop that is blocked needs its own recovery first, which asks by itself.
+            if (report is not null && !_blocked && (report = await ConfirmExitAsync(report)) is null) return;
             var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(report, _blocked, _ignoreWebRtc);
             if (!gate.Allowed)
             {

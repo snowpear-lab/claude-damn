@@ -86,6 +86,9 @@ public static class ClaudeDomainCatalog
             .Select(rule => rule!.Host))
             .Distinct(StringComparer.Ordinal).ToArray();
 
+    /// <summary>Claude's own hosts. Everything Claude does with an account goes there.</summary>
+    internal static bool IsOwn(string host) => Suffixes.Any(suffix => !IsThirdParty(suffix) && BelongsTo(host, suffix));
+
     internal static bool IsThirdParty(string host) =>
         ArtifactHosts.Contains(host) || host == LiveRouteAudit.DesktopIngest ||
         ExternalSuffixes.Any(suffix => BelongsTo(host, suffix)) || BelongsTo(host, "hcaptcha.com");
@@ -210,12 +213,13 @@ internal static class ClaudeRouting
 
     // The relay needs every possible exit to be a proxy, but a load balancer
     // need not pick the same proxy every time.
-    internal static CheckStatus GatewayPolicyStatus(string name, JsonElement proxies) => GatewayPolicy(name, proxies).Status;
+    internal const string Balanced = "负载均衡会轮流使用多个节点";
 
-    internal static (CheckStatus Status, string Reason) GatewayPolicy(string name, JsonElement proxies)
+    /// <summary>The node is the one in use now. An automatic group is accepted when none of its members connects directly.</summary>
+    internal static (CheckStatus Status, string Reason, string Node) GatewayPolicy(string name, JsonElement proxies)
     {
         var result = Resolve(name, proxies, new(StringComparer.Ordinal), new(StringComparer.Ordinal), gateway: true);
-        return (result.Status, result.Reason);
+        return (result.Status, result.Reason, result.Node);
     }
 
     private sealed record Resolution(CheckStatus Status, string Node, string Reason);
@@ -258,7 +262,9 @@ internal static class ClaudeRouting
             {
                 var branch = Resolve(member, proxies, new(path, StringComparer.Ordinal), cache, gateway);
                 if (branch.Status == CheckStatus.Fail) return new(CheckStatus.Fail, member, "回退路径可直连");
-                if (branch.Status != CheckStatus.Ok || (!gateway && branch.Node != active.Node))
+                if (gateway && kind == "loadbalance" && branch.Status == CheckStatus.Ok && branch.Node != active.Node)
+                    active = new(CheckStatus.Unknown, "", Balanced);
+                else if (branch.Status != CheckStatus.Ok || (!gateway && branch.Node != active.Node))
                     active = new(CheckStatus.Unknown, active.Node, "无法证明所有回退出口一致");
             }
         }

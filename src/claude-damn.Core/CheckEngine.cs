@@ -70,17 +70,26 @@ public static class ProtectionPolicyEvaluator
                 $"{check.Title}（{check.Status}）：{check.Detail}"));
 
     /// <summary>
-    /// The gateway has already stopped forwarding because its upstream dropped, WFP and the firewall read
-    /// back healthy and no connection bypasses the gateway. Claude is offline, so closing it can wait briefly.
+    /// The exit the gateway refuses only because the user has not confirmed it. Null when it breaks another rule too,
+    /// such as the expected country: no confirmation may lift that.
+    /// </summary>
+    public static GatewayHealth? PendingExit(ClaudeDamnConfig config, GatewayHealth? health) =>
+        config is { IndependentGatewayEnabled: true, ExitIpAllowlistEnabled: true } &&
+        health is { Ready: false, Ip.Length: > 0 } && !config.AllowsExitIp(health.Ip) &&
+        (health with { Ready = true }).MatchesPolicy(config with { ExitIpAllowlistEnabled = false }) ? health : null;
+
+    /// <summary>
+    /// The gateway has already stopped forwarding because its upstream dropped or its exit awaits confirmation, WFP and
+    /// the firewall read back healthy and no connection bypasses the gateway. Claude is offline, so closing it can wait.
     /// </summary>
     public static bool CanWaitForGateway(ClaudeDamnConfig config, ClaudeDamnReport report, DateTimeOffset now) =>
         config is { IndependentGatewayEnabled: true, WfpStrictEnabled: true } &&
         report.Network is
         {
             HelperAlive: true, WfpPolicyState: "active", FirewallApiOk: true, FirewallPolicyEffective: true,
-            IndependentGateway: { Ready: false, Recoverable: true, Ip: "" } health
+            IndependentGateway: { Ready: false } health
         } &&
-        health.IsFresh(now) &&
+        (health is { Recoverable: true, Ip: "" } && health.IsFresh(now) || PendingExit(config, health) is not null) &&
         GetEffectiveBlockingFailures(report).All(check => check.Id is ClaudeDamnCheckIds.ProxyClient or
             ClaudeDamnCheckIds.DefaultRoute or ClaudeDamnCheckIds.EgressIp);
 
@@ -1991,7 +2000,9 @@ public sealed class ClaudeDamnCheckEngine
                             ev["exit_allowlist"] = string.IsNullOrWhiteSpace(network.ExitIp) ? "未取得出口"
                                 : config.AllowsExitIp(network.ExitIp) ? "已匹配" : "未匹配";
                             if (check.Detail.Contains("白名单", StringComparison.Ordinal))
-                                ev["next_step"] = "请切换到白名单内的节点，或在设置的「出口与地区」中核实并修改白名单，然后完整复检。";
+                                ev["next_step"] = ProtectionPolicyEvaluator.PendingExit(config, network.IndependentGateway) is null
+                                    ? "请切换到白名单内的节点，或在设置的「出口与地区」中核实并修改白名单，然后完整复检。"
+                                    : "如果是你换的节点，请在首页点击「确认新出口」。否则请切回原来的节点，然后完整复检。";
                         }
                         ev["country"] = network.ExitCountry;
                         ev["source"] = network.ExitIpSource;

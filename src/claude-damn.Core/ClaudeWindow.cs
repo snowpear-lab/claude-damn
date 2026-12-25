@@ -42,6 +42,7 @@ public static class ClaudeWindow
         : flow == null ? "未取得独立网关的状态，请检查管理员助手后重试。"
         : flow.Window == null ? UpdateHelper
         : !flow.Window.Listening ? flow.Window.Error.Length > 0 ? flow.Window.Error : "专用窗口的入口正在打开，请稍后重试。"
+        : flow.DesktopBlocked ? "Claude 桌面版已阻断，专用窗口也一并断开。请先在首页检查并解除阻断。"
         : flow.Health is not { Ready: true } ? "独立网关暂停转发，专用窗口暂时打不开网页。" : null;
 
     public static string Describe(ClaudeDamnConfig config, GatewayFlow? flow) => Issue(config, flow) ??
@@ -70,6 +71,10 @@ public static class ClaudeWindow
     {
         if (check == null || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var site)) return null;
         try { await check(site.IdnHost, token); return null; }
+        catch (GatewayRouteException ex) when (ex.Fault == RouteFault.OtherNode)
+        {
+            return $"Clash 会让 {site.IdnHost} 走与 {GatewayDomainProbe.Host} 不同的节点，网关会拒绝连接。请把 Clash 切换到全局模式并选择代理节点";
+        }
         catch (GatewayRouteException)
         {
             return $"无法确认 Clash 会让 {site.IdnHost} 走代理节点，网关会拒绝连接。请把 Clash 切换到全局模式并选择代理节点";

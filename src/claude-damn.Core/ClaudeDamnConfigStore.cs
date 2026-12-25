@@ -418,6 +418,7 @@ public sealed class ClaudeDamnConfigStore
             ExpectedExitCountry = expectedCountry,
             ExpectedExitIp = expectedIp,
             ExitIpAllowlist = allowlist.Count > 0 ? allowlist : null,
+            ExitIpAllowlistStarted = input.ExitIpAllowlistStarted || input.ExitIpAllowlistEnabled,
             ClaudeDomains = configuredDomains.Count == 0 ? null : configuredDomains,
             ExpectedLocale = expectedLocale,
             FlClashController = flClash,

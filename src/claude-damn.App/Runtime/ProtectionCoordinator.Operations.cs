@@ -248,6 +248,12 @@ internal sealed partial class ProtectionCoordinator
         {
             SyncExternalConfigIfChanged();
             var flow = await ReadFlowAsync(_checkCancellation.Token);
+            if (flow is { DesktopBlocked: false } && ProtectionPolicyEvaluator.PendingExit(_config, flow.Health) is { } exit)
+            {
+                if (!await AcceptExitAsync(exit)) return;
+                await RunCheckAsync(true);
+                flow = await ReadFlowAsync(_checkCancellation.Token);
+            }
             if (ClaudeWindow.Issue(_config, flow) is { } issue) throw new InvalidOperationException(issue);
             if (await ClaudeWindow.RouteNoticeAsync(_services.GuardWindow(flow!), _checkCancellation.Token) is { } notice)
             {
@@ -354,9 +360,11 @@ internal sealed partial class ProtectionCoordinator
             if (configured == null) return;
 
             var cli = await VerifyT3LaunchAsync(configured == true);
+            if (cli is null) return;
             // Sign-in goes through the gateway too, so it waits for the check above.
             if (_config.GatewayT3Only && await SignInT3Async(configured == true))
                 cli = await VerifyT3LaunchAsync(false);
+            if (cli is null) return;
             _services.StartT3Code(executable);
             State.StatusLine = _config.GatewayT3Only && State.T3SignedOut == true
                 ? "已打开 T3 Code，Claude 账号尚未登录。可在首页点击「登录并启动」"
@@ -376,10 +384,12 @@ internal sealed partial class ProtectionCoordinator
         ? $"Claude CLI 已阻断。{trip.Summary}\n请在首页点击「检查并恢复 CLI」。" : reason);
 
     // A prompt or a sign-in can outlive the gateway proof. Always take the sample after it.
-    private async Task<ClaudeDamnReport> VerifyT3LaunchAsync(bool full)
+    // Null when the user did not confirm a new exit.
+    private async Task<ClaudeDamnReport?> VerifyT3LaunchAsync(bool full)
     {
         var version = _networkChanges.Version;
         var report = await RunCheckAsync(full || _lastReport?.Cli is null || _fullCheckPending);
+        if (report is not null && !State.CliBlocked && (report = await ConfirmExitAsync(report)) is null) return null;
         var cli = report?.Cli;
         var gate = ProtectionPolicyEvaluator.EvaluateLaunchGate(cli, State.CliBlocked, false);
         if (!gate.Allowed) throw CliBlocked(gate.Reason);

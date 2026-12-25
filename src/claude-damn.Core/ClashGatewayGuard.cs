@@ -3,9 +3,33 @@ using System.Text.Json;
 
 namespace ClaudeDamn.Core;
 
-public sealed class GatewayRouteException(string reason) : HttpRequestException(reason);
+public enum RouteFault
+{
+    /// <summary>The route is not a verified proxy route. Everything stops.</summary>
+    Policy,
+    /// <summary>Claude's node or the mode has changed. Everything stops until the new exit has been read.</summary>
+    Moved,
+    /// <summary>Only this host takes another node than Claude. Its connection alone is refused.</summary>
+    OtherNode
+}
+
+public sealed class GatewayRouteException(string reason, RouteFault fault = RouteFault.Policy) : HttpRequestException(reason)
+{
+    public RouteFault Fault => fault;
+}
 
 public delegate Task GatewayRouteCheck(string host, CancellationToken token);
+
+/// <summary>The mode and node whose exit was verified. One gateway shares it between all its checks.</summary>
+public sealed class GatewayLine
+{
+    private string? _verified;
+
+    /// <summary>The next check decides the line. Call only while nothing is forwarded, right before the exit is verified.</summary>
+    public void Forget() => Volatile.Write(ref _verified, null);
+
+    internal bool Holds(string line) => (Interlocked.CompareExchange(ref _verified, line, null) ?? line) == line;
+}
 
 public sealed partial class ClashInspector
 {
@@ -13,7 +37,11 @@ public sealed partial class ClashInspector
     // fall back to the YAML mode when the running controller cannot answer.
     private ClashEndpoint? _gatewayController;
 
-    public static GatewayRouteCheck? GatewayGuard(GatewayUpstream upstream)
+    /// <summary>The host whose connections are read for the exit. Rules can send it to another node than Claude.</summary>
+    public const string ExitHost = "www.cloudflare.com";
+
+    /// <param name="line">Null when no exit has been verified, so there is nothing to compare the node with.</param>
+    public static GatewayRouteCheck? GatewayGuard(GatewayUpstream upstream, GatewayLine? line = null)
     {
         upstream.ValidateIndependent();
         if (upstream.Server != "127.0.0.1" || upstream.ExitOnly) return null;
@@ -21,17 +49,18 @@ public sealed partial class ClashInspector
         {
             var config = new ClaudeDamnConfigStore().Load();
             return ResolveEndpointAsync(config, IsFlClashActive(ProxyClientModes.Normalize(config.ProxyClientMode)), token);
-        });
+        }, line);
     }
 
-    internal static GatewayRouteCheck GatewayGuard(int port, Func<CancellationToken, Task<ClashEndpoint?>> resolve)
+    internal static GatewayRouteCheck GatewayGuard(int port, Func<CancellationToken, Task<ClashEndpoint?>> resolve,
+        GatewayLine? line = null)
     {
         var inspector = new ClashInspector();
-        return (host, token) => inspector.CheckRouteAsync(port, host, resolve, token);
+        return (host, token) => inspector.CheckRouteAsync(port, host, resolve, line, token);
     }
 
     private async Task CheckRouteAsync(int port, string host, Func<CancellationToken, Task<ClashEndpoint?>> resolve,
-        CancellationToken token)
+        GatewayLine? line, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
@@ -58,16 +87,16 @@ public sealed partial class ClashInspector
             var mode = GatewayMode(settings.RootElement, port);
             using var rules = mode == "rule" ? await Read("/rules") : null;
             using var groups = await Read("/proxies");
-            VerifyGatewayRoute(mode, host, groups.RootElement.GetProperty("proxies"), rules?.RootElement);
+            VerifyGatewayRoute(mode, host, groups.RootElement.GetProperty("proxies"), rules?.RootElement, line);
             // Mode can change while a large proxy/rules response is in flight.
             using var latest = await Read("/configs");
             if (GatewayMode(latest.RootElement, port) != mode)
-                throw new GatewayRouteException("检查期间 Clash 模式已改变，已暂停转发");
+                throw new GatewayRouteException("检查期间 Clash 模式已改变，已暂停转发", RouteFault.Moved);
             timeout.Token.ThrowIfCancellationRequested();
         }
-        catch (GatewayRouteException)
+        catch (GatewayRouteException ex)
         {
-            Volatile.Write(ref _gatewayController, null);
+            if (ex.Fault == RouteFault.Policy) Volatile.Write(ref _gatewayController, null);
             throw;
         }
         catch (Exception)
@@ -93,7 +122,23 @@ public sealed partial class ClashInspector
         };
     }
 
-    internal static void VerifyGatewayRoute(string mode, string host, JsonElement proxies, JsonElement? rules)
+    internal static void VerifyGatewayRoute(string mode, string host, JsonElement proxies, JsonElement? rules,
+        GatewayLine? line = null)
+    {
+        var node = GatewayNode(mode, host, proxies, rules);
+        var name = ClaudeDomainCatalog.Normalize(host);
+        var bound = name == ExitHost || ClaudeDomainCatalog.IsOwn(name);
+        if (line == null && !bound) return;
+        var claude = name == GatewayDomainProbe.Host ? node : GatewayNode(mode, GatewayDomainProbe.Host, proxies, rules);
+        // A changed node must be noticed by whichever connection comes first.
+        if (line?.Holds($"{mode}\n{claude}") == false)
+            throw new GatewayRouteException("Clash 的节点或模式已改变，已暂停转发，正在核验新出口", RouteFault.Moved);
+        if (bound && node != claude)
+            throw new GatewayRouteException($"Clash 规则让该域名走了与 {GatewayDomainProbe.Host} 不同的节点，已拒绝该连接", RouteFault.OtherNode);
+    }
+
+    /// <summary>The proxy node this host takes, or an exception when that cannot be proven.</summary>
+    private static string GatewayNode(string mode, string host, JsonElement proxies, JsonElement? rules)
     {
         var policy = mode switch
         {
@@ -103,11 +148,15 @@ public sealed partial class ClashInspector
         };
         if (string.IsNullOrWhiteSpace(policy))
             throw new GatewayRouteException("无法确定 Clash 规则的首个匹配项，请使用全局代理或置顶域名代理规则");
-        var status = ClaudeRouting.GatewayPolicyStatus(policy, proxies);
+        var (status, reason, node) = ClaudeRouting.GatewayPolicy(policy, proxies);
         if (status == CheckStatus.Fail)
             throw new GatewayRouteException("Clash 当前策略或回退节点可直连 (DIRECT)，已暂停转发");
+        if (reason == ClaudeRouting.Balanced)
+            throw new GatewayRouteException("Clash 的负载均衡组会轮流使用多个节点，无法核验出口，请改选单个节点，已暂停转发");
         if (status != CheckStatus.Ok)
             throw new GatewayRouteException("无法确认 Clash 策略使用代理节点，已暂停转发");
+        // A reloaded subscription can put another server behind the same name. Clash gives every loaded node a new ID.
+        return proxies.GetProperty(node).TryGetProperty("id", out var id) ? $"{node}\n{id}" : node;
     }
 
     private static string? GatewayRule(string host, JsonElement rules)

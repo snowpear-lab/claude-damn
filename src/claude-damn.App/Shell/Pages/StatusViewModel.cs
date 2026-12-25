@@ -139,7 +139,8 @@ internal sealed record StatusView(
         BlockNotice? trip,
         bool ignoreWebRtc,
         string statusLine,
-        IReadOnlyList<IpQualityScorePoint>? history = null)
+        IReadOnlyList<IpQualityScorePoint>? history = null,
+        bool pendingExit = false)
     {
         var metrics = MonitorSnapshot.Metrics(monitor)
             .Select(metric => metric.Id == ClaudeDamnCheckIds.IpRepScore
@@ -224,7 +225,7 @@ internal sealed record StatusView(
             {
                 StatusAction.Launch => "安全启动 Claude",
                 StatusAction.Recover => "检查并解除阻断",
-                _ => "重新完整检查"
+                _ => pendingExit ? "确认新出口" : "重新完整检查"
             },
             Blank(network.ExitCountry),
             Blank(network.ExitIp),
@@ -339,7 +340,8 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     private StatusView ComposeNow()
     {
         var state = _coordinator.State;
-        return StatusView.Compose(state.Presented, state.Monitor, state.Trip, state.IgnoreWebRtc, state.StatusLine, state.IpQualityHistory);
+        return StatusView.Compose(state.Presented, state.Monitor, state.Trip, state.IgnoreWebRtc, state.StatusLine, state.IpQualityHistory,
+            ProtectionPolicyEvaluator.PendingExit(state.Config, state.Presented?.Network.IndependentGateway) is not null);
     }
 
     private void State_PropertyChanged(object? sender, PropertyChangedEventArgs e)
