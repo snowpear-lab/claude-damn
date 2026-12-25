@@ -28,13 +28,17 @@ internal sealed record BlockedView(string Total, string Summary, BlockedRow[] Ro
         string At(DateTimeOffset at) => at.ToLocalTime().ToString(
             at.ToLocalTime().Date == flow.At.ToLocalTime().Date ? "HH:mm:ss" : "MM-dd HH:mm");
         var rows = blocks.Select(b => new BlockedRow(b.Cli ? "CLI" : "Desktop",
-            b.Service == TelemetryTarget.DesktopIngest ? "Sentry" : b.Service.ToString(),
+            b.Service switch
+            {
+                TelemetryTarget.DesktopIngest => "Sentry", TelemetryTarget.DeviceBridge => "设备连接", _ => b.Service.ToString()
+            },
             b.Service switch
             {
                 TelemetryTarget.DesktopIngest or TelemetryTarget.Sentry => "崩溃和错误上报",
                 TelemetryTarget.Datadog => "运行日志和性能指标",
                 TelemetryTarget.Segment => "使用行为统计",
                 TelemetryTarget.Statsig => "功能开关和实验统计",
+                TelemetryTarget.DeviceBridge => "登记电脑名，供手机和云端会话使用本机",
                 _ => ""
             }, $"{b.Host}:{b.Port}", b.Count == 1 ? At(b.Last) : $"首次 {At(b.First)} · 最近 {At(b.Last)}", $"{b.Count} 次")).ToArray();
         var rest = total - blocks.Sum(b => b.Count);
@@ -78,7 +82,7 @@ internal sealed record TelemetryView(string Status, Tone Tone, string Source, Fl
             gateway ? $"{(config.BlockDesktopTelemetry ? "拦截" : "审计")}桌面上报 · {(config.BlockGatewayAnalytics ? "拦截" : "审计")}分析服务"
             : sample!.TelemetryState;
         if (sample?.GatewaySample is { Services: not null } counts)
-            note += $"   |   Desktop 活跃 {counts.Sentry + counts.Analytics - counts.CliActive} · 拦截 {counts.Blocked - counts.CliBlocked}" +
+            note += $"   |   Desktop 活跃 {counts.Active - counts.CliActive} · 拦截 {counts.Blocked - counts.CliBlocked}" +
                 $"   |   CLI 活跃 {counts.CliActive} · 拦截 {counts.CliBlocked}";
         else if (sample is { Services: null }) note += $" · 分析服务共 {sample.Analytics} 条，助手未提供明细";
         return new(status, tone, source, metrics, note) { Blocked = gateway ? BlockedView.Compose(sample, flow) : null };

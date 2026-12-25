@@ -90,15 +90,20 @@ public sealed record GatewayTelemetry(bool Enabled, int Sentry, int DesktopInges
     public long AnalyticsBlocked { get; init; }
     public int CliActive { get; init; }
     public long CliBlocked { get; init; }
+    // Open connections to the device bridge. Null on assistants that cannot refuse them.
+    public int? DeviceActive { get; init; }
+    public long DeviceBlocked { get; init; }
 
     public bool Matches(ClaudeDamnConfig config) =>
-        Enabled == config.BlockDesktopTelemetry && (!Enabled || DesktopIngest == 0) &&
+        Enabled == config.BlockDesktopTelemetry && (!Enabled || DesktopIngest == 0 && DeviceActive is null or 0) &&
         (BlockAnalytics ?? false) == config.BlockGatewayAnalytics &&
         (!config.BlockGatewayAnalytics || Services != null && Analytics == 0) &&
         (Services == null || Services is { Datadog: >= 0, Segment: >= 0, Statsig: >= 0 } && Services.Total == Analytics) &&
         DesktopIngest >= 0 && Sentry >= DesktopIngest && Analytics >= 0 && Blocked >= 0 &&
-        CliActive >= 0 && CliActive <= Sentry + Analytics && CliBlocked >= 0 && CliBlocked <= Blocked &&
-        AnalyticsBlocked >= 0 && AnalyticsBlocked <= Blocked;
+        CliActive >= 0 && CliActive <= Active && CliBlocked >= 0 && CliBlocked <= Blocked &&
+        AnalyticsBlocked >= 0 && DeviceBlocked >= 0 && AnalyticsBlocked + DeviceBlocked <= Blocked;
+
+    [System.Text.Json.Serialization.JsonIgnore] public int Active => Sentry + Analytics + (DeviceActive ?? 0);
 }
 
 public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", string Country = "", Guid Session = default,

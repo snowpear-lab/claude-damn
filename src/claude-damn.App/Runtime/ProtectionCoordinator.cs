@@ -752,11 +752,11 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
     private async Task ApplyProtectionDecisionAsync(ClaudeDamnReport report, string? trigger = null)
     {
-        if (report.Network.LiveRoutes is { } audit && audit.Summary != _lastLoggedAudit &&
+        if (report.Network.LiveRoutes is { } audit && audit.LogKey != _lastLoggedAudit &&
             report.Checks.Any(c => c.Id == ClaudeDamnCheckIds.LiveRoutes && !c.IsCached))
         {
             _logger.LogRouteAudit(audit, _config.LoggingEnabled);
-            _lastLoggedAudit = _config.LoggingEnabled ? audit.Summary : null;
+            _lastLoggedAudit = _config.LoggingEnabled ? audit.LogKey : null;
         }
         var cli = _config.ProtectCli ? report.Cli : null;
         var refreshDesktop = _blocked || GetEffectiveBlockingFailures(report).Count > 0;

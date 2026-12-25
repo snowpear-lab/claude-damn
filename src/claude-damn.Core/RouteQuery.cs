@@ -75,12 +75,13 @@ public static class RouteQuery
         if (config.IndependentGatewayEnabled)
         {
             var target = LiveRouteAudit.ClassifyTarget(host);
-            var denied = target == TelemetryTarget.DesktopIngest ? config.BlockDesktopTelemetry
+            var denied = target is TelemetryTarget.DesktopIngest or TelemetryTarget.DeviceBridge ? config.BlockDesktopTelemetry
                 : target is TelemetryTarget.Datadog or TelemetryTarget.Segment or TelemetryTarget.Statsig && config.BlockGatewayAnalytics;
             success &= flow?.Health?.Ready == true && (denied || refusal == null);
             text.AppendLine(flow == null ? "[警告] 独立网关：没有运行，请回首页点击「重启独立网关」"
                 : flow.Health is { Ready: false } health ? $"[警告] 独立网关：当前未转发。{health.Detail}"
                 : flow.Health == null ? "[未验证] 独立网关：未读到转发状态。"
+                : denied && target == TelemetryTarget.DeviceBridge ? "[信息] 独立网关：会拦截，Claude 会向它登记本机电脑名，当前设置不让 Claude 连接"
                 : denied ? "[信息] 独立网关：会拦截，这是遥测域名，当前设置不让 Claude 连接"
                 // One refused site pauses the whole gateway until its route has been checked again.
                 : refusal != null ? $"[失败] 独立网关：会拒绝。Claude 访问它时，网关会暂停全部转发并重新核验。{refusal}"

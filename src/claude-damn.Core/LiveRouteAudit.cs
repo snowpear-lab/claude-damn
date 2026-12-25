@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 
 namespace ClaudeDamn.Core;
 
-public enum TelemetryTarget { Other, DesktopIngest, Sentry, Datadog, Segment, Statsig }
+public enum TelemetryTarget { Other, DesktopIngest, Sentry, Datadog, Segment, Statsig, DeviceBridge }
 
 [Flags]
 public enum ClientRoute { None = 0, Proxy = 1, Direct = 2, Rejected = 4, Unknown = 8 }
@@ -15,11 +15,14 @@ public sealed partial record LiveRouteAudit(int Total, int Proxied, int Direct, 
     bool UnsafeRoute = false, bool Required = false, bool Collected = true, bool TelemetryEnabled = false)
 {
     internal const string DesktopIngest = "o1158394.ingest.us.sentry.io";
+    // Desktop signs in here at every start with the computer name, so that phone and cloud sessions can use this PC.
+    internal const string DeviceBridge = "bridge.claudeusercontent.com";
     public static TelemetryTarget ClassifyTarget(string name) => ClassifyHost(ClaudeDomainCatalog.Normalize(name));
 
     private static TelemetryTarget ClassifyHost(string host)
     {
         if (host == DesktopIngest) return TelemetryTarget.DesktopIngest;
+        if (host == DeviceBridge) return TelemetryTarget.DeviceBridge;
         if (ClaudeDomainCatalog.BelongsTo(host, "sentry.io")) return TelemetryTarget.Sentry;
         if (ClaudeDomainCatalog.BelongsTo(host, "datadoghq.com") || DatadogIntake().IsMatch(host)) return TelemetryTarget.Datadog;
         // Claude's own address for Segment events. The rest of anthropic.com is needed to work.
@@ -47,6 +50,7 @@ public sealed partial record LiveRouteAudit(int Total, int Proxied, int Direct, 
             sample == null ? "助手未提供遥测记录，请更新并重启管理员助手" :
             config.BlockGatewayAnalytics && (sample.BlockAnalytics == null || sample.Services == null)
                 ? "助手不支持分析服务阻断，请更新并重启管理员助手" :
+            enabled && sample.DeviceActive == null ? "助手不支持设备连接阻断，请更新并重启管理员助手" :
             sample.Enabled != enabled || (sample.BlockAnalytics ?? false) != config.BlockGatewayAnalytics
                 ? "助手的阻断开关与设置不一致，请复检" :
             !sample.Matches(config) ? "网关仍有上报连接或计数异常，请复检" : "";
@@ -81,7 +85,7 @@ public sealed partial record LiveRouteAudit(int Total, int Proxied, int Direct, 
             ((TelemetryEnabled, AnalyticsEnabled) switch
             {
                 (true, true) => "独立网关已核验桌面上报和分析服务阻断",
-                (true, false) => "独立网关已核验桌面 Sentry 阻断",
+                (true, false) => "独立网关已核验桌面上报阻断",
                 (false, true) => "独立网关已核验分析服务阻断",
                 _ => "独立网关仅审计"
             }) + $"，本次会话已拦截 {GatewayBlocked} 次",
@@ -113,6 +117,10 @@ public sealed partial record LiveRouteAudit(int Total, int Proxied, int Direct, 
         $" · 桌面遥测阻断{TelemetryState}" +
         (Collected ? $" · Sentry 连接 {Sentry}（桌面上报域名 {DesktopIngestCount}）· 分析服务 {Analytics}" : "") +
         (Issue.Length > 0 ? "；" + Issue : "");
+
+    /// <summary>What the log compares. Claude retries the device bridge every 30 seconds, and a line for each would push older entries out.</summary>
+    public string LogKey => (GatewaySample is { DeviceBlocked: > 0 } sample
+        ? this with { GatewaySample = sample with { Blocked = sample.Blocked - sample.DeviceBlocked } } : this).Summary;
 
     private static bool IsDesktopReject(ClashRuleEntry rule) =>
         rule.Type.Equals("Domain", StringComparison.OrdinalIgnoreCase) &&

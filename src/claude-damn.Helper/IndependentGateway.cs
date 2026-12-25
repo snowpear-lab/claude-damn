@@ -25,14 +25,14 @@ internal sealed class IndependentGateway : IDisposable
     private readonly Dictionary<CancellationTokenSource, (TelemetryTarget Target, bool Cli, TcpClient Upstream)> _telemetry = new();
     private readonly object _policyGate = new();
     private bool _blockTelemetry, _blockAnalytics;
-    private long _telemetryBlocked, _analyticsBlocked, _cliTelemetryBlocked;
+    private long _telemetryBlocked, _analyticsBlocked, _deviceBlocked, _cliTelemetryBlocked;
     // Subdomains are unbounded. Requests past the limit still count towards the totals.
     internal const int MaxTelemetryBlocks = 32;
     private readonly Dictionary<(string Host, int Port, bool Cli), TelemetryBlock> _telemetryBlocks = new();
 
     private bool Denies(TelemetryTarget target) => target switch
     {
-        TelemetryTarget.DesktopIngest => _blockTelemetry,
+        TelemetryTarget.DesktopIngest or TelemetryTarget.DeviceBridge => _blockTelemetry,
         TelemetryTarget.Datadog or TelemetryTarget.Segment or TelemetryTarget.Statsig => _blockAnalytics,
         _ => false
     };
@@ -51,7 +51,8 @@ internal sealed class IndependentGateway : IDisposable
             Telemetry = new(_blockTelemetry, ingest + Count(TelemetryTarget.Sentry), ingest, services.Total, _telemetryBlocked)
             {
                 BlockAnalytics = _blockAnalytics, Services = services, AnalyticsBlocked = _analyticsBlocked,
-                CliActive = _telemetry.Values.Count(t => t.Cli), CliBlocked = _cliTelemetryBlocked
+                CliActive = _telemetry.Values.Count(t => t.Cli), CliBlocked = _cliTelemetryBlocked,
+                DeviceActive = Count(TelemetryTarget.DeviceBridge), DeviceBlocked = _deviceBlocked
             }
         };
     }
@@ -663,7 +664,7 @@ internal sealed class IndependentGateway : IDisposable
                 _cliPorts.Clear();
                 _telemetry.Clear();
                 _revoked.Clear();
-                _telemetryBlocked = _analyticsBlocked = _cliTelemetryBlocked = 0;
+                _telemetryBlocked = _analyticsBlocked = _deviceBlocked = _cliTelemetryBlocked = 0;
                 _telemetryBlocks.Clear();
                 _session = Guid.NewGuid();
             }
@@ -983,9 +984,13 @@ internal sealed class IndependentGateway : IDisposable
                 {
                     _telemetryBlocked++;
                     if (cli) _cliTelemetryBlocked++;
-                    if (category != TelemetryTarget.DesktopIngest) _analyticsBlocked++;
+                    if (category == TelemetryTarget.DeviceBridge) _deviceBlocked++;
+                    else if (category != TelemetryTarget.DesktopIngest) _analyticsBlocked++;
                     RecordTelemetryBlock(category, host, address[^2] * 256 + address[^1], cli);
-                    target = (cli ? "CLI · " : "Desktop · ") + (category == TelemetryTarget.DesktopIngest ? "Sentry" : category.ToString());
+                    target = (cli ? "CLI · " : "Desktop · ") + category switch
+                    {
+                        TelemetryTarget.DesktopIngest => "Sentry", TelemetryTarget.DeviceBridge => "设备连接", _ => category.ToString()
+                    };
                     Record(Event("遥测已拦截"));
                 }
                 else

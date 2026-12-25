@@ -10,7 +10,8 @@ public static class ClaudeLauncher
 
     public static void Launch(string target)
     {
-        var independent = new ClaudeDamnConfigStore().Load().IndependentGatewayEnabled;
+        var config = new ClaudeDamnConfigStore().Load();
+        var independent = config.IndependentGatewayEnabled;
         if (new WindowsProcessInspector().FindClaudeProcessTree().Count > 0)
         {
             throw new InvalidOperationException("请先完全退出已有 Claude，再从 claude-damn 安全启动，使网络设置生效。");
@@ -46,7 +47,7 @@ public static class ClaudeLauncher
             return;
         }
 
-        using var process = Process.Start(CreateStartInfo(target, independent))
+        using var process = Process.Start(CreateStartInfo(target, independent, config.BlockDesktopTelemetry))
             ?? throw new InvalidOperationException("未能启动 Claude Desktop。");
         ConfirmLaunch(process);
     }
@@ -81,7 +82,7 @@ public static class ClaudeLauncher
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
         : [DirectConnectionArgument];
 
-    public static ProcessStartInfo CreateStartInfo(string executablePath, bool independent = false)
+    public static ProcessStartInfo CreateStartInfo(string executablePath, bool independent = false, bool withholdReports = false)
     {
         if (!Path.IsPathFullyQualified(executablePath) ||
             !string.Equals(Path.GetFileName(executablePath), "Claude.exe", StringComparison.OrdinalIgnoreCase))
@@ -117,6 +118,10 @@ public static class ClaudeLauncher
             ClaudeGit.UseGateway(startInfo.Environment);
             startInfo.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1,.local";
         }
+        // Desktop sends usage events and crash reports to claude.ai, the address of the chat, so no gateway can tell them
+        // apart. It keeps them back itself when CI has any value. "false" still means "not CI" to most tools Claude starts.
+        if (withholdReports && string.IsNullOrEmpty(startInfo.Environment.TryGetValue("CI", out var ci) ? ci : null))
+            startInfo.Environment["CI"] = "false";
         return startInfo;
     }
 

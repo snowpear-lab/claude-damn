@@ -114,6 +114,32 @@ public static class IsolationAudit
               $"最近一次 {files.Max(file => file.LastWriteTime):yyyy-MM-dd HH:mm}，保存在 {queue.FullName}";
     }
 
+    /// <summary>
+    /// Whether Desktop sent usage events to claude.ai since its last start, by its own log. It writes one of the two lines
+    /// with the first event, so a session without either has not sent any yet.
+    /// </summary>
+    internal static string DesktopReports(string logs)
+    {
+        var file = new FileInfo(Path.Combine(logs, "main.log"));
+        if (!file.Exists) return "[信息] 没有找到 Claude Desktop 的日志，无法核对它是否上报使用事件";
+        // Desktop keeps the log open and moves it aside when it is full.
+        using var reader = new StreamReader(new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        var (start, sends) = ("", (bool?)null);
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.Contains("[info] Starting app", StringComparison.Ordinal)) (start, sends) = (line[..Math.Min(line.Length, 16)], null);
+            else if (line.Contains("[EventLogging] Flushing is on", StringComparison.Ordinal)) sends = true;
+            else if (line.Contains("[EventLogging] CI run: withholding", StringComparison.Ordinal)) sends = false;
+        }
+        if (start.Length > 0) start = $"（{start} 启动）";
+        return sends switch
+        {
+            true => $"[警告] Claude Desktop{start}会向 claude.ai 上报使用事件。请在「设置」中开启「拦截遥测和错误上报」，再从 claude-damn 重新启动 Claude",
+            false => $"[通过] Claude Desktop{start}没有上报使用事件，日志显示已全部扣留",
+            _ => $"[信息] Claude Desktop{start}还没有产生使用事件，请稍后再查"
+        };
+    }
+
     internal static string DesktopFields(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -182,6 +208,15 @@ public static class IsolationAudit
             sb.AppendLine("[警告] 巡检工作目录包含用户名，请核对实际 CLI 工作目录。");
         if (Directory.Exists(Path.Combine(install.ActiveDataPath, "Crashpad")))
             sb.AppendLine("发现 Desktop Crashpad 目录，未读取转储正文。");
+        try
+        {
+            sb.AppendLine(DesktopReports(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Claude", "logs")));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            sb.AppendLine("[警告] 无法读取 Claude Desktop 的日志");
+        }
         foreach (var name in new[] { "config.json", "claude_desktop_config.json" })
         {
             try
