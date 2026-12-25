@@ -3,7 +3,7 @@ name: claude-damn Release Notes
 # Replaces the notes of a published version. The notes are the message of an annotated tag:
 #   git tag -a release-notes-v1.2.3 --cleanup=verbatim -F notes.md
 #   git push origin release-notes-v1.2.3
-# The packages stay as they are. The tag is deleted afterwards.
+# The package stays as it is. The tag is deleted afterwards.
 on:
   push:
     tags:
@@ -24,7 +24,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Replace notes on both channels
+      - name: Replace notes
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#release-notes-v}"
@@ -36,13 +36,8 @@ jobs:
           gh api "repos/$GH_REPO/git/tags/$sha" --jq .message > "$notes"
           grep -q '[^[:space:]]' "$notes" || { echo "::error::The tag message is empty."; exit 1; }
 
-          tags="$(gh release list --limit 100 --json tagName --jq ".[].tagName | select(endswith(\"-v$version\"))")"
-          [[ "$(grep -c . <<< "$tags")" == 2 ]] || { echo "::error::Expected two releases for $version, found: $tags"; exit 1; }
-
           latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
-          while read -r tag; do
-            gh release edit "$tag" --notes-file "$notes" < /dev/null
-          done <<< "$tags"
+          gh release edit "claude-damn-v$version" --notes-file "$notes"
           [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" == "$latest" ]] || { echo "::error::The latest release changed."; exit 1; }
 
           gh api --method DELETE "repos/$GH_REPO/git/refs/tags/$GITHUB_REF_NAME"

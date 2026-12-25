@@ -191,12 +191,9 @@ public sealed class ClaudeDamnUpdateService
         }
     }
 
-    public static ClaudeDamnUpdate? SelectUpdate(string releasesJson, Version installedVersion) =>
-        SelectUpdate(releasesJson, installedVersion, InstallationIdentity.Id);
-
-    internal static ClaudeDamnUpdate? SelectUpdate(string releasesJson, Version installedVersion, string installId)
+    public static ClaudeDamnUpdate? SelectUpdate(string releasesJson, Version installedVersion)
     {
-        var prefix = InstallationIdentity.TagPrefix(installId) + "-v";
+        const string prefix = InstallationIdentity.Id + "-v";
         using var document = JsonDocument.Parse(releasesJson);
         if (document.RootElement.ValueKind != JsonValueKind.Array)
         {
@@ -223,7 +220,7 @@ public sealed class ClaudeDamnUpdateService
             }
 
             if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array ||
-                !TryGetAsset(assets, $"{installId}-{number}-windows-x64.zip", out var packageUri) ||
+                !TryGetAsset(assets, $"{InstallationIdentity.Id}-{number}-windows-x64.zip", out var packageUri) ||
                 !TryGetAsset(assets, "SHA256SUMS-release.txt", out var checksumsUri) ||
                 !TryGetString(release, "html_url", out var releaseUrl) ||
                 !Uri.TryCreate(releaseUrl, UriKind.Absolute, out var releaseUri) ||
@@ -234,7 +231,7 @@ public sealed class ClaudeDamnUpdateService
 
             selected = new ClaudeDamnUpdate(
                 number,
-                $"{installId}-{number}-windows-x64.zip",
+                $"{InstallationIdentity.Id}-{number}-windows-x64.zip",
                 packageUri,
                 checksumsUri,
                 releaseUri);

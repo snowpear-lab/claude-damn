@@ -15,13 +15,7 @@ if ($Source) { $candidates = @($Source) }
 $source = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 if (-not $source) { throw '未找到本机安装的 Claude Code。可用 -Source 指定 claude.exe 的路径。' }
 
-$id = 'claude-damn'
-if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'claude-damn.Core.dll') -PathType Leaf) {
-    $hostFile = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.Helper.exe' -File |
-        Where-Object { $_.Name -match '^(claude-damn|ClaudeDesktop[A-Za-z]+)\.Helper\.exe$' } | Select-Object -First 1
-    if ($hostFile) { $id = $hostFile.Name -replace '\.Helper\.exe$', '' }
-}
-$state = Join-Path $env:LOCALAPPDATA $id
+$state = Join-Path $env:LOCALAPPDATA 'claude-damn'
 $root = Join-Path $state 'T3Code'
 $bin = Join-Path $root 'bin'
 $profiles = Join-Path $root 'profiles'

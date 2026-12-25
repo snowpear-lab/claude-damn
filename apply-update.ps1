@@ -7,8 +7,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ReadyPath,
     [Parameter(Mandatory = $true)]
-    [int]$ParentProcessId,
-    [string]$InstallId = ''
+    [int]$ParentProcessId
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,21 +25,10 @@ $taskNames = @()
 $taskActions = @{}
 $taskEnabled = @{}
 $packageName = [IO.Path]::GetFileName([IO.Path]::GetFullPath($PackagePath))
-if ([string]::IsNullOrWhiteSpace($InstallId)) {
-    $identityMatch = [regex]::Match(
-        $packageName,
-        '^(?<id>claude-damn|ClaudeDesktop[A-Za-z]+)-\d+\.\d+\.\d+-windows-x64\.zip$')
-    if ($identityMatch.Success) {
-        $InstallId = $identityMatch.Groups['id'].Value
-    }
-}
-if ($InstallId -notmatch '^(claude-damn|ClaudeDesktop[A-Za-z]+)$') {
-    throw '更新安装身份无效。'
-}
-$appFile = "$InstallId.App.exe"
-$helperFile = "$InstallId.Helper.exe"
-$cliFile = "$InstallId.Cli.exe"
-$taskNamesToCheck = @($InstallId, "$InstallId.Helper")
+$appFile = 'claude-damn.App.exe'
+$helperFile = 'claude-damn.Helper.exe'
+$cliFile = 'claude-damn.Cli.exe'
+$taskNamesToCheck = @('claude-damn', 'claude-damn.Helper')
 
 function Test-PathWithin([string]$Root, [string]$Candidate) {
     $fullRoot = [IO.Path]::GetFullPath($Root).TrimEnd('\')
@@ -184,12 +172,12 @@ try {
         throw '无法确认 claude-damn 用户的更新目录。'
     }
 
-    $updatesRoot = [IO.Path]::GetFullPath((Join-Path $ownerProfile.LocalPath "AppData\Local\$InstallId\updates")).TrimEnd('\')
+    $updatesRoot = [IO.Path]::GetFullPath((Join-Path $ownerProfile.LocalPath 'AppData\Local\claude-damn\updates')).TrimEnd('\')
     $packagePath = [IO.Path]::GetFullPath($PackagePath)
     $packageDirectory = [IO.Path]::GetDirectoryName($packagePath).TrimEnd('\')
     if (-not (Test-PathWithin $updatesRoot $packageDirectory) -or
         [IO.Path]::GetFileName($packageDirectory) -notmatch '^[0-9a-fA-F]{32}$' -or
-        $packageName -notmatch ("^{0}-\d+\.\d+\.\d+-windows-x64\.zip$" -f [regex]::Escape($InstallId))) {
+        $packageName -notmatch '^claude-damn-\d+\.\d+\.\d+-windows-x64\.zip$') {
         throw '更新包不在 claude-damn 的专属暂存目录中。'
     }
 
@@ -294,7 +282,7 @@ try {
 
     $version = (Get-Content -LiteralPath (Join-Path $newRoot 'VERSION') -Raw).Trim()
     if ($version -notmatch '^\d+\.\d+\.\d+$' -or
-        $packageName -ne "$InstallId-$version-windows-x64.zip") {
+        $packageName -ne "claude-damn-$version-windows-x64.zip") {
         throw '更新包版本号与资产名称不一致。'
     }
 
@@ -302,12 +290,12 @@ try {
     $backupMoved = $true
     Move-Item -LiteralPath $newRoot -Destination $installRoot
 
-    if ($taskNames -contains "$InstallId.Helper") {
-        Set-ScheduledTask -TaskName "$InstallId.Helper" -Action (
+    if ($taskNames -contains 'claude-damn.Helper') {
+        Set-ScheduledTask -TaskName 'claude-damn.Helper' -Action (
             New-ScheduledTaskAction -Execute (Join-Path $installRoot $helperFile)) | Out-Null
     }
-    if ($taskNames -contains $InstallId) {
-        Set-ScheduledTask -TaskName $InstallId -Action (
+    if ($taskNames -contains 'claude-damn') {
+        Set-ScheduledTask -TaskName 'claude-damn' -Action (
             New-ScheduledTaskAction -Execute (Join-Path $installRoot $appFile)) | Out-Null
     }
 
@@ -320,11 +308,11 @@ try {
     $startupDeadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
     while ([DateTimeOffset]::UtcNow -lt $startupDeadline) {
         $activeProcesses = Get-InstalledClaudeDamnProcesses
-        $helperReady = -not ($taskNames -contains "$InstallId.Helper") -or
-            -not $taskEnabled["$InstallId.Helper"] -or
+        $helperReady = -not ($taskNames -contains 'claude-damn.Helper') -or
+            -not $taskEnabled['claude-damn.Helper'] -or
             [bool]($activeProcesses | Where-Object { $_.Name -eq $helperFile })
-        $appReady = -not ($taskNames -contains $InstallId) -or
-            -not $taskEnabled[$InstallId] -or
+        $appReady = -not ($taskNames -contains 'claude-damn') -or
+            -not $taskEnabled['claude-damn'] -or
             [bool]($activeProcesses | Where-Object { $_.Name -eq $appFile })
         if ($helperReady -and $appReady) {
             break

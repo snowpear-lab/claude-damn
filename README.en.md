@@ -125,8 +125,7 @@ claude-damn looks for a new version on GitHub when it starts and every 6 hours w
 <summary><strong>Upgrade from an older version</strong></summary>
 
 - **Installed in `D:\Apps\claude-damn`**: **Update check** keeps using that folder. To move to the new default location, download the new release and run `install.cmd`, then delete the old folder once everything works.
-- **1.0.6–1.0.9**: **Update check** selects the compatibility package and keeps the existing executable names, tasks, and user data directory. To switch to the standard package, close Claude, exit the old app from the tray, and back up the installation and user data. Before starting the new app, run `install.cmd -InstallDir <the old dedicated installation folder>`. The installer mirrors that folder, moves the old data to `%LOCALAPPDATA%\claude-damn`, and updates your managed rules and startup tasks. It stops if both data directories exist. Extracting a ZIP alone does not migrate data.
-- **1.0.5**: The repository has moved, and the old updater cannot follow the redirect. Update once by hand as described on the [1.0.6 release page](https://github.com/snowpear-lab/claude-damn/releases/tag/guardian-v1.0.6) (Chinese).
+- **Older installations whose program names start with `ClaudeDesktop`**: These no longer receive updates, and **Update check** finds nothing new. Close Claude, exit the old app from the tray, and back up the installation and user data. Then download the new release and run `install.cmd -InstallDir <the old dedicated installation folder>`. The installer mirrors that folder, moves the old data to `%LOCALAPPDATA%\claude-damn`, and updates your managed rules and startup tasks. It stops if both data directories exist. Extracting a ZIP alone does not migrate data.
 - **The old version hangs during a check**: Opening the app again only brings up the same process. End the old process first, then start the new version.
 
 </details>
@@ -481,7 +480,7 @@ claude-damn/
 ├── assets/                  # Promo video, preview & group QR code used by the README
 ├── .github/workflows/       # Build checks, tag-driven releases & release notes updates
 ├── build.ps1                # Full validation & shared-runtime publish script
-├── build-ota.ps1            # Packages standard & legacy-compatible releases
+├── build-ota.ps1            # Release packaging script
 ├── install.ps1              # Elevated installer / clean uninstaller
 ├── install.cmd              # Double-click installer, takes the same options as install.ps1
 ├── install-gateway.ps1      # Gateway upstream setup & managed gateway installer

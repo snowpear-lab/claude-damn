@@ -123,8 +123,7 @@ claude-damn 启动后会检查 GitHub 上的新版本，运行期间每 6 小时
 <summary><strong>从旧版本升级</strong></summary>
 
 - **安装在 `D:\Apps\claude-damn`**：「检查更新」会继续使用原目录。想改用新的默认目录时，下载新版压缩包并运行 `install.cmd`，确认正常后手动删除旧目录。
-- **1.0.6–1.0.9**：可通过「检查更新」获取兼容包，保留原有程序文件名、计划任务和数据目录。如需切换到标准包，先关闭 Claude，从托盘退出旧版，备份程序目录和用户数据。首次启动新版前，运行 `install.cmd -InstallDir <旧版的专用安装目录>`。脚本会镜像同步该目录，把旧版用户数据迁移到 `%LOCALAPPDATA%\claude-damn`，并更新本用户的托管规则和启动任务。新旧数据目录同时存在时会暂停，避免覆盖。只解压 ZIP 不会迁移数据。
-- **1.0.5**：仓库迁移后，旧版更新器无法跟随原地址的重定向。请按 [1.0.6 发布页](https://github.com/snowpear-lab/claude-damn/releases/tag/guardian-v1.0.6)的说明手动更新一次。
+- **程序文件名以 `ClaudeDesktop` 开头的旧版**：已停止更新，「检查更新」不会再收到新版本。请先关闭 Claude，从托盘退出旧版，备份程序目录和用户数据，再下载新版压缩包，运行 `install.cmd -InstallDir <旧版的专用安装目录>`。脚本会镜像同步该目录，把旧版用户数据迁移到 `%LOCALAPPDATA%\claude-damn`，并更新本用户的托管规则和启动任务。新旧数据目录同时存在时会暂停，避免覆盖。只解压 ZIP 不会迁移数据。
 - **旧版卡在检查且没有响应**：重复打开只会唤起同一个旧进程。请先结束旧进程，再启动新版。
 
 </details>
@@ -548,7 +547,7 @@ claude-damn/
 ├── assets/                  # README 使用的宣传片、动图和群二维码
 ├── .github/workflows/       # 构建检查、标签发布和发布说明更新
 ├── build.ps1                # 完整验证与共享运行时发布脚本
-├── build-ota.ps1            # 标准包与旧版兼容包的发布打包脚本
+├── build-ota.ps1            # 发布打包脚本
 ├── install.ps1              # 管理员安装与清理卸载脚本
 ├── install.cmd              # 双击安装，参数与 install.ps1 相同
 ├── install-gateway.ps1      # 网关上游配置与托管网关安装脚本

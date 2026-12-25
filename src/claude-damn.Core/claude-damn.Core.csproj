@@ -9,7 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Management" Version="8.0.0" />
-    <AssemblyMetadata Include="OtaInstallId" Value="$(OtaInstallId)" Condition="'$(OtaInstallId)' != ''" />
     <EmbeddedResource Include="Resources\ui-en.json" LogicalName="ClaudeDamn.Core.ui-en.json" />
     <InternalsVisibleTo Include="claude-damn.Tests" />
   </ItemGroup>

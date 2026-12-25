@@ -1497,8 +1497,6 @@ internal sealed partial class ProtectionCoordinator
             startInfo.ArgumentList.Add(readyPath);
             startInfo.ArgumentList.Add("-ParentProcessId");
             startInfo.ArgumentList.Add(Environment.ProcessId.ToString());
-            startInfo.ArgumentList.Add("-InstallId");
-            startInfo.ArgumentList.Add(InstallationIdentity.Id);
 
             State.UpdateStatus = "请在系统权限提示中确认更新…";
             updater = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动管理员更新器。");
