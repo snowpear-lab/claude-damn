@@ -561,6 +561,7 @@ public sealed class ClaudeDamnLogger
         @"| (?:proxied|direct|unverified|sentry|desktop-ingest|analytics|tcp-unexpected|tcp-local|tcp-nonlocal|tcp-pairs)=[0-9]{1,7}" +
         @"| gateway-telemetry-blocked=[0-9]{1,19}" +
         @"| tcp-source=" + TcpSources +
+        @"| steps=[a-z0-9-]{1,40}:[0-9]{1,9}(?:,[a-z0-9-]{1,40}:[0-9]{1,9}){0,31}" +
         @"| https-blocked-by=" + HttpsBlocker + @"| https-(?:api|platform|web|claude|anthropic|custom-[1-9][0-9]?)=" + HttpsCode + @")*\z",
         RegexOptions.Compiled);
 
@@ -591,7 +592,8 @@ public sealed class ClaudeDamnLogger
         long durationMs,
         IReadOnlyList<CheckResult>? checks = null,
         bool enabled = true,
-        LiveRouteAudit? audit = null)
+        LiveRouteAudit? audit = null,
+        string steps = "")
     {
         if (!enabled)
         {
@@ -648,6 +650,7 @@ public sealed class ClaudeDamnLogger
                 .Append(" desktop-reject=").Append(audit.RejectVerified ? "ok" :
                     audit.Collected && !audit.TelemetryEnabled ? "skip" : "unknown");
         }
+        if (steps.Length > 0) builder.Append(" steps=").Append(steps);
         var line = builder.ToString();
         if (!SafeLinePattern.IsMatch(line))
         {

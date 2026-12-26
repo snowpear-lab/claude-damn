@@ -13,12 +13,21 @@ public static class ClaudeCliLauncher
     public static string UnknownNotice() => CliLocations.Unknown() is { } program
         ? $"终端运行的 {program} 不在可识别的位置，不受保护。请改用官方脚本或 npm 安装。" : "";
 
+    // Some Python tools (aiohttp) look the proxy up by the scheme of the address. Without these, wss:// goes
+    // direct although HTTPS_PROXY is set, and that connection is cut.
+    internal static IReadOnlyList<KeyValuePair<string, string>> WebSocketVariables { get; } =
+    [
+        new("WSS_PROXY", $"http://127.0.0.1:{ClaudeDamnConfig.IndependentPort}"),
+        new("WS_PROXY", $"http://127.0.0.1:{ClaudeDamnConfig.IndependentPort}")
+    ];
+
     // Host apps such as T3 Code start claude.exe themselves. They need the same variables
     // in their own Claude settings, because the gateway never changes user or system proxies.
     public static IReadOnlyList<KeyValuePair<string, string>> ProxyVariables { get; } =
     [
         new("HTTPS_PROXY", $"http://127.0.0.1:{ClaudeDamnConfig.IndependentPort}"),
         new("HTTP_PROXY", $"http://127.0.0.1:{ClaudeDamnConfig.IndependentPort}"),
+        .. WebSocketVariables,
         new("NO_PROXY", "localhost,127.0.0.1,::1,.local")
     ];
 

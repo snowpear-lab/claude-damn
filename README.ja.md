@@ -227,7 +227,7 @@ ssh はプロキシの環境変数を読み取りません。Claude から実行
 
 claude-damn の「安全起動」およびアカウント切替後の自動起動では Electron の `--no-proxy-server` を付与し、Codex など他アプリにシステムプロキシを残したまま Claude Desktop のみ TUN 経由に限定できます。
 
-- **EXE / MSIX 両対応**：通常 EXE には起動引数と継承プロキシ環境変数（`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`）の除去を適用し、MSIX には Windows アプリケーションアクティベーション引数で渡します。システムプロキシ自体は変更しません。
+- **EXE / MSIX 両対応**：通常 EXE には起動引数と継承プロキシ環境変数（`HTTP_PROXY` / `HTTPS_PROXY` / `WS_PROXY` / `WSS_PROXY` / `ALL_PROXY`）の除去を適用し、MSIX には Windows アプリケーションアクティベーション引数で渡します。システムプロキシ自体は変更しません。
 - **WFP 厳格モードとの連携**：仮想 NIC への厳密な限定には **WFP 厳格モード有効** かつ **「ローカルループバック許可」オフ** を推奨します。起動引数がプロキシ回避を、WFP が非 TUN 通信の遮断を担います。
 
 > [!IMPORTANT]

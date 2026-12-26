@@ -371,6 +371,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
 
         var checkedConfig = _config;
         var sw = Stopwatch.StartNew();
+        var steps = CheckSteps.Begin();
         try
         {
             State.StatusLine = full
@@ -474,6 +475,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         {
             _fullCheckPending = true;
             sw.Stop();
+            var stepTimes = steps.ToString();
             var timeoutMsg = $"监控循环超时（{(full ? "完整检查 >45s" : "轻量检查 >20s")}），已将旧证据标为未验证并执行安全评估";
             RecordNetworkEvent(NetworkEventKind.CheckTimeout);
             State.StatusLine = timeoutMsg;
@@ -497,7 +499,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 State.EmptyChecksMessage = "首次检查超时，请重试完整检查";
             }
 
-            _logger.LogAction(full ? "full-check-timeout" : "light-check-timeout", "timeout", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+            _logger.LogAction(full ? "full-check-timeout" : "light-check-timeout", "timeout", sw.ElapsedMilliseconds,
+                enabled: _config.LoggingEnabled, steps: stepTimes);
             return _lastReport;
         }
         catch (Exception exception)

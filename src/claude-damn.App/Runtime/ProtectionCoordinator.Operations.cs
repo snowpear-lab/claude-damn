@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
@@ -246,20 +247,46 @@ internal sealed partial class ProtectionCoordinator
     /// <summary>Asks once whether ssh started by Claude should use the gateway. After that only the switch changes it.</summary>
     public async Task OfferGatewaySshAsync()
     {
-        if (_config is not { IndependentGatewayEnabled: true, GatewaySshEnabled: null } || _blocked) return;
-        await RunExclusiveAsync("", async () =>
+        var waited = false;
+        // Claude is often started right after an update. The question then has to wait, not to be dropped.
+        while (!_exiting && !_allowExit && _config is { IndependentGatewayEnabled: true, GatewaySshEnabled: null } && !_blocked)
         {
-            try
-            {
-                // Lines pasted by hand are an answer as well.
-                var set = await Task.Run(_services.Ssh.IsSet);
-                if (!set && !await Task.Run(_services.Ssh.CanOffer)) return;
-                var enable = set || _prompt.Choose("让 Claude 里的 ssh 也走独立网关",
-                    SshNotice() + "\n\n只询问这一次，之后可在首页的「配置上游」中更改。", "立即设置", "暂不设置");
-                await SaveSshAsync(enable);
-            }
-            catch (Exception ex) { _prompt.Alert("ssh 设置未更改", ex.Message); }
-        });
+            if (await RunExclusiveAsync("", () => AskGatewaySshAsync(waited))) return;
+            waited = true;
+            await WaitUntilIdleAsync();
+        }
+    }
+
+    private async Task AskGatewaySshAsync(bool waited)
+    {
+        try
+        {
+            // Lines pasted by hand are an answer as well.
+            var set = await Task.Run(_services.Ssh.IsSet);
+            if (!set && !await Task.Run(_services.Ssh.CanOffer)) return;
+            // By now Claude may cover the window, and an unseen question would hold up everything else.
+            if (!set && waited) _prompt.ShowMainWindow();
+            var enable = set || _prompt.Choose("让 Claude 里的 ssh 也走独立网关",
+                SshNotice() + "\n\n只询问这一次，之后可在首页的「配置上游」中更改。", "立即设置", "暂不设置");
+            await SaveSshAsync(enable);
+        }
+        catch (Exception ex) { _prompt.Alert("ssh 设置未更改", ex.Message); }
+    }
+
+    private async Task WaitUntilIdleAsync()
+    {
+        // Continues later, so that an operation started by the one that just ended goes first.
+        var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Changed(object? sender, PropertyChangedEventArgs args)
+        {
+            if (!OperationInProgress) idle.TrySetResult();
+        }
+        State.PropertyChanged += Changed;
+        try
+        {
+            if (OperationInProgress) await idle.Task;
+        }
+        finally { State.PropertyChanged -= Changed; }
     }
 
     public Task<bool> ChangeGatewaySshAsync(bool enable) => RunExclusiveAsync("正在检查 ssh 配置…", async () =>

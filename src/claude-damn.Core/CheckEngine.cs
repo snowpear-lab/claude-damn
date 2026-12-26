@@ -257,7 +257,9 @@ public sealed class ClaudeDamnCheckEngine
         bool full,
         CancellationToken cancellationToken)
     {
+        CheckSteps.Enter("processes");
         var processes = await Task.Run(_processInspector.FindClaudeProcessTree, cancellationToken);
+        CheckSteps.Enter("network");
         var network = await Task.Run(
             () => _probe.CaptureNetworkAsync(config, processes, full, cancellationToken), cancellationToken);
 
@@ -269,6 +271,7 @@ public sealed class ClaudeDamnCheckEngine
                                !config.IsCheckDisabled(ClaudeDamnCheckIds.WebRtc);
         if (runBrowserWebRtc)
         {
+            CheckSteps.Enter("browser-webrtc");
             var browserWebRtc = await _browserProbe!.ProbeAsync(
                 config.EffectiveStunUrls,
                 cancellationToken);
@@ -280,6 +283,7 @@ public sealed class ClaudeDamnCheckEngine
             network = network with { BrowserWebRtc = _lastBrowserWebRtc };
         }
 
+        CheckSteps.Enter("routing-recheck");
         network = await RecheckRoutingAsync(config, network, cancellationToken);
         network = await CheckGlobalTelemetryAsync(config, network, full, cancellationToken);
         if (full || network.ContextChanged)
@@ -288,6 +292,7 @@ public sealed class ClaudeDamnCheckEngine
         }
 
         var includeFullChecks = full || network.ContextChanged || _hasCompletedFullCheck;
+        CheckSteps.Enter("connections");
         return await BuildReportAsync(config, network, processes, includeFullChecks, cancellationToken);
     }
 

@@ -97,6 +97,8 @@ public static class ClaudeLauncher
             if (name.Equals("ELECTRON_RUN_AS_NODE", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("HTTP_PROXY", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("HTTPS_PROXY", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("WS_PROXY", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("WSS_PROXY", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("ALL_PROXY", StringComparison.OrdinalIgnoreCase))
             {
                 startInfo.Environment.Remove(name);
@@ -117,6 +119,8 @@ public static class ClaudeLauncher
         {
             ClaudeGit.UseGateway(startInfo.Environment);
             startInfo.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1,.local";
+            // Desktop itself passes only HTTP_PROXY and HTTPS_PROXY to its sessions.
+            foreach (var (name, value) in ClaudeCliLauncher.WebSocketVariables) startInfo.Environment[name] = value;
             ClaudeWindow.UseForLinks(startInfo.Environment);
         }
         // Desktop sends usage events and crash reports to claude.ai, the address of the chat, so no gateway can tell them

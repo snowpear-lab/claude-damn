@@ -56,6 +56,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         if (!running && config.ProtectCli &&
             !config.IsCheckDisabled(ClaudeDamnCheckIds.IpConsistency))
         {
+            CheckSteps.Enter("cli-processes");
             // Keep standalone CLI processes out of Desktop termination and account switching.
             try { running = new WindowsProcessInspector().FindCliProcessTree().Any(process => !process.UncoveredCli); }
             catch (Exception) { running = false; } // The independent CLI check reports collection errors.
@@ -512,6 +513,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         }
         _gatewaySession = null;
         var (proxyClientName, proxyClientAlive, proxyClientDetail) = DetectProxyClient(config.ProxyClientMode);
+        CheckSteps.Enter("vpn-adapter");
         var (adapter, isFakeIp, hasDefaultRoute, adapterDiagnostic) = await FindBestVpnAdapterAsync(config, cancellationToken);
 
         var adapterGuid = adapter?.Id ?? string.Empty;
@@ -529,12 +531,14 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         var currentWindowsTimezone = TimeZoneInfo.Local.Id;
         var currentLocale = UserLocale();
 
+        CheckSteps.Enter("tcp-table");
         PrepareEvidence(adapter, protectedProcesses, config, refreshDestinations: full);
         full |= _contextChanged;
         var hasAdapterIpv6 = _adapterHasIpv6Route;
         var publicIpv6Routes = _publicIpv6Routes;
         var hasIpv6 = hasAdapterIpv6 || publicIpv6Routes.Count > 0;
 
+        CheckSteps.Enter("helper");
         var helper = await QueryHelperAndWfpAsync(adapter, config, cancellationToken);
         MarkHelperEvidence(helper);
         var connections = _connections;
@@ -566,6 +570,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 helper);
         }
 
+        CheckSteps.Enter("clash-routes");
         await CheckLiveRoutesAsync(config, proxyClientName, cancellationToken);
         var preflight = BuildSkippedSnapshot(config, adapter, localAddress, gateway, dnsServers, connections,
             hasIpv6, currentWindowsTimezone, adapterGuid, isFakeIp, hasDefaultRoute, adapterDiagnostic,
@@ -577,6 +582,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         ClaudeEgressEvidence? egress = null;
         if (config.ClaudeRoutingEnabled)
         {
+            CheckSteps.Enter("claude-routing");
             egress = await ClaudeEgress.CaptureAsync(config, adapterGuid, protectedProcesses, _clock, cancellationToken);
             if (_lastRoutingRows is null || !_lastRoutingRows.SequenceEqual(egress.Routes))
             {
@@ -601,6 +607,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         _lastSystemProxyUri = systemProxyUri;
 
         // Run network probes through the verified active VPN/TUN path
+        CheckSteps.Enter("exit-ip");
         using var roundCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var roundToken = roundCts.Token;
         var runIpv4 = full || EgressRefreshDue();
@@ -684,6 +691,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             ? InspectClashNullableAsync(config, roundToken)
             : Task.FromResult(_lastClashAudit);
 
+        CheckSteps.Enter("dns-stun-https-clash");
         var (resolvedClaudeIps, dnsProbeDetail) = await dnsTask;
         if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.Dns))
         {
@@ -713,6 +721,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         }
 
         // Timezone resolution
+        CheckSteps.Enter("timezone");
         var timezone = _lastTimezone;
         if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.Timezone))
         {
@@ -725,6 +734,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
             RecordTimezone(timezone);
         }
 
+        CheckSteps.Enter("reputation-asn");
         var repTask = CaptureReputationAsync(config, trace.Ip, cancellationToken);
         if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.Asn) && !string.IsNullOrWhiteSpace(trace.Ip))
             RecordAsn(await ProbeAsnAsync(trace.Ip, cancellationToken));

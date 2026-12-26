@@ -226,7 +226,7 @@ ssh 不读取代理环境变量，在 Claude 里运行时会直接连接服务�
 
 claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传入 Electron 支持的 `--no-proxy-server`，使 Claude 绕过 Windows 系统代理并由 TUN 接管连接，Codex 等其他应用仍可继续正常使用系统代理：
 
-- **双安装态参数注入**：传统 EXE 使用独立进程启动参数，MSIX 使用 Windows 应用激活接口传参；传统 EXE 子进程还会移除继承的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 环境变量，不修改系统代理或其他应用环境。
+- **双安装态参数注入**：传统 EXE 使用独立进程启动参数，MSIX 使用 Windows 应用激活接口传参；传统 EXE 子进程还会移除继承的 `HTTP_PROXY` / `HTTPS_PROXY` / `WS_PROXY` / `WSS_PROXY` / `ALL_PROXY` 环境变量，不修改系统代理或其他应用环境。
 - **WFP 内核硬约束协同**：要求严格限定虚拟网卡时，启用 **WFP 严格模式** 并保持 **「允许本机回环」关闭**。启动参数负责绕过代理，WFP 负责拦截非指定 TUN 连接，两者不可相互替代。
 
 > [!IMPORTANT]

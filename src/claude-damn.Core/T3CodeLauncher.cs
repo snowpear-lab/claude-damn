@@ -164,7 +164,11 @@ public static class T3CodeLauncher
         foreach (var (key, expected) in ClaudeCliLauncher.Variables(disableTelemetry))
         {
             var found = entries.Where(v => Text(v, "name").Equals(key, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (found.Length == 0) missing.Add(key);
+            if (found.Length == 0)
+            {
+                // Settings written before 1.0.37 lack these two. Every connection of Claude itself is covered without them.
+                if (!ClaudeCliLauncher.WebSocketVariables.Any(v => v.Key == key)) missing.Add(key);
+            }
             else if (found.Length > 1 || !Matches(found[0], key, expected)) wrong.Add(key);
         }
         if (missing.Count > 0 && wrong.Count > 0) return $"缺少 {string.Join("、", missing)}，{string.Join("、", wrong)} 的值不对";

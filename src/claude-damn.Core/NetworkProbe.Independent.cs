@@ -117,6 +117,7 @@ public sealed partial class WindowsEnvironmentProbe
         Func<string, CancellationToken, Task<JsonElement>> send, CancellationToken token)
     {
         // Ordinary light checks must not interrupt the Helper's retry backoff.
+        CheckSteps.Enter("gateway");
         var reply = await send(full ? "gateway-probe" : "gateway-flow", token);
         GatewayHealth? health = null;
         if (full && reply.TryGetProperty("health", out var value))
@@ -138,6 +139,7 @@ public sealed partial class WindowsEnvironmentProbe
             // Keep the UI flow snapshot immediate. Only the policy decision waits
             // for the paused session, once, and never trusts the previous exit.
             var session = health.Session;
+            CheckSteps.Enter("gateway-recheck");
             reply = await send("gateway-recheck", token);
             const string changed = "网关复核期间会话已改变";
             if (!reply.TryGetProperty("health", out var updated) ||
@@ -161,10 +163,12 @@ public sealed partial class WindowsEnvironmentProbe
         bool full, CancellationToken token)
     {
         ActiveProbeRoute.Value = null;
+        CheckSteps.Enter("windows-settings");
         TimeZoneInfo.ClearCachedData();
         var currentWindowsTimezone = TimeZoneInfo.Local.Id;
         var currentLocale = UserLocale();
         var (clientLang, clientLangSource) = ReadClaudeClientLanguage();
+        CheckSteps.Enter("helper");
         var helper = _helperStatusProvider is null
             ? await ClaudeDamnHelperClient.QueryStatusAsync("", false, token)
             : await _helperStatusProvider("", false, token);
@@ -188,9 +192,11 @@ public sealed partial class WindowsEnvironmentProbe
         ClashAuditResult? clashAudit = _lastClashAudit;
         if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.ClashRules))
         {
+            CheckSteps.Enter("clash");
             clashAudit = await InspectClashNullableAsync(config, token);
             RecordClashRules(clashAudit);
         }
+        CheckSteps.Enter("reputation");
         var reputation = await CaptureReputationAsync(config, health.Ip, token, health);
         // An optional provider may take several seconds. Re-read the local relay
         // after a lookup, even if it timed out, without interrupting its backoff.
@@ -225,6 +231,7 @@ public sealed partial class WindowsEnvironmentProbe
             ? mappedTimezone : string.Empty;
         var changed = health.Session != _gatewaySession;
         _gatewaySession = health.Session;
+        CheckSteps.Enter("tcp-table");
         var (table, internalPairs) = CaptureConnections(processes, now);
         var observations = new Dictionary<string, CollectionObservation>
         {
