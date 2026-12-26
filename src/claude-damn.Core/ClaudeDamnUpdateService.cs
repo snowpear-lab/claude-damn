@@ -11,7 +11,12 @@ public sealed record ClaudeDamnUpdate(
     string PackageName,
     Uri PackageUri,
     Uri ChecksumsUri,
-    Uri ReleaseUri);
+    Uri ReleaseUri,
+    string Notes = "")
+{
+    /// <summary>The headline of the newest version: the first heading of its notes.</summary>
+    public string Summary { get; init; } = "";
+}
 
 public readonly record struct UpdateDownloadProgress(long Received, long? Total, int Reconnecting = 0);
 
@@ -202,6 +207,7 @@ public sealed class ClaudeDamnUpdateService
 
         ClaudeDamnUpdate? selected = null;
         Version? selectedVersion = null;
+        var notes = new SortedDictionary<Version, string>(Comparer<Version>.Create((a, b) => b.CompareTo(a)));
         foreach (var release in document.RootElement.EnumerateArray())
         {
             if (release.TryGetProperty("draft", out var draft) && draft.GetBoolean() ||
@@ -214,10 +220,13 @@ public sealed class ClaudeDamnUpdateService
             if (!tag.StartsWith(prefix, StringComparison.Ordinal)) continue;
             var number = tag[prefix.Length..];
             if (!VersionSuffix.IsMatch(number) || !Version.TryParse(number, out var version) ||
-                version <= installedVersion || selectedVersion is not null && version <= selectedVersion)
+                version <= installedVersion)
             {
                 continue;
             }
+
+            notes[version] = TryGetString(release, "body", out var body) ? NotesForUser(body) : "";
+            if (selectedVersion is not null && version <= selectedVersion) continue;
 
             if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array ||
                 !TryGetAsset(assets, $"{InstallationIdentity.Id}-{number}-windows-x64.zip", out var packageUri) ||
@@ -238,7 +247,23 @@ public sealed class ClaudeDamnUpdateService
             selectedVersion = version;
         }
 
-        return selected;
+        if (selected is null) return null;
+        // An update can skip versions. What those changed applies too, so their notes are shown as well.
+        var shown = notes.Where(entry => entry.Key <= selectedVersion && entry.Value.Length > 0).ToArray();
+        return selected with
+        {
+            Notes = string.Join("\n\n", shown.Select(entry => shown.Length == 1 && entry.Key == selectedVersion
+                ? entry.Value : $"# v{entry.Key}\n\n{entry.Value}")),
+            Summary = notes[selectedVersion!].Split('\n').FirstOrDefault(line => line.StartsWith("## ", StringComparison.Ordinal))?[3..].Trim() ?? ""
+        };
+    }
+
+    // The last section explains how to download and update. Someone reading this in the app is already doing that.
+    private static string NotesForUser(string body)
+    {
+        var text = body.Replace("\r\n", "\n").Trim();
+        var end = ("\n" + text).IndexOf("\n## 更新方式", StringComparison.Ordinal);
+        return end < 0 ? text : text[..Math.Max(end - 1, 0)].TrimEnd();
     }
 
     public static string ParseChecksum(string checksumsText, string packageName)

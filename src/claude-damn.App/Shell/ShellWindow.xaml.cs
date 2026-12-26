@@ -133,6 +133,9 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
     public bool Choose(string title, string message, string action, string other) =>
         PromptDialog.ShowPrompt(this, title, message, false, action, other);
 
+    public bool ConfirmUpdate(ClaudeDamnUpdate update, string message) =>
+        PromptDialog.ShowPrompt(this, $"更新到 v{update.Version}", message, false, "下载并安装", update: update);
+
     // ---------------------------------------------------------------- window
 
     private void ShowFromTray()

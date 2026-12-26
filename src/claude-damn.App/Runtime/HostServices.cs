@@ -1,3 +1,5 @@
+using ClaudeDamn.Core;
+
 namespace ClaudeDamn.App.Runtime;
 
 /// <summary>Dialogs the coordinator may need. Implemented by the active window.</summary>
@@ -12,6 +14,10 @@ public interface IUserPrompt
 
     /// <summary>For a question where both answers go on: names the second one instead of "取消".</summary>
     bool Choose(string title, string message, string action, string other) => Confirm(title, message, false, action);
+
+    /// <summary>Asks before an update and shows what it changes.</summary>
+    bool ConfirmUpdate(ClaudeDamnUpdate update, string message) =>
+        Confirm($"更新到 v{update.Version}", message, warning: false, action: "下载并安装");
 }
 
 /// <summary>Desktop notifications (tray balloon).</summary>

@@ -38,6 +38,14 @@ public sealed partial class WindowsEnvironmentProbe
     private ProbeRouteContext? _routeContext;
     private static readonly AsyncLocal<ProbeRouteContext?> ActiveProbeRoute = new();
 
+    /// <summary>A device in the local network, or one reached through Tailscale and similar (100.64.0.0/10).</summary>
+    internal static bool IsNearby(IPAddress address)
+    {
+        if (!ShouldRequireTunRoute(address)) return true;
+        var bytes = (address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address).GetAddressBytes();
+        return bytes.Length == 4 && bytes[0] == 100 && (bytes[1] & 0xC0) == 64;
+    }
+
     internal static bool ShouldRequireTunRoute(IPAddress address)
     {
         if (IPAddress.IsLoopback(address)) return false;

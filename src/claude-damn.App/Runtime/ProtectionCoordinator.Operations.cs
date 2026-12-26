@@ -1341,8 +1341,7 @@ internal sealed partial class ProtectionCoordinator
             return;
         }
 
-        if (_prompt.Confirm($"更新到 v{update.Version}", UpdateConfirmation,
-            warning: false, action: "下载并安装"))
+        if (_prompt.ConfirmUpdate(update, UpdateConfirmation))
         {
             await InstallUpdateAsync(update);
         }

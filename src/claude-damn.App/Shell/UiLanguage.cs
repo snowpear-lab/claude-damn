@@ -18,6 +18,9 @@ internal static class UiLanguage
 {
     public const string Auto = "auto", Chinese = "zh", English = "en";
 
+    /// <summary>The Tag of text that is shown as it was written, such as release notes.</summary>
+    public const string Original = "original";
+
     private sealed record Shown(string Source, string Text);
 
     private static readonly DependencyProperty[] Named =
@@ -83,7 +86,7 @@ internal static class UiLanguage
     private static void Visit(DependencyObject node)
     {
         // Hidden parts are visited when they get their layout.
-        if (node is UIElement { Visibility: Visibility.Collapsed }) return;
+        if (node is UIElement { Visibility: Visibility.Collapsed } or FrameworkElement { Tag: Original }) return;
         if (node is FrameworkElement)
             foreach (var property in Named) Replace(node, property);
         // Messages and reports are read-only boxes. Text the user can edit is never touched.

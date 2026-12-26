@@ -112,7 +112,7 @@
 
 ### 更新
 
-claude-damn 启动后会检查 GitHub 上的新版本，运行期间每 6 小时再检查一次，连接失败时 15 分钟后重试。发现新版本后，主窗口顶部会显示提示，系统托盘也会弹出通知，点击「立即更新」即可安装。也可以随时点击「检查更新」。
+claude-damn 启动后会检查 GitHub 上的新版本，运行期间每 6 小时再检查一次，连接失败时 15 分钟后重试。发现新版本后，主窗口顶部会显示提示，系统托盘也会弹出通知，点击「查看并更新」会先列出更新内容，确认后才下载安装。跳过了几个版本时，这几个版本的说明会一起列出。也可以随时点击「检查更新」。
 
 - 安装更新会先关闭所有 Claude，包括 Claude Code 会话。请先保存工作。
 - 更新包通过 SHA-256 校验并经管理员确认后才会安装，失败时自动回滚。旧版本只保留最近一份。
@@ -167,6 +167,14 @@ claude-damn 启动后会检查 GitHub 上的新版本，运行期间每 6 小时
 - 首次从首页启动 T3 Code 时，确认后会自动配置 Claude 提供方的代理和相关设置。使用专用程序且账号未登录时，会打开 Claude 官方登录，在浏览器中授权后自动打开 T3 Code。
 - 专用程序不会随本机的 Claude Code 自动更新。需要新版本时，在「诊断工具」点击「更新 T3 Code 专用 Claude」。
 - Desktop 和接入的 CLI 分别检查、阻断和恢复。共用的出口异常可能影响两端。
+
+### Claude 启动的 ssh
+
+ssh 不读取代理环境变量，在 Claude 里运行时会直接连接服务器，独立网关模式下因此会触发阻断。要让它走独立网关，运行 `claude-damn.Cli.exe ssh-config`，把输出的几行加到 `~/.ssh/config` 的末尾。claude-damn 不会自动修改这个文件。
+
+- 只有 Claude 启动的 ssh 走网关，自己终端里的 ssh 不变。已有的 `ProxyJump` 继续有效，跳板机也经网关连接。已写了 `ProxyCommand` 的主机仍按原来的设置连接，不走网关。
+- 网关未运行、Claude 被阻断或节点不放行 ssh 端口时，连接直接失败，不会改走直连。网关重新核验出口时，正在使用的 ssh 也会断开。
+- 重装到其他文件夹后要重新生成。卸载 claude-damn 时请自行删除这几行。
 
 ### 在浏览器中使用 Claude
 
@@ -376,7 +384,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `gateway-status` / `gateway-flow` | 查看网关状态或流量数据 |
 | `gateway-stop` / `gateway-disable` | 停止转发并保留阻断，或停用网关并恢复普通模式 |
 | `gateway-browser [on\|off\|status]` | 让浏览器访问 Claude 相关域名时走独立网关、关闭或查看状态 |
-| `browser [https://url]` | 打开 Claude 专用窗口，窗口内的所有网站都走独立网关 |
+| `browser [url]` | 打开 Claude 专用窗口，窗口内的所有网站都走独立网关。支持 `https://` 网址和 `http://localhost` 等本机网页 |
 | `route <域名或网址>` | 查询 Clash 命中的规则、所走的节点，以及独立网关会不会拒绝。线路异常时退出码为 `1` |
 | `direct-attempts` | 列出本次网关会话中 Claude 没走独立网关、已被拦下的连接 |
 | `open-safe <http(s)://url>` | 启动禁用扩展与非代理 UDP 的一次性安全隔离浏览器，独立网关模式下走网关 |
@@ -387,6 +395,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | :--- | :--- |
 | `claude [参数...]` | 在独立网关就绪时启动独立安装的 Claude CLI，返回它的退出码 |
 | `gateway-cli [on\|t3\|off\|status]` | 接入全部独立 CLI、只接入 T3 Code 专用程序、关闭或查看状态 |
+| `ssh-config` | 输出让 Claude 启动的 ssh 走独立网关的配置，需手动加到 `~/.ssh/config` 末尾 |
 | `t3-check` | 逐项检查 T3 Code 的专用程序、Claude 提供方设置和登录状态，有问题时退出码为 `1` |
 
 **诊断与记录**
@@ -526,7 +535,7 @@ dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 
 ### 发布新版本
 
-推送 `claude-damn-vMAJOR.MINOR.PATCH` 标签后，[发布工作流](./.github/workflows/claude-damn-release.yml)会生成 Windows x64 压缩包和 SHA-256 清单。标签带说明时，说明会成为发布页的正文：
+推送 `claude-damn-vMAJOR.MINOR.PATCH` 标签后，[发布工作流](./.github/workflows/claude-damn-release.yml)会生成 Windows x64 压缩包和 SHA-256 清单。标签必须带说明，说明会成为发布页的正文，也会显示在用户的更新提示里。第一个二级标题（`## `）用作提示中的摘要，「更新方式」一节只留在发布页：
 
 ```powershell
 git tag -a claude-damn-v1.2.3 --cleanup=verbatim -F notes.md

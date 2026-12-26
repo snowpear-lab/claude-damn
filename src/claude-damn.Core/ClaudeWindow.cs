@@ -20,8 +20,17 @@ public static class ClaudeWindow
     private static string Profiles => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), InstallationIdentity.Id, "ClaudeBrowser");
 
-    /// <summary>The program that opens a link in this window, for tools that let the user choose a browser.</summary>
-    internal static string Opener => Path.Combine(AppContext.BaseDirectory, "claude-damn.Cli.exe");
+    /// <summary>
+    /// The program that opens a link in this window, for tools that let the user choose a browser. Some of them read
+    /// the value like a shell, where a backslash or a space changes it.
+    /// </summary>
+    internal static string Opener => ClaudeSsh.PlainPath(ClaudeSsh.Program) ?? ClaudeSsh.Program;
+
+    /// <summary>Command line tools started by Claude open their pages here. The user's own choice of browser stays.</summary>
+    internal static void UseForLinks(IDictionary<string, string?> env)
+    {
+        if (!env.TryGetValue("BROWSER", out var chosen) || string.IsNullOrWhiteSpace(chosen)) env["BROWSER"] = Opener;
+    }
 
     // The bot check and "Continue with Google" are part of the sign-in, but not Claude's own hosts.
     private static readonly string[] SignInHosts = ["claude.ai", "challenges.cloudflare.com", "accounts.google.com"];
@@ -33,8 +42,13 @@ public static class ClaudeWindow
 
     public static Uri Parse(string text) =>
         // Some tools hand over the link with its quotes.
-        Uri.TryCreate(text.Trim().Trim('"'), UriKind.Absolute, out var url) && url.Scheme == Uri.UriSchemeHttps &&
-        url.AbsoluteUri.Length <= 8192 ? url : throw new ArgumentException("专用窗口只能打开 https:// 链接。");
+        Uri.TryCreate(text.Trim().Trim('"'), UriKind.Absolute, out var url) &&
+        (url.Scheme == Uri.UriSchemeHttps || url.Scheme == Uri.UriSchemeHttp && IsThisPc(url)) &&
+        url.AbsoluteUri.Length <= 8192 ? url : throw new ArgumentException("专用窗口只能打开 https:// 链接和本机网页。");
+
+    // The browser connects to these itself, whatever its proxy is. Everything else on such a page uses the gateway.
+    private static bool IsThisPc(Uri url) => url.Host is "localhost" or "127.0.0.1" or "[::1]" ||
+        url.Host.EndsWith(".localhost", StringComparison.Ordinal);
 
     /// <summary>Why the window cannot be used now, or null.</summary>
     public static string? Issue(ClaudeDamnConfig config, GatewayFlow? flow) =>

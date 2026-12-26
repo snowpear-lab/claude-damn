@@ -21,6 +21,9 @@ public sealed class WindowsProcessInspector : IProcessInspector
     public IReadOnlyList<ProcessInfo> FindGatewayProcessTree(IReadOnlyList<string> cliPaths) =>
         FindTree(cliPaths, includeOpened: true);
 
+    /// <summary>The processes whose connections are checked: Desktop, the covered CLI sessions and what they run.</summary>
+    internal static IReadOnlyList<ProcessInfo> FindCheckedProcessTree(IReadOnlyList<string> cliPaths) => FindTree(cliPaths);
+
     public IReadOnlyList<ProcessInfo> FindCliProcessTree() => ClaudeInstallDiscovery.SelectedCliScope() switch
     {
         GatewayCliScope.T3Only => FindT3ProcessTree(),
@@ -44,9 +47,13 @@ public sealed class WindowsProcessInspector : IProcessInspector
             ? WindowsIdentity.GetCurrent().User?.Value ?? string.Empty
             : string.Empty;
         var isWindowProgram = includeOpened ? null : ProcessSnapshot.CreateWindowProgramLookup();
+        // Being left over is a reason to be checked, never one to be let through the gateway.
+        var leftovers = includeOpened ? null : ClaudeLeftovers.Create();
         return cliOnly
-            ? FilterCliTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths, includeT3Code, isWindowProgram)
-            : FilterClaudeTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths, isWindowProgram: isWindowProgram);
+            ? FilterCliTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths, includeT3Code, isWindowProgram,
+                ProcessSnapshot.ConsoleHostOf, leftovers)
+            : FilterClaudeTree(rawEntries, ProcessSnapshot.InspectProcess, currentSid, cliPaths, isWindowProgram: isWindowProgram,
+                consoleHost: ProcessSnapshot.ConsoleHostOf, leftovers: leftovers);
     }
 
     // These have no window of their own. They run scripts and MCP servers for Claude without showing a console.
@@ -69,14 +76,20 @@ public sealed class WindowsProcessInspector : IProcessInspector
         IReadOnlyList<RawProcessEntry> entries,
         Func<int, (string Path, string Sid)> inspector,
         string currentSid,
-        IReadOnlyList<string> cliPaths, bool includeT3Code = true, Func<string, bool>? isWindowProgram = null)
+        IReadOnlyList<string> cliPaths, bool includeT3Code = true, Func<string, bool>? isWindowProgram = null,
+        Func<int, int>? consoleHost = null, ClaudeLeftovers? leftovers = null)
     {
         var inspected = new Dictionary<int, (string Path, string Sid)>();
         (string Path, string Sid) Inspect(int pid) =>
             inspected.TryGetValue(pid, out var known) ? known : inspected[pid] = inspector(pid);
-        var desktop = FilterClaudeTree(entries, Inspect, currentSid, isWindowProgram: isWindowProgram)
+        var hosts = new Dictionary<int, int>();
+        int Host(int pid) => hosts.TryGetValue(pid, out var known) ? known : hosts[pid] = consoleHost!(pid);
+        Func<int, int>? host = consoleHost == null ? null : Host;
+        var desktop = FilterClaudeTree(entries, Inspect, currentSid, isWindowProgram: isWindowProgram, consoleHost: host, leftovers: leftovers)
             .Select(process => process.ProcessId).ToHashSet();
-        return FilterClaudeTree(entries, Inspect, currentSid, cliPaths, includeT3Code, dedicated: !includeT3Code, isWindowProgram)
+        // What Desktop left behind stays out of here, also after Desktop itself was closed.
+        return FilterClaudeTree(entries, Inspect, currentSid, cliPaths, includeT3Code, dedicated: !includeT3Code, isWindowProgram, host,
+                leftovers == null ? null : leftovers with { IsDesktop = _ => false })
             .Where(process => !desktop.Contains(process.ProcessId))
             .Select(process => IsClaudeName(process.Name) && !string.IsNullOrEmpty(process.Path) &&
                 !cliPaths.Contains(process.Path, StringComparer.OrdinalIgnoreCase)
@@ -178,7 +191,8 @@ public sealed class WindowsProcessInspector : IProcessInspector
         Func<int, (string Path, string Sid)> inspector,
         string currentSid,
         IReadOnlyList<string>? cliPaths = null,
-        bool includeT3Code = false, bool dedicated = false, Func<string, bool>? isWindowProgram = null)
+        bool includeT3Code = false, bool dedicated = false, Func<string, bool>? isWindowProgram = null,
+        Func<int, int>? consoleHost = null, ClaudeLeftovers? leftovers = null)
     {
         // An exiting process has no readable path. T3 Code starts many short CLI probes, and one
         // that is just exiting must not be reported as a running Desktop.
@@ -224,21 +238,59 @@ public sealed class WindowsProcessInspector : IProcessInspector
         }
 
         var treeIds = new HashSet<int>(verifiedRootIds);
-        var changed = true;
-        while (changed)
+        // A shell tool can start a second Claude installation. Do not adopt
+        // that installation or its descendants into the dedicated account.
+        bool Belongs(RawProcessEntry entry) =>
+            !IsGuard(entry.Name) &&
+            !(dedicated && IsClaudeName(entry.Name) && !verifiedRootIds.Contains(entry.ProcessId)) &&
+            !(isWindowProgram != null && IsOpenedProgram(entry.Name, Inspect(entry.ProcessId).Path, isWindowProgram));
+        void AddChildren()
         {
-            changed = false;
-            foreach (var entry in entries)
+            var changed = true;
+            while (changed)
             {
-                // A shell tool can start a second Claude installation. Do not adopt
-                // that installation or its descendants into the dedicated account.
-                if (treeIds.Contains(entry.ParentProcessId) && !treeIds.Contains(entry.ProcessId) && !IsGuard(entry.Name) &&
-                    !(dedicated && IsClaudeName(entry.Name) && !verifiedRootIds.Contains(entry.ProcessId)) &&
-                    !(isWindowProgram != null && IsOpenedProgram(entry.Name, Inspect(entry.ProcessId).Path, isWindowProgram)))
+                changed = false;
+                foreach (var entry in entries)
                 {
-                    treeIds.Add(entry.ProcessId);
-                    changed = true;
+                    if (treeIds.Contains(entry.ParentProcessId) && !treeIds.Contains(entry.ProcessId) && Belongs(entry))
+                    {
+                        treeIds.Add(entry.ProcessId);
+                        changed = true;
+                    }
                 }
+            }
+        }
+        AddChildren();
+
+        // A server that a finished command left in the background. The console host of that command is found here too,
+        // and leads to the Git Bash programs, which do not show the value themselves.
+        if (leftovers != null)
+        {
+            var running = entries.Select(entry => entry.ProcessId).ToHashSet();
+            var found = entries.Where(entry => !treeIds.Contains(entry.ProcessId) && !running.Contains(entry.ParentProcessId) &&
+                Belongs(entry) && leftovers.Owns(entry.ProcessId, cliPaths ?? [])).Select(entry => entry.ProcessId).ToArray();
+            treeIds.UnionWith(found);
+            if (found.Length > 0) AddChildren();
+        }
+
+        // The programs of Git Bash itself, its ssh.exe included, are started by a copy of the shell that ends at
+        // once, so their parent is gone. They still use the hidden console that Claude's shell runs in.
+        var adopted = new Dictionary<int, int>();
+        if (consoleHost != null)
+        {
+            var consoles = entries.Where(entry => treeIds.Contains(entry.ProcessId) &&
+                entry.Name.Equals("conhost.exe", StringComparison.OrdinalIgnoreCase)).Select(entry => entry.ProcessId).ToHashSet();
+            if (consoles.Count > 0)
+            {
+                foreach (var entry in entries)
+                {
+                    if (treeIds.Contains(entry.ProcessId)) continue;
+                    var host = consoleHost(entry.ProcessId);
+                    if (!consoles.Contains(host) || !Belongs(entry)) continue;
+                    treeIds.Add(entry.ProcessId);
+                    adopted[entry.ProcessId] = host;
+                }
+                if (adopted.Count > 0) AddChildren();
             }
         }
 
@@ -256,7 +308,8 @@ public sealed class WindowsProcessInspector : IProcessInspector
                 string.IsNullOrEmpty(currentSid) ||
                 string.Equals(inspected.Sid, currentSid, StringComparison.OrdinalIgnoreCase))
             {
-                result.Add(new ProcessInfo(entry.ProcessId, entry.ParentProcessId, entry.Name, inspected.Path, inspected.Sid));
+                result.Add(new ProcessInfo(entry.ProcessId, adopted.GetValueOrDefault(entry.ProcessId, entry.ParentProcessId),
+                    entry.Name, inspected.Path, inspected.Sid));
             }
         }
 
@@ -496,6 +549,17 @@ internal static class ProcessSnapshot
         }
     }
 
+    /// <summary>The process that runs this one's console. 0 when it has none or cannot be read.</summary>
+    internal static int ConsoleHostOf(int processId)
+    {
+        if (!OperatingSystem.IsWindows() || processId <= 4) return 0;
+        using var handle = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)processId);
+        // The two low bits are flags. A process without a console can show the value of its parent, so the caller
+        // must check that the answer is a console host.
+        return !handle.IsInvalid && NativeMethods.NtQueryInformationProcess(handle, NativeMethods.ProcessConsoleHostProcess,
+            out IntPtr host, IntPtr.Size, out _) == 0 ? (int)(host.ToInt64() & ~3L) : 0;
+    }
+
     // Many processes can share an image. Reuse the answer only within one snapshot,
     // since a later process may use a different executable at the same path.
     internal static Func<string, bool> CreateWindowProgramLookup()
@@ -567,7 +631,46 @@ internal static class NativeMethods
 {
     public const uint TH32CS_SNAPPROCESS = 0x00000002;
     public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const uint PROCESS_QUERY_INFORMATION = 0x0400;
+    public const uint PROCESS_VM_READ = 0x0010;
     public const uint TOKEN_QUERY = 0x0008;
+    public const int ProcessConsoleHostProcess = 49;
+
+    [DllImport("ntdll.dll")]
+    public static extern int NtQueryInformationProcess(
+        SafeProcessHandle process,
+        int informationClass,
+        out IntPtr information,
+        int informationLength,
+        out int returnLength);
+
+    [DllImport("ntdll.dll")]
+    public static extern int NtQueryInformationProcess(
+        SafeProcessHandle process,
+        int informationClass,
+        out PROCESS_BASIC_INFORMATION information,
+        int informationLength,
+        out int returnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ReadProcessMemory(
+        SafeProcessHandle process,
+        IntPtr address,
+        ref byte buffer,
+        nint size,
+        out nint read);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_BASIC_INFORMATION
+    {
+        public IntPtr ExitStatus;
+        public IntPtr PebBaseAddress;
+        public IntPtr AffinityMask;
+        public IntPtr BasePriority;
+        public IntPtr UniqueProcessId;
+        public IntPtr InheritedFromUniqueProcessId;
+    }
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern SafeSnapshotHandle CreateToolhelp32Snapshot(uint flags, uint processId);

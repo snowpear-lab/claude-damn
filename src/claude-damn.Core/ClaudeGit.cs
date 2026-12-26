@@ -23,15 +23,20 @@ public static class ClaudeGit
     {
         if (!Path.GetFileName(process.Path).Equals("git-remote-https.exe", StringComparison.OrdinalIgnoreCase))
             return false;
-        var root = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\GitForWindows");
-        using (root)
-        {
-            if (root?.GetValue("InstallPath") is not string path || !Path.IsPathFullyQualified(path) ||
-                !process.Path.Equals(Path.Combine(path, @"mingw64\libexec\git-core\git-remote-https.exe"),
-                    StringComparison.OrdinalIgnoreCase)) return false;
-        }
-        return HasClaudeAncestor(process, tree, roots);
+        return IsInstalled(process.Path, @"mingw64\libexec\git-core\git-remote-https.exe") &&
+            HasClaudeAncestor(process, tree, roots);
     }
+
+    private static bool IsInstalled(string path, string file)
+    {
+        using var root = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\GitForWindows");
+        return root?.GetValue("InstallPath") is string folder && Path.IsPathFullyQualified(folder) &&
+            path.Equals(Path.Combine(folder, file), StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Git Bash programs reach these over loopback. They only hold keys and never go online.
+    internal static bool IsKeyAgent(string name, Func<string> path) =>
+        name.ToLowerInvariant() is "ssh-agent.exe" or "gpg-agent.exe" && IsInstalled(path(), @"usr\bin\" + name);
 
     internal static bool HasClaudeAncestor(ProcessInfo process, IReadOnlyList<ProcessInfo> tree,
         IReadOnlyList<string> roots)

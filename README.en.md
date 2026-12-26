@@ -114,7 +114,7 @@ If you use v2rayN, sing-box, or a similar proxy, read [how each proxy is verifie
 
 ### Updates
 
-claude-damn looks for a new version on GitHub when it starts and every 6 hours while it runs. If GitHub cannot be reached, it tries again after 15 minutes. When there is a new version, a notice appears at the top of the main window and in the system tray; click **Update now** to install it. You can also click **Update check** at any time.
+claude-damn looks for a new version on GitHub when it starts and every 6 hours while it runs. If GitHub cannot be reached, it tries again after 15 minutes. When there is a new version, a notice appears at the top of the main window and in the system tray; click **See what's new** to read the changes, then confirm to download and install. If you skipped versions, their notes are listed too. The notes are in Chinese. You can also click **Update check** at any time.
 
 - Installing an update first closes all Claude programs, including Claude Code sessions. Save your work before you start.
 - An update is installed only after its SHA-256 checksum matches and you approve the administrator prompt. A failed update rolls back automatically. Only the latest previous version is kept.
@@ -169,6 +169,14 @@ A standalone Claude CLI in your terminal or in T3 Code is not protected by defau
 - When you first start T3 Code from the home page, claude-damn asks for confirmation and configures the proxy and related settings of the Claude providers. If the dedicated Claude program is not signed in, it opens the official Claude sign-in. T3 Code opens after you authorize in the browser.
 - The dedicated program does not update along with your local Claude Code. When you need a newer version, use **Update Claude for T3 Code** on the **Tools** page.
 - Desktop and the connected CLI are checked, blocked, and recovered separately. A fault in a shared exit can affect both.
+
+### ssh Started by Claude
+
+ssh does not read the proxy environment variables. When Claude runs it, it connects to the server directly, which gets Claude blocked in independent gateway mode. To send it through the gateway, run `claude-damn.Cli.exe ssh-config` and add the lines it prints to the end of `~/.ssh/config`. claude-damn never edits that file itself.
+
+- Only ssh started by Claude uses the gateway. ssh in your own terminal is unchanged. An existing `ProxyJump` still works, and the jump host is reached through the gateway too. Hosts that already have a `ProxyCommand` keep it and do not use the gateway.
+- If the gateway is not running, Claude is blocked, or the node does not allow the ssh port, the connection fails and never falls back to a direct one. Open ssh sessions also end when the gateway has to verify the exit again.
+- Generate the lines again if you reinstall to another folder, and remove them yourself when you uninstall claude-damn.
 
 ### Claude in Your Browser
 
@@ -311,7 +319,7 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
 | `gateway-status` / `gateway-flow` | Show gateway status or traffic data |
 | `gateway-stop` / `gateway-disable` | Stop forwarding but keep blocking, or turn the gateway off and return to normal mode |
 | `gateway-browser [on\|off\|status]` | Send browser visits to Claude sites through the independent gateway, turn it off, or show status |
-| `browser [https://url]` | Open the dedicated Claude window, where every website goes through the independent gateway |
+| `browser [url]` | Open the dedicated Claude window, where every website goes through the independent gateway. Accepts `https://` links and pages on this PC such as `http://localhost` |
 | `route <domain or URL>` | Show the Clash rule and node for a site, and whether the independent gateway accepts it. Exits with `1` when something is wrong with the route |
 | `direct-attempts` | List the connections Claude tried without the independent gateway in this gateway session. All of them were refused |
 | `open-safe <http(s)://url>` | Open a URL in an ephemeral WebRTC-hardened browser profile, through the gateway in independent gateway mode |
@@ -322,6 +330,7 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
 | :--- | :--- |
 | `claude [args...]` | Start the standalone Claude CLI once the independent gateway is ready, and return its exit code |
 | `gateway-cli [on\|t3\|off\|status]` | Protect every standalone Claude CLI, protect only the T3 Code copy, turn protection off, or show status |
+| `ssh-config` | Print the lines that send ssh started by Claude through the independent gateway. Add them to the end of `~/.ssh/config` yourself |
 | `t3-check` | Check the dedicated program, Claude provider settings, and sign-in of T3 Code item by item. Exits with `1` when something needs attention |
 
 **Diagnostics and history**
@@ -459,7 +468,7 @@ dotnet run --project src\claude-damn.App\claude-damn.App.csproj
 
 ### Publish a Release
 
-Pushing a `claude-damn-vMAJOR.MINOR.PATCH` tag runs the [release workflow](./.github/workflows/claude-damn-release.yml), which builds the Windows x64 archive and the SHA-256 manifest. If the tag has a message, it becomes the release notes:
+Pushing a `claude-damn-vMAJOR.MINOR.PATCH` tag runs the [release workflow](./.github/workflows/claude-damn-release.yml), which builds the Windows x64 archive and the SHA-256 manifest. The tag needs a message. It becomes the release notes and is shown in the app when it offers the update. The first `## ` heading is used as the summary, and the `## 更新方式` section stays on the release page only:
 
 ```powershell
 git tag -a claude-damn-v1.2.3 --cleanup=verbatim -F notes.md

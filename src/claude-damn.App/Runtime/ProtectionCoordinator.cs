@@ -228,7 +228,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         // The window is often hidden in the tray. One balloon per version is enough.
         if (State.AvailableUpdate is not { } update || State.UpdateInstalling || update.Version == _notifiedUpdate) return;
         _notifiedUpdate = update.Version;
-        Notifier?.Notify($"发现新版本 v{update.Version}", "点击这里打开主窗口并更新。", warning: false, timeoutMs: 8000);
+        Notifier?.Notify($"发现新版本 v{update.Version}",
+            (update.Summary.Length == 0 ? "" : update.Summary + "\n") + "点击这里打开主窗口，查看更新内容。", warning: false, timeoutMs: 8000);
     }
 
     public void Dispose()

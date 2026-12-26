@@ -174,12 +174,21 @@
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Style="{StaticResource ShellGhostButton}" Content="稍后"
                                 Command="{Binding PostponeUpdateCommand}" VerticalAlignment="Center" Margin="8,0,0,0"/>
-                        <Button DockPanel.Dock="Right" Style="{StaticResource ShellPrimaryButton}" Content="立即更新"
+                        <Button DockPanel.Dock="Right" Style="{StaticResource ShellPrimaryButton}" Content="查看并更新"
                                 Command="{Binding UpdateCommand}" VerticalAlignment="Center" Margin="16,0,0,0"/>
                         <ui:SymbolIcon Symbol="ArrowDownload24" FontSize="20" VerticalAlignment="Center"
                                        Foreground="{StaticResource ShellPrimaryBrush}"/>
                         <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                             <TextBlock Text="{Binding UpdateNoticeTitle}" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding UpdateNoticeSummary}" Tag="original" TextWrapping="Wrap" FontSize="13" Margin="0,2,0,0">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Triggers>
+                                            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
                             <TextBlock Text="{Binding UpdateNoticeText}" Style="{StaticResource ShellMutedText}" FontSize="13" Margin="0,2,0,0"/>
                         </StackPanel>
                     </DockPanel>

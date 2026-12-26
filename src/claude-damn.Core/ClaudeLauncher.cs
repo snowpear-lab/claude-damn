@@ -117,6 +117,7 @@ public static class ClaudeLauncher
         {
             ClaudeGit.UseGateway(startInfo.Environment);
             startInfo.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1,.local";
+            ClaudeWindow.UseForLinks(startInfo.Environment);
         }
         // Desktop sends usage events and crash reports to claude.ai, the address of the chat, so no gateway can tell them
         // apart. It keeps them back itself when CI has any value. "false" still means "not CI" to most tools Claude starts.

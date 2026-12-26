@@ -30,6 +30,7 @@ public sealed class ClaudeDamnCliContext
     public Func<string, ClaudeDamnConfig, GatewayFlow?, Func<GatewayFlow, GatewayRouteCheck?>, CancellationToken, Task<(bool Success, string Text)>>
         QueryRoute { get; init; } = RouteQuery.RunAsync;
     public Action<Uri, ClaudeDamnConfig> OpenWindow { get; init; } = (url, config) => ClaudeWindow.Open(url, config);
+    internal Func<bool> StartedByClaude { get; init; } = ClaudeSsh.StartedByClaude;
     internal Func<System.Diagnostics.ProcessStartInfo, CancellationToken, Task<int>> RunClaude { get; init; } = ClaudeCliLauncher.RunAsync;
 }
 
@@ -73,13 +74,18 @@ public static class ClaudeDamnCliRunner
         }
 
         // Tools that let the user choose a browser start it with nothing but the link.
-        if (args is [var link] && link.Trim().Trim('"').StartsWith("https://", StringComparison.OrdinalIgnoreCase)) args = ["browser", link];
+        if (args is [var link] && Uri.TryCreate(link.Trim().Trim('"'), UriKind.Absolute, out var page) &&
+            (page.Scheme == Uri.UriSchemeHttps || page.Scheme == Uri.UriSchemeHttp)) args = ["browser", link];
         var command = args[0].Trim().ToLowerInvariant();
         if (command is "-h" or "--help" or "help")
         {
             WriteUsage(ctx.Out);
             return 0;
         }
+
+        // OpenSSH starts these itself, see ClaudeSsh.Config. They write no log and only ssh-config has output.
+        if (command is "ssh-check" or "ssh-tunnel" or "ssh-config")
+            return await ClaudeSsh.RunAsync(command, args[1..], ctx, cancellationToken);
 
         // Standalone proxy diagnostics: NEVER writes client logs or creates account/config state
         if (command == "diagnose-proxy")
@@ -323,11 +329,13 @@ public static class ClaudeDamnCliRunner
                 }
                 case "browser":
                 {
-                    if (args.Length > 2) throw new ArgumentException("用法: browser [https://网址]");
+                    if (args.Length > 2) throw new ArgumentException("用法: browser [网址]");
                     var url = args.Length == 2 ? ClaudeWindow.Parse(args[1]) : ClaudeWindow.Home;
                     var flow = await ReadFlowAsync(ctx, config, cancellationToken);
                     if (ClaudeWindow.Issue(config, flow) is { } issue) throw new InvalidOperationException(issue);
-                    if (await ClaudeWindow.RouteNoticeAsync(ctx.GuardWindow(flow!), cancellationToken) is { } notice) ctx.Error.WriteLine(notice);
+                    // The notice is about signing in. It asks Clash directly, which counts as a stray connection below Claude.
+                    if (args.Length == 1 && !ctx.StartedByClaude() &&
+                        await ClaudeWindow.RouteNoticeAsync(ctx.GuardWindow(flow!), cancellationToken) is { } notice) ctx.Error.WriteLine(notice);
                     ctx.OpenWindow(url, config);
                     ctx.Out.WriteLine("已打开 Claude 专用窗口，窗口内的所有网站都走独立网关。");
                     break;
@@ -351,7 +359,8 @@ public static class ClaudeDamnCliRunner
                         ctx.StateStore.Load().CliBlocked || !ctx.ConfigStore.IsCurrent(configFingerprint))
                         throw new InvalidOperationException("CLI 已阻断，或网关出口与设置未通过复核。请在首页检查后再启动。");
                     var start = ClaudeCliLauncher.CreateStartInfo(executable, args[1..], config.DisableCliTelemetry);
-                    if (args is [_, "auth", "login", ..] && await ClaudeWindow.CanSignInAsync(config,
+                    if (args is not [_, "auth", "login", ..]) ClaudeWindow.UseForLinks(start.Environment);
+                    else if (await ClaudeWindow.CanSignInAsync(config,
                         await ReadFlowAsync(ctx, config, cancellationToken), ctx.GuardWindow, cancellationToken))
                         start.Environment["BROWSER"] = ClaudeWindow.Opener;
                     exitCode = await ctx.RunClaude(start, cancellationToken);
@@ -1182,9 +1191,10 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  live-audit [--t3] | disconnect-test | wfp-loopback-test");
         sb.AppendLine("  gateway-start --claude-only | gateway-start --system-tun (系统路由与 DNS) | gateway-status | gateway-flow | gateway-stop | gateway-disable");
         sb.AppendLine("  gateway-cli [on|t3|off|status] | claude [参数...]   (on 接入全部独立 CLI，t3 仅保护 T3 Code 专用程序)");
+        sb.AppendLine("  ssh-config   (输出让 Claude 里的 ssh 走独立网关的配置，加到 ~/.ssh/config 末尾)");
         sb.AppendLine("  t3-check   (逐项检查 T3 Code 的 Claude 提供方)");
         sb.AppendLine("  gateway-browser [on|off|status]   (浏览器访问 Claude 相关域名时走独立网关)");
-        sb.AppendLine("  browser [https://网址]   (打开 Claude 专用窗口，窗口内的所有网站都走独立网关)");
+        sb.AppendLine("  browser [网址]   (打开 Claude 专用窗口，窗口内的所有网站都走独立网关。支持 https:// 网址和本机网页)");
         sb.AppendLine("  network-history [1|7|30] | block-history [1|7|30]   (block-history 列出每次阻断的原因)");
         sb.AppendLine("  route <域名或网址>   (查询 Clash 命中的规则、节点，以及独立网关会不会拒绝)");
         sb.AppendLine("  direct-attempts   (列出 Claude 没走独立网关、已被拦下的连接)");

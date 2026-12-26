@@ -14,8 +14,7 @@ public sealed partial class WindowsEnvironmentProbe
         Func<int, (string Path, string Sid)> inspect)
     {
         static bool Candidate(TransportEndpoint t) =>
-            t.Protocol == "TCP" && t.LocalAddress is "127.0.0.1" or "::1" &&
-            t.LocalAddress == t.RemoteAddress && t.LocalPort != t.RemotePort &&
+            t.Protocol == "TCP" && t.IsLocal && t.LocalAddress == t.RemoteAddress && t.LocalPort != t.RemotePort &&
             t.LocalPort is > 0 and <= 65535 && t.RemotePort is > 0 and <= 65535 &&
             t.LocalPort != ClaudeDamnConfig.IndependentPort && t.RemotePort != ClaudeDamnConfig.IndependentPort;
 
@@ -49,10 +48,11 @@ public sealed partial class WindowsEnvironmentProbe
     internal static IReadOnlyList<TransportEndpoint> WithPeerNames(
         IReadOnlyList<TransportEndpoint> tcp, IReadOnlyList<ProcessInfo> processes,
         Func<IReadOnlyList<TransportEndpoint>, IReadOnlyDictionary<TransportEndpoint, int>> findPeers,
-        Func<IReadOnlyList<RawProcessEntry>> readProcesses, Func<RawProcessEntry, bool>? isOpened = null)
+        Func<IReadOnlyList<RawProcessEntry>> readProcesses, Func<RawProcessEntry, bool>? isOpened = null,
+        Func<RawProcessEntry, bool>? isKeyAgent = null, Func<RawProcessEntry, bool>? isLeftover = null)
     {
-        tcp = tcp.Where(t => !(t.Accepted && t.IsLoopback)).ToArray();
-        var local = tcp.Where(t => t.IsLoopback && !t.UsesGateway).ToArray();
+        tcp = tcp.Where(t => !(t.Accepted && t.IsLocal || t.IsLanVisit)).ToArray();
+        var local = tcp.Where(t => t.IsLocal && !t.UsesGateway).ToArray();
         if (local.Length == 0) return tcp;
         var peers = findPeers(local);
         var running = readProcesses().DistinctBy(p => p.ProcessId).ToDictionary(p => p.ProcessId);
@@ -77,7 +77,8 @@ public sealed partial class WindowsEnvironmentProbe
                 chain.Add(entry);
                 at = entry.ParentProcessId;
             }
-            return peer.Name;
+            // Left behind by Claude after the tree was read, so the next reading lists it.
+            return chain.Count > 0 && isLeftover?.Invoke(chain[^1]) == true ? "" : peer.Name;
         }
 
         var names = new Dictionary<int, string?>();
@@ -89,7 +90,8 @@ public sealed partial class WindowsEnvironmentProbe
                 result.Add(t);
                 continue;
             }
-            if (!names.TryGetValue(id, out var name)) names[id] = name = OutsideName(peer);
+            if (!names.TryGetValue(id, out var name))
+                names[id] = name = isKeyAgent?.Invoke(peer) == true ? null : OutsideName(peer);
             if (name != null) result.Add(t with { PeerName = name });
         }
         return result;
@@ -102,9 +104,12 @@ public sealed partial class WindowsEnvironmentProbe
         if (!table.Observation.Succeeded) return (table, 0);
         var tcp = WithoutInternalPairs(table.Tcp, processes, ProcessSnapshot.InspectProcess);
         var isWindowProgram = ProcessSnapshot.CreateWindowProgramLookup();
+        var leftovers = ClaudeLeftovers.Create();
         var named = WithPeerNames(tcp, processes, _nativeEvidence.FindLoopbackPeers, ProcessSnapshot.ReadRawEntries,
             peer => WindowsProcessInspector.IsOpenedProgram(peer.Name, ProcessSnapshot.InspectProcess(peer.ProcessId).Path,
-                isWindowProgram));
+                isWindowProgram),
+            peer => ClaudeGit.IsKeyAgent(peer.Name, () => ProcessSnapshot.InspectProcess(peer.ProcessId).Path),
+            peer => leftovers.StartedBy(peer.ProcessId).Length > 0);
         return (table with { Tcp = named }, (table.Tcp.Count - tcp.Count) / 2);
     }
 

@@ -80,6 +80,9 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private string _updateNoticeTitle = string.Empty;
 
+    [ObservableProperty]
+    private string _updateNoticeSummary = string.Empty;
+
     public string UpdateNoticeText { get; } =
         $"当前版本 v{ProtectionCoordinator.GetInstalledVersion()}。更新时会关闭所有 Claude，请先保存工作。";
 
@@ -97,7 +100,11 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         var state = _coordinator.State;
         UpdateWorking = state.UpdateChecking || state.UpdateInstalling;
         HasUpdate = state.AvailableUpdate is not null;
-        if (state.AvailableUpdate is { } found) UpdateNoticeTitle = $"发现新版本 v{found.Version}";
+        if (state.AvailableUpdate is { } found)
+        {
+            UpdateNoticeTitle = $"发现新版本 v{found.Version}";
+            UpdateNoticeSummary = found.Summary;
+        }
         ShowUpdateNotice = HasUpdate && !state.UpdateInstalling && state.AvailableUpdate!.Version != _postponedUpdate;
         UpdateStatus = state.UpdateStatus;
         Downloading = state.DownloadLabel != null;

@@ -30,7 +30,8 @@
         <Grid Margin="23,20,23,21">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
+                <RowDefinition x:Name="NotesRow" Height="Auto"/>
+                <RowDefinition x:Name="BodyRow" Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <Grid>
@@ -57,7 +58,20 @@
                           StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                 </Button>
             </Grid>
-            <TextBox Grid.Row="1" x:Name="Body" Margin="0,15,0,0" IsReadOnly="True" TextWrapping="Wrap"
+            <DockPanel Grid.Row="1" x:Name="NotesArea" Margin="0,16,0,0" Visibility="Collapsed">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <Button x:Name="NotesPage" DockPanel.Dock="Right" Content="在 GitHub 查看" Padding="8,3" FontSize="13"
+                            FocusVisualStyle="{StaticResource PromptFocus}" Style="{StaticResource ShellGhostButton}"/>
+                    <TextBlock Text="更新内容" FontWeight="SemiBold" VerticalAlignment="Center"
+                               Foreground="{StaticResource ShellTextBrush}"/>
+                </DockPanel>
+                <Border Background="{StaticResource ShellInsetBrush}" CornerRadius="8" BorderThickness="1"
+                        BorderBrush="{StaticResource ShellDividerBrush}">
+                    <ScrollViewer x:Name="Notes" Padding="16,14" VerticalScrollBarVisibility="Auto"
+                                  FocusVisualStyle="{StaticResource PromptFocus}" AutomationProperties.Name="更新内容"/>
+                </Border>
+            </DockPanel>
+            <TextBox Grid.Row="2" x:Name="Body" Margin="0,15,0,0" IsReadOnly="True" TextWrapping="Wrap"
                      Background="Transparent" BorderThickness="0" Padding="0" Style="{x:Null}"
                      FontFamily="{StaticResource ShellUiFont}" FontSize="14" TextBlock.LineHeight="23"
                      Foreground="{StaticResource ShellTextSecondaryBrush}" SelectionBrush="{StaticResource ShellPrimaryBrush}"
@@ -69,7 +83,7 @@
                     </ControlTemplate>
                 </TextBox.Template>
             </TextBox>
-            <WrapPanel Grid.Row="2" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <WrapPanel Grid.Row="3" HorizontalAlignment="Right" Margin="0,14,0,0">
                 <Button x:Name="Cancel" Content="取消" MinWidth="84" Margin="0,8,10,0" IsCancel="True"
                         FocusVisualStyle="{StaticResource PromptFocus}" Style="{StaticResource ShellSecondaryButton}"/>
                 <Button x:Name="Accept" MinWidth="84" Margin="0,8,0,0" Padding="17,8" Click="Accept_Click"

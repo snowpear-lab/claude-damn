@@ -307,6 +307,11 @@ public sealed record TransportEndpoint(int ProcessId, string Protocol, string Lo
     internal bool Accepted { get; init; }
     internal bool IsLoopback => System.Net.IPAddress.TryParse(RemoteAddress, out var address) &&
         System.Net.IPAddress.IsLoopback(address);
+    // Windows uses the same address on both ends when this PC talks to itself, also through its LAN or WSL address.
+    internal bool IsLocal => IsLoopback || RemoteAddress == LocalAddress && System.Net.IPAddress.TryParse(RemoteAddress, out _);
+    // Another device opened a page that Claude serves. The network it is in already knows this PC.
+    internal bool IsLanVisit => Accepted && System.Net.IPAddress.TryParse(RemoteAddress, out var address) &&
+        WindowsEnvironmentProbe.IsNearby(address);
     internal bool UsesGateway => RemoteAddress == "127.0.0.1" && RemotePort == ClaudeDamnConfig.IndependentPort;
 }
 

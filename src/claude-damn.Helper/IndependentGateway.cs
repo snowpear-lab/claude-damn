@@ -13,7 +13,7 @@ internal sealed class IndependentGateway : IDisposable
     private readonly GatewayProfile _upstream;
     // The Cli kinds are the standalone CLI (T3 Code). They can be cut without touching Desktop.
     // Code is the Claude Code inside Desktop. It is told apart for the telemetry counts only and is cut together with Desktop.
-    internal enum ClientKind { Denied, Claude, GitHttps, Cli, CliGitHttps, Code }
+    internal enum ClientKind { Denied, Claude, GitHttps, Cli, CliGitHttps, Code, Ssh, CliSsh }
     private readonly Func<IPEndPoint, ClientKind> _authorize;
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(128);
@@ -154,6 +154,7 @@ internal sealed class IndependentGateway : IDisposable
             if (current.GatewayPaths.Contains(owner.Path, StringComparer.OrdinalIgnoreCase))
                 return KindOf(owner.Path, cli, current);
             var roots = current.ExecutablePaths.Concat(current.GatewayCliPaths).ToArray();
+            if (ClaudeSsh.IsTunnel(owner, tree, roots)) return cli ? ClientKind.CliSsh : ClientKind.Ssh;
             if (!ClaudeGit.IsHttpsChild(owner, tree, roots)) return ClientKind.Denied;
             return cli ? ClientKind.CliGitHttps : ClientKind.GitHttps;
         }
@@ -1000,9 +1001,10 @@ internal sealed class IndependentGateway : IDisposable
         long id;
         var sourcePort = ((IPEndPoint)local.Client.RemoteEndPoint!).Port;
         Guid session;
-        var cli = kind is ClientKind.Cli or ClientKind.CliGitHttps;
+        var cli = kind is ClientKind.Cli or ClientKind.CliGitHttps or ClientKind.CliSsh;
         var code = kind is ClientKind.Code;
         var git = kind is ClientKind.GitHttps or ClientKind.CliGitHttps;
+        var ssh = kind is ClientKind.Ssh or ClientKind.CliSsh;
         CancellationToken cut;
         lock (_events)
         {
@@ -1077,7 +1079,7 @@ internal sealed class IndependentGateway : IDisposable
                 throw new InvalidDataException();
             }
             port = address[^2] * 256 + address[^1];
-            target = (git ? "Git · " : "") + (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + port;
+            target = (git ? "Git · " : ssh ? "SSH · " : "") + (head[3] switch { 3 => "域名", 1 => "IPv4", _ => "IPv6" }) + " · TCP " + port;
             host = head[3] == 3
                 ? System.Text.Encoding.ASCII.GetString(address, 1, address[0])
                 : new IPAddress(address.AsSpan(0, address.Length - 2)).ToString();

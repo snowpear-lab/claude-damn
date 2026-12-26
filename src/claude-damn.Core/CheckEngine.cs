@@ -303,7 +303,7 @@ public sealed class ClaudeDamnCheckEngine
         {
             var unexpected = network.TcpEndpoints?.Where(t => !t.UsesGateway).ToArray() ?? [];
             if (!Collected(network, ClaudeDamnCheckIds.ActiveConnections) || unexpected.Length == 0 ||
-                unexpected.Any(t => !t.IsLoopback || t.PeerName.Length > 0)) break;
+                unexpected.Any(t => !t.IsLocal || t.PeerName.Length > 0)) break;
             await Task.Delay(delay, cancellationToken);
             try
             {
@@ -824,12 +824,12 @@ public sealed class ClaudeDamnCheckEngine
 
         static string Mismatch(TransportEndpoint endpoint)
         {
-            if (!IPAddress.TryParse(endpoint.RemoteAddress, out var address))
+            if (!IPAddress.TryParse(endpoint.RemoteAddress, out _))
                 return "目标地址未知，无法核对入口";
-            if (!IPAddress.IsLoopback(address))
+            if (!endpoint.IsLocal)
                 return "目标为非回环地址";
             if (endpoint.RemoteAddress != "127.0.0.1")
-                return "本机回环地址与入口不符";
+                return "本机地址与入口不符";
             return "本机端口与入口不符";
         }
 
@@ -849,8 +849,8 @@ public sealed class ClaudeDamnCheckEngine
             var name = Owner(endpoint);
             var owner = string.IsNullOrWhiteSpace(name) ? $"PID {endpoint.ProcessId}" : $"{name}（PID {endpoint.ProcessId}）";
             var port = endpoint.RemotePort > 0 ? $"TCP {endpoint.RemotePort}" : "目标端口未知";
-            var target = endpoint.IsLoopback ? $"{endpoint.RemoteAddress} · {port}" : port;
-            var peer = !endpoint.IsLoopback ? "" : endpoint.PeerName.Length > 0 ? $"，对端为 {endpoint.PeerName}" : "，未能核实对端程序";
+            var target = endpoint.IsLocal ? $"{endpoint.RemoteAddress} · {port}" : port;
+            var peer = !endpoint.IsLocal ? "" : endpoint.PeerName.Length > 0 ? $"，对端为 {endpoint.PeerName}" : "，未能核实对端程序";
             lines.Add($"{owner} → {target}，{Mismatch(endpoint)}{peer}");
         }
         if (unexpectedEndpoints.Length > limit)
@@ -863,9 +863,8 @@ public sealed class ClaudeDamnCheckEngine
                 ["unexpected"] = "nonzero",
                 ["unexpected_count"] = unexpectedEndpoints.Length.ToString(),
                 ["nonloopback_count"] = unexpectedEndpoints.Count(t =>
-                    IPAddress.TryParse(t.RemoteAddress, out var ip) && !IPAddress.IsLoopback(ip)).ToString(),
-                ["loopback_count"] = unexpectedEndpoints.Count(t =>
-                    IPAddress.TryParse(t.RemoteAddress, out var ip) && IPAddress.IsLoopback(ip)).ToString(),
+                    IPAddress.TryParse(t.RemoteAddress, out _) && !t.IsLocal).ToString(),
+                ["loopback_count"] = unexpectedEndpoints.Count(t => t.IsLocal).ToString(),
                 ["unexpected_sources"] = string.Join(",", unexpectedEndpoints
                     .Select(t => ConnectionSource(t, Owner(t))).Distinct().Take(limit)),
                 ["gateway_endpoint"] = gateway
@@ -882,7 +881,7 @@ public sealed class ClaudeDamnCheckEngine
             return text.Length > 0 ? text : "unknown";
         }
 
-        var side = endpoint.IsLoopback ? "local" : IPAddress.TryParse(endpoint.RemoteAddress, out _) ? "remote" : "unknown";
+        var side = endpoint.IsLocal ? "local" : IPAddress.TryParse(endpoint.RemoteAddress, out _) ? "remote" : "unknown";
         var peer = endpoint.PeerName.Length > 0 ? $"({Safe(endpoint.PeerName)})" : "";
         return $"{Safe(owner)}>{side}:{endpoint.RemotePort}{peer}";
     }

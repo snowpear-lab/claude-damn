@@ -1,12 +1,14 @@
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using ClaudeDamn.Core;
 
 namespace ClaudeDamn.App.Shell;
 
 internal partial class PromptDialog : Window
 {
-    internal PromptDialog(string title, string message, bool warning, string? action = null, string cancel = "取消")
+    internal PromptDialog(string title, string message, bool warning, string? action = null, string cancel = "取消",
+        ClaudeDamnUpdate? update = null)
     {
         InitializeComponent();
         Title = title;
@@ -24,15 +26,26 @@ internal partial class PromptDialog : Window
         Cancel.Visibility = confirm ? Visibility.Visible : Visibility.Collapsed;
         Cancel.IsDefault = confirm;
         Accept.IsDefault = !confirm;
-        MaxHeight = Math.Min(540, SystemParameters.WorkArea.Height);
+        MaxHeight = Math.Min(update == null ? 540 : 760, SystemParameters.WorkArea.Height);
+        if (update != null)
+        {
+            // Only the notes give way when the screen is small.
+            Width = 660;
+            NotesRow.Height = new(1, GridUnitType.Star);
+            BodyRow.Height = GridLength.Auto;
+            NotesArea.Visibility = Visibility.Visible;
+            Notes.Content = update.Notes.Length > 0 ? new ReleaseNotesPanel(update.Notes)
+                : new System.Windows.Controls.TextBlock { Text = "没有读到这个版本的更新说明，请在 GitHub 查看。", TextWrapping = TextWrapping.Wrap };
+            NotesPage.Click += (_, _) => OpenPage(update.ReleaseUri);
+        }
         MaxWidth = SystemParameters.WorkArea.Width;
         Loaded += (_, _) => (confirm ? Cancel : Accept).Focus();
     }
 
     internal static bool ShowPrompt(Window owner, string title, string message, bool warning, string? action = null,
-        string cancel = "取消")
+        string cancel = "取消", ClaudeDamnUpdate? update = null)
     {
-        var dialog = new PromptDialog(title, message, warning, action, cancel);
+        var dialog = new PromptDialog(title, message, warning, action, cancel, update);
         if (owner.IsVisible && owner.WindowState != WindowState.Minimized)
         {
             dialog.Owner = owner;
@@ -51,6 +64,13 @@ internal partial class PromptDialog : Window
             return;
         }
         base.OnPreviewKeyDown(e);
+    }
+
+    // The update check accepts only an https address on github.com.
+    private static void OpenPage(Uri page)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true })?.Dispose(); }
+        catch (System.ComponentModel.Win32Exception) { }
     }
 
     private void Dismiss_Click(object sender, RoutedEventArgs e) => Close();

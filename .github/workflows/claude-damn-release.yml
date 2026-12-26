@@ -42,14 +42,14 @@ jobs:
         run: |
           ./build-ota.ps1 -Version $env:VERSION -OutputDir (Join-Path $env:RUNNER_TEMP 'ota')
 
-      # An annotated version tag carries the notes as its message. Bash keeps the UTF-8 bytes unchanged.
+      # An annotated version tag carries the notes as its message. The app shows them when it offers the update. Bash keeps the UTF-8 bytes unchanged.
       - name: Read release notes from the tag
         shell: bash
         run: |
           read -r type sha < <(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | .type + " " + .sha')
-          if [[ "$type" == tag ]]; then
-            gh api "repos/$GH_REPO/git/tags/$sha" --jq .message > "$RUNNER_TEMP/release-notes.md"
-          fi
+          [[ "$type" == tag ]] || { echo "::error::Use an annotated tag with the release notes as its message."; exit 1; }
+          gh api "repos/$GH_REPO/git/tags/$sha" --jq .message > "$RUNNER_TEMP/release-notes.md"
+          grep -q '^## ' "$RUNNER_TEMP/release-notes.md" || { echo "::error::The release notes need a heading."; exit 1; }
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -67,9 +67,7 @@ jobs:
             if ($target -ne $commit) { throw 'Release tag points to another commit' }
             gh release upload $tag $package $checksums --repo $env:GH_REPO --clobber
           } else {
-            $options = @('--target', $commit, '--latest')
-            if (Test-Path -LiteralPath $notes) { $options += @('--notes-file', $notes) }
-            else { $options += '--generate-notes' }
+            $options = @('--target', $commit, '--latest', '--notes-file', $notes)
             gh release create $tag $package $checksums --repo $env:GH_REPO --title "claude-damn v$env:VERSION" @options
           }
           exit $LASTEXITCODE
