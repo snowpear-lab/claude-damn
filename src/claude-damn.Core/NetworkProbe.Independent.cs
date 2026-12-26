@@ -124,8 +124,10 @@ public sealed partial class WindowsEnvironmentProbe
             health = sample.Health;
         }
         if (health == null) return new(false, "独立网关未启动或未响应，请重新启用");
-        if (!full && !health.Ready && health.Rechecking && health.Session != Guid.Empty &&
-            health.IsFresh(_clock.UtcNow) && GatewayHealth.SupportsRouteGuard(reply) &&
+        // The PC slept since the last probe. The helper pauses forwarding for such a reading and probes again.
+        var expired = health.Ready && health.IsExpired(_clock.UtcNow);
+        if (!full && (expired || !health.Ready && health.Rechecking && health.IsFresh(_clock.UtcNow)) &&
+            health.Session != Guid.Empty && GatewayHealth.SupportsRouteGuard(reply) &&
             reply.TryGetProperty("ok", out var online) && online.ValueKind == JsonValueKind.True)
         {
             // Keep the UI flow snapshot immediate. Only the policy decision waits
@@ -136,7 +138,8 @@ public sealed partial class WindowsEnvironmentProbe
             if (!reply.TryGetProperty("health", out var updated) ||
                 updated.Deserialize<GatewayHealth>() is not { } verified) return new(false, changed);
             // Clash was switched again meanwhile. The next poll reads the new session from the start.
-            if (verified.Ready && verified.Session != session)
+            // An expired reading always ends its session, so there the new one is the answer.
+            if (!expired && verified.Ready && verified.Session != session)
                 return new(false, changed, CheckedAt: verified.CheckedAt) { Recoverable = true };
             health = verified;
         }

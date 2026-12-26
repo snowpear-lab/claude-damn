@@ -180,7 +180,11 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         await RecoverAccountSwitchAsync();
         // Covers a switch turned on by an older version, and settings that were rewritten since.
         if (_config.DisableCliTelemetry) SyncClaudeCode();
-        var helperReady = await EnsureHelperAvailableAsync();
+        var helper = await EnsureHelperAvailableAsync();
+        var helperReady = helper.Success;
+        // Before the process monitor and the first check: a session that is already open, for example after an update,
+        // must not be judged while the gateway is merely not started yet.
+        if (helperReady) await RestoreGatewayAsync(helper);
         if (_exiting || _allowExit)
         {
             return;
@@ -309,6 +313,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         try
         {
             var report = await RunCheckCoreAsync(full);
+            // The computer slept during that check, so it says nothing about the network. Check again at once.
+            while (_checkSpannedSleep) report = await RunCheckCoreAsync(full: true);
             if (report is not null) StartExitAllowlist(report);
             return report;
         }
@@ -343,8 +349,16 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         return true;
     }
 
+    private bool _checkSpannedSleep;
+
+    // The limits end a check that is awake within moments, so a much longer one was stopped by standby. Only with the
+    // gateway: it pauses forwarding by itself until a new exit probe passes, whatever this check has found.
+    internal static bool SpannedSleep(ClaudeDamnConfig config, TimeSpan duration, TimeSpan limit) =>
+        config.IndependentGatewayEnabled && duration > limit + TimeSpan.FromSeconds(15);
+
     private async Task<ClaudeDamnReport?> RunCheckCoreAsync(bool full, bool refreshReputation = false)
     {
+        _checkSpannedSleep = false;
         var version = _networkChanges.Version;
         if (!NetworkCurrent(version)) return null;
         full |= _fullCheckPending;
@@ -443,6 +457,15 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         }
         catch (OperationCanceledException) when (_exiting || !NetworkCurrent(version))
         {
+            return null;
+        }
+        catch (OperationCanceledException) when (ReferenceEquals(checkedConfig, _config) &&
+            SpannedSleep(checkedConfig, _services.CheckDuration(sw), TimeSpan.FromSeconds(full ? 45 : 20)))
+        {
+            _fullCheckPending = true;
+            _checkSpannedSleep = true;
+            State.StatusLine = "检查期间电脑进入过待机，正在重新检查…";
+            _logger.LogAction("check-after-sleep", "retry", sw.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
             return null;
         }
         catch (OperationCanceledException)
@@ -977,7 +1000,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             return;
         }
 
-        if (!report.Network.HelperAlive && await EnsureHelperAvailableAsync())
+        if (!report.Network.HelperAlive && (await EnsureHelperAvailableAsync()).Success)
         {
             if (!_timezoneRecoveryReady)
             {
@@ -1385,7 +1408,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         return true;
     }
 
-    private async Task<bool> EnsureHelperAvailableAsync()
+    private async Task<HelperCallResult> EnsureHelperAvailableAsync()
     {
         var status = await _helper.EnsureStartedAsync();
         if (!status.Success)
@@ -1393,8 +1416,37 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             _timezoneOperationError = status.Detail;
         }
 
-        return status.Success;
+        return status;
     }
+
+    /// <summary>
+    /// Starts the enabled gateway again after an update or a restart of the helper. It forwards nothing before its own
+    /// exit probe passes and keeps a saved block, so a failure here leaves the first check to end Claude as before.
+    /// </summary>
+    private Task RestoreGatewayAsync(HelperCallResult helper) =>
+        !_config.IndependentGatewayEnabled || _config.ManagedGatewayEnabled || !helper.SupportsGatewayMonitoring ||
+        _config.ProtectCli && helper.CliIssue is not null || _config.GatewayT3Only && !helper.SupportsT3Only
+            ? Task.CompletedTask
+            : RunExclusiveAsync("正在恢复独立网关…", async () =>
+            {
+                var watch = Stopwatch.StartNew();
+                try
+                {
+                    if (Gateway.Read() is null || await ReadFlowAsync(_checkCancellation.Token) is not null) return;
+                    if (!await EnterCheckAsync()) return;
+                    HelperCallResult result;
+                    try { result = await _helper.SendAsync("gateway-start-claude", null, timeoutMs: 20000); }
+                    finally { _checkGate.Release(); }
+                    _logger.LogAction("gateway-restore", result.Success ? "ok" : "fail", watch.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+                    if (!result.Success) AppendToolOutput("[警告] 独立网关未能自动恢复：" + result.Detail);
+                }
+                catch (OperationCanceledException) when (_exiting) { }
+                catch (Exception ex)
+                {
+                    _logger.LogAction("gateway-restore", "fail", watch.ElapsedMilliseconds, enabled: _config.LoggingEnabled);
+                    AppendToolOutput("[警告] 独立网关未能自动恢复：" + ex.Message);
+                }
+            });
 
     private async Task EnsureExitTimezoneAsync(ClaudeDamnReport report)
     {

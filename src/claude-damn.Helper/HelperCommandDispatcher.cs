@@ -236,6 +236,8 @@ internal sealed class HelperCommandDispatcher
             if (request.Command is "gateway-probe" or "gateway-recheck")
             {
                 var relay = _gateway?.Independent;
+                // The app may see an expired reading before the gateway's own watch does. Pause first, then probe.
+                relay?.RevalidateExit();
                 var health = relay is null ? new GatewayHealth(false, "独立网关未启动")
                     : await relay.ProbeAsync(recheckOnly: request.Command == "gateway-recheck");
                 return new { ok = health.Ready, supportsGatewayRouteGuard = true, health };

@@ -119,7 +119,7 @@ claude-damn looks for a new version on GitHub when it starts and every 6 hours w
 - Installing an update first closes all Claude programs, including Claude Code sessions. Save your work before you start.
 - An update is installed only after its SHA-256 checksum matches and you approve the administrator prompt. A failed update rolls back automatically. Only the latest previous version is kept.
 - Account data and settings are in `%LOCALAPPDATA%\claude-damn`. Updates do not change them.
-- If the independent gateway is not running after an update, click **Restart gateway** on the home page, then run **Full check**.
+- An enabled independent gateway starts again by itself after an update and forwards traffic only once the exit check passes. If it is still not running, click **Restart gateway** on the home page, then run **Full check**.
 
 <details>
 <summary><strong>Upgrade from an older version</strong></summary>

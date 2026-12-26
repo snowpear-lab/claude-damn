@@ -21,7 +21,7 @@ internal sealed partial class ProtectionCoordinator
     {
         try
         {
-            var ready = await EnsureHelperAvailableAsync();
+            var ready = (await EnsureHelperAvailableAsync()).Success;
             if (ready)
             {
                 var (restoreStaleTimezone, runFullCheck) =

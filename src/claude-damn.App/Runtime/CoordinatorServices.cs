@@ -87,6 +87,9 @@ internal sealed class CoordinatorServices
     /// <summary>How long a gateway paused by an upstream outage may recover before Claude is closed.</summary>
     public TimeSpan GatewayGrace { get; init; } = TimeSpan.FromSeconds(20);
 
+    /// <summary>How long a check has run, including time asleep. Tests replace it.</summary>
+    public Func<System.Diagnostics.Stopwatch, TimeSpan> CheckDuration { get; init; } = watch => watch.Elapsed;
+
     /// <summary>Watches Claude processes, network changes and the Windows proxy setting. Off in tests.</summary>
     public bool WatchSystem { get; init; } = true;
 

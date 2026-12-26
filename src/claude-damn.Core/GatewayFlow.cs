@@ -172,6 +172,9 @@ public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", st
 
     public bool IsFresh(DateTimeOffset now) => CheckedAt is { } at && at <= now && now - at <= TimeSpan.FromSeconds(45);
 
+    /// <summary>Only too old. A reading without a time or from the future is not expired but invalid.</summary>
+    public bool IsExpired(DateTimeOffset now) => CheckedAt is { } at && at <= now && !IsFresh(now);
+
     public bool MatchesPolicy(ClaudeDamnConfig config) => Ready && ClaudeEgress.IsPublicTarget(Ip)
         && WindowsEnvironmentProbe.ValidCountryCode(Country)
         && ClaudeDamnCheckEngine.IsExpectedExit(Ip, Country, config);

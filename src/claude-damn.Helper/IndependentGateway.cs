@@ -417,6 +417,15 @@ internal sealed class IndependentGateway : IDisposable
         GatewayHealth current;
         lock (_events) current = _health;
         if (!current.Ready) return false;
+        // Heartbeats keep the reading young, so the PC slept. The exit may have changed meanwhile:
+        // nothing is forwarded before a new probe, but Claude may stay open for it.
+        if (current.IsExpired(DateTimeOffset.UtcNow))
+        {
+            var paused = UpdateHealth(current.Session, new(false, "出口核验已过期（电脑可能刚从待机中恢复），已暂停转发并重新核验",
+                CheckedAt: DateTimeOffset.UtcNow) { Rechecking = true, Recoverable = true });
+            if (paused.Rechecking) _ = RecheckAsync();
+            return false;
+        }
         var verified = ApplyExitPolicy(current);
         if (verified.Ready) return true;
         UpdateHealth(current.Session, verified with { CheckedAt = DateTimeOffset.UtcNow });
