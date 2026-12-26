@@ -13,10 +13,12 @@ internal sealed record FlowSegment(string Up, string Down, FlowPulse? Pulse, boo
     public string SubLabel => RatesShownBelow ? "" : Down;
 }
 internal sealed record FlowMetric(string Label, string Value, Tone Tone = Tone.Default);
-internal sealed record BlockedRow(string Client, string Service, string Purpose, string Target, string Time, string Count);
-internal sealed record BlockedView(string Total, string Summary, BlockedRow[] Rows)
+internal sealed record BlockedRow(string Service, string Purpose, string Target, string Time, string Count);
+/// <summary>What one program sent. The count covers rows the helper no longer lists.</summary>
+internal sealed record BlockedGroup(string Client, string Count, BlockedRow[] Rows);
+internal sealed record BlockedView(string Total, string Summary, BlockedGroup[] Groups)
 {
-    internal static BlockedView Compose(LiveRouteAudit? sample, GatewayFlow? flow)
+    internal static BlockedView Compose(LiveRouteAudit? sample, GatewayFlow? flow, bool codeSilenced)
     {
         if (sample?.GatewayBlocked is not { } total || flow == null)
             return new("—", "暂无有效采样，请复检线路与遥测。", []);
@@ -25,9 +27,10 @@ internal sealed record BlockedView(string Total, string Summary, BlockedRow[] Ro
                 : "当前只审计，不拦截。可在「设置」开启桌面上报或分析服务阻断。", []);
         if (flow.TelemetryBlocks is not { } blocks)
             return new(total.ToString(), "当前助手只提供总次数，请更新并重启管理员助手后查看明细。", []);
+        var today = flow.At.ToLocalTime().Date;
         string At(DateTimeOffset at) => at.ToLocalTime().ToString(
-            at.ToLocalTime().Date == flow.At.ToLocalTime().Date ? "HH:mm:ss" : "MM-dd HH:mm");
-        var rows = blocks.Select(b => new BlockedRow(b.Cli ? "CLI" : "Desktop",
+            at.ToLocalTime().Date == today ? "HH:mm:ss" : "MM-dd HH:mm");
+        BlockedRow Row(TelemetryBlock b) => new(
             b.Service switch
             {
                 TelemetryTarget.DesktopIngest => "Sentry", TelemetryTarget.DeviceBridge => "设备连接", _ => b.Service.ToString()
@@ -40,10 +43,19 @@ internal sealed record BlockedView(string Total, string Summary, BlockedRow[] Ro
                 TelemetryTarget.Statsig => "功能开关和实验统计",
                 TelemetryTarget.DeviceBridge => "登记电脑名，供手机和云端会话使用本机",
                 _ => ""
-            }, $"{b.Host}:{b.Port}", b.Count == 1 ? At(b.Last) : $"首次 {At(b.First)} · 最近 {At(b.Last)}", $"{b.Count} 次")).ToArray();
+            }, $"{b.Host}:{b.Port}", b.Count == 1 ? At(b.Last) : $"首次 {At(b.First)} · 最近 {At(b.Last)}", $"{b.Count} 次");
+        BlockedGroup Group(string client, long count, Func<TelemetryBlock, bool> own) =>
+            new(client, $"{count} 次", blocks.Where(own).Select(Row).ToArray());
+        var counts = sample.GatewaySample!;
+        BlockedGroup[] groups = counts.CodeBlocked is { } code
+            ? [Group("Claude Desktop", total - counts.CliBlocked - code, b => !b.Cli && !b.Code),
+                Group("Desktop 内 Claude Code", code, b => b.Code), Group("独立 CLI", counts.CliBlocked, b => b.Cli)]
+            // This helper cannot tell the two apart.
+            : [Group("Claude Desktop（含其中的 Claude Code）", total - counts.CliBlocked, b => !b.Cli), Group("独立 CLI", counts.CliBlocked, b => b.Cli)];
         var rest = total - blocks.Sum(b => b.Count);
         return new(total.ToString(), "以下请求在连接上游前已被拒绝，没有发往对应服务。网关只收到目标地址，不含上报正文。" +
-            (rest > 0 ? $"另有 {rest} 次发往其他域名，未单独列出。" : ""), rows);
+            (rest > 0 ? $"另有 {rest} 次发往其他域名，未单独列出。" : "") +
+            (codeSilenced ? "Claude Code 的新会话已自行关闭用量统计和错误上报，不会到达网关，次数可能为 0。" : ""), groups);
     }
 }
 internal sealed record TelemetryView(string Status, Tone Tone, string Source, FlowMetric[] Metrics, string Note)
@@ -86,10 +98,11 @@ internal sealed record TelemetryView(string Status, Tone Tone, string Source, Fl
             gateway ? $"{(config.BlockDesktopTelemetry ? "拦截" : "审计")}桌面上报 · {(config.BlockGatewayAnalytics ? "拦截" : "审计")}分析服务"
             : sample!.TelemetryState;
         if (sample?.GatewaySample is { Services: not null } counts)
-            note += $"   |   Desktop 活跃 {counts.Active - counts.CliActive} · 拦截 {counts.Blocked - counts.CliBlocked}" +
-                $"   |   CLI 活跃 {counts.CliActive} · 拦截 {counts.CliBlocked}";
+            note += $"   |   Desktop 活跃 {counts.Active - counts.CliActive - (counts.CodeActive ?? 0)} · 拦截 {counts.Blocked - counts.CliBlocked - (counts.CodeBlocked ?? 0)}" +
+                (counts.CodeBlocked is { } code ? $"   |   Desktop 内 Claude Code 活跃 {counts.CodeActive ?? 0} · 拦截 {code}" : "") +
+                $"   |   独立 CLI 活跃 {counts.CliActive} · 拦截 {counts.CliBlocked}";
         else if (sample is { Services: null }) note += $" · 分析服务共 {sample.Analytics} 条，助手未提供明细";
-        return new(status, tone, source, metrics, note) { Blocked = gateway ? BlockedView.Compose(sample, flow) : null };
+        return new(status, tone, source, metrics, note) { Blocked = gateway ? BlockedView.Compose(sample, flow, config.DisableCliTelemetry) : null };
     }
 }
 

@@ -244,26 +244,37 @@
                             <StackPanel>
                                 <TextBlock Text="已拦截的遥测请求" FontWeight="SemiBold"/>
                                 <TextBlock Text="{Binding Blocked.Summary}" Style="{StaticResource ShellMutedText}" FontSize="12" Margin="0,4,0,0"/>
-                                <ItemsControl ItemsSource="{Binding Blocked.Rows}">
+                                <ItemsControl ItemsSource="{Binding Blocked.Groups}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Grid Margin="0,10,0,0">
-                                                <Grid.RowDefinitions>
-                                                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                                                </Grid.RowDefinitions>
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="76"/><ColumnDefinition Width="150"/>
-                                                    <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Text="{Binding Client}"/>
-                                                <TextBlock Grid.Column="1" Text="{Binding Service}" FontWeight="SemiBold"/>
-                                                <TextBlock Grid.Column="2" Text="{Binding Target}" Style="{StaticResource ShellMonoText}" TextWrapping="Wrap"/>
-                                                <TextBlock Grid.Column="3" Text="{Binding Count}" Margin="14,0,0,0"/>
-                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Purpose}" Style="{StaticResource ShellCaption}"
-                                                           FontSize="12" Margin="0,2,0,0"/>
-                                                <TextBlock Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="2" Text="{Binding Time}"
-                                                           Style="{StaticResource ShellCaption}" FontSize="12" Margin="0,2,0,0"/>
-                                            </Grid>
+                                            <StackPanel Margin="0,14,0,0">
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Count}" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding Client}" FontWeight="SemiBold"/>
+                                                </DockPanel>
+                                                <ItemsControl ItemsSource="{Binding Rows}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Grid Margin="0,10,0,0">
+                                                                <Grid.RowDefinitions>
+                                                                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                                                                </Grid.RowDefinitions>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="16"/><ColumnDefinition Width="190"/>
+                                                                    <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="1" Text="{Binding Service}"/>
+                                                                <TextBlock Grid.Column="2" Text="{Binding Target}" Style="{StaticResource ShellMonoText}" TextWrapping="Wrap"/>
+                                                                <TextBlock Grid.Column="3" Text="{Binding Count}" Margin="14,0,0,0"/>
+                                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Purpose}" Style="{StaticResource ShellCaption}"
+                                                                           FontSize="12" Margin="0,2,0,0"/>
+                                                                <TextBlock Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="2" Text="{Binding Time}"
+                                                                           Style="{StaticResource ShellCaption}" FontSize="12" Margin="0,2,0,0"/>
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>

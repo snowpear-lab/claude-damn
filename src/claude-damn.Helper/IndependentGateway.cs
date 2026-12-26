@@ -12,7 +12,8 @@ internal sealed class IndependentGateway : IDisposable
     private readonly TcpListener _listener;
     private readonly GatewayProfile _upstream;
     // The Cli kinds are the standalone CLI (T3 Code). They can be cut without touching Desktop.
-    internal enum ClientKind { Denied, Claude, GitHttps, Cli, CliGitHttps }
+    // Code is the Claude Code inside Desktop. It is told apart for the telemetry counts only and is cut together with Desktop.
+    internal enum ClientKind { Denied, Claude, GitHttps, Cli, CliGitHttps, Code }
     private readonly Func<IPEndPoint, ClientKind> _authorize;
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _slots = new(128);
@@ -22,7 +23,7 @@ internal sealed class IndependentGateway : IDisposable
     private readonly HashSet<int> _clientPorts = new();
     private readonly HashSet<int> _cliPorts = new();
     // Track pending and open tunnels by category. Only refused telemetry keeps its destination name.
-    private readonly Dictionary<CancellationTokenSource, (TelemetryTarget Target, bool Cli, TcpClient Upstream)> _telemetry = new();
+    private readonly Dictionary<CancellationTokenSource, (TelemetryTarget Target, bool Cli, bool Code, TcpClient Upstream)> _telemetry = new();
     // Every pending and open tunnel. The host is only compared, never reported.
     private readonly Dictionary<CancellationTokenSource, (long Id, string Host, int Port, string Target, TcpClient Upstream)> _streams = new();
     private bool _checkHosts;
@@ -30,10 +31,10 @@ internal sealed class IndependentGateway : IDisposable
     private readonly SemaphoreSlim _checkUpstream = new(0, 1);
     private readonly object _policyGate = new();
     private bool _blockTelemetry, _blockAnalytics;
-    private long _telemetryBlocked, _analyticsBlocked, _deviceBlocked, _cliTelemetryBlocked;
+    private long _telemetryBlocked, _analyticsBlocked, _deviceBlocked, _cliTelemetryBlocked, _codeTelemetryBlocked;
     // Subdomains are unbounded. Requests past the limit still count towards the totals.
     internal const int MaxTelemetryBlocks = 32;
-    private readonly Dictionary<(string Host, int Port, bool Cli), TelemetryBlock> _telemetryBlocks = new();
+    private readonly Dictionary<(string Host, int Port, bool Cli, bool Code), TelemetryBlock> _telemetryBlocks = new();
 
     private bool Denies(TelemetryTarget target) => target switch
     {
@@ -57,6 +58,7 @@ internal sealed class IndependentGateway : IDisposable
             {
                 BlockAnalytics = _blockAnalytics, Services = services, AnalyticsBlocked = _analyticsBlocked,
                 CliActive = _telemetry.Values.Count(t => t.Cli), CliBlocked = _cliTelemetryBlocked,
+                CodeActive = _telemetry.Values.Count(t => t.Code), CodeBlocked = _codeTelemetryBlocked,
                 DeviceActive = Count(TelemetryTarget.DeviceBridge), DeviceBlocked = _deviceBlocked
             }
         };
@@ -126,6 +128,10 @@ internal sealed class IndependentGateway : IDisposable
         _accept = AcceptAsync(_stop.Token);
     }
 
+    /// <param name="cli">Whether the program runs outside Desktop.</param>
+    internal static ClientKind KindOf(string path, bool cli, ClaudeInstallation install) =>
+        cli ? ClientKind.Cli : install.ExecutablePaths.Contains(path, StringComparer.OrdinalIgnoreCase) ? ClientKind.Claude : ClientKind.Code;
+
     public static IndependentGateway Open()
     {
         var profile = ManagedGateway.ReadProfile();
@@ -146,7 +152,7 @@ internal sealed class IndependentGateway : IDisposable
             if (owner == null || owner.UserSid != sid) return ClientKind.Denied;
             var cli = !WindowsProcessInspector.BelongsToDesktop(owner, tree);
             if (current.GatewayPaths.Contains(owner.Path, StringComparer.OrdinalIgnoreCase))
-                return cli ? ClientKind.Cli : ClientKind.Claude;
+                return KindOf(owner.Path, cli, current);
             var roots = current.ExecutablePaths.Concat(current.GatewayCliPaths).ToArray();
             if (!ClaudeGit.IsHttpsChild(owner, tree, roots)) return ClientKind.Denied;
             return cli ? ClientKind.CliGitHttps : ClientKind.GitHttps;
@@ -750,7 +756,7 @@ internal sealed class IndependentGateway : IDisposable
                 _streams.Clear();
                 _checkHosts = false;
                 _revoked.Clear();
-                _telemetryBlocked = _analyticsBlocked = _deviceBlocked = _cliTelemetryBlocked = 0;
+                _telemetryBlocked = _analyticsBlocked = _deviceBlocked = _cliTelemetryBlocked = _codeTelemetryBlocked = 0;
                 _telemetryBlocks.Clear();
                 _session = Guid.NewGuid();
             }
@@ -811,14 +817,14 @@ internal sealed class IndependentGateway : IDisposable
     }
 
     // Call with _events held, together with the totals.
-    private void RecordTelemetryBlock(TelemetryTarget service, string host, int port, bool cli)
+    private void RecordTelemetryBlock(TelemetryTarget service, string host, int port, bool cli, bool code)
     {
         var now = DateTimeOffset.UtcNow;
-        var key = (host.Trim().TrimEnd('.').ToLowerInvariant(), port, cli);
+        var key = (host.Trim().TrimEnd('.').ToLowerInvariant(), port, cli, code);
         if (_telemetryBlocks.TryGetValue(key, out var known))
             _telemetryBlocks[key] = known with { Count = known.Count + 1, Last = now };
         else if (_telemetryBlocks.Count < MaxTelemetryBlocks)
-            _telemetryBlocks[key] = new(service, key.Item1, port, cli, 1, now, now);
+            _telemetryBlocks[key] = new(service, key.Item1, port, cli, 1, now, now) { Code = code };
     }
 
     // Call under the same lock as the health or active-port change. A snapshot must
@@ -986,6 +992,7 @@ internal sealed class IndependentGateway : IDisposable
         var sourcePort = ((IPEndPoint)local.Client.RemoteEndPoint!).Port;
         Guid session;
         var cli = kind is ClientKind.Cli or ClientKind.CliGitHttps;
+        var code = kind is ClientKind.Code;
         var git = kind is ClientKind.GitHttps or ClientKind.CliGitHttps;
         CancellationToken cut;
         lock (_events)
@@ -1076,10 +1083,11 @@ internal sealed class IndependentGateway : IDisposable
                 {
                     _telemetryBlocked++;
                     if (cli) _cliTelemetryBlocked++;
+                    if (code) _codeTelemetryBlocked++;
                     if (category == TelemetryTarget.DeviceBridge) _deviceBlocked++;
                     else if (category != TelemetryTarget.DesktopIngest) _analyticsBlocked++;
-                    RecordTelemetryBlock(category, host, port, cli);
-                    target = (cli ? "CLI · " : "Desktop · ") + category switch
+                    RecordTelemetryBlock(category, host, port, cli, code);
+                    target = (cli ? "CLI · " : code ? "Desktop/Claude Code · " : "Desktop · ") + category switch
                     {
                         TelemetryTarget.DesktopIngest => "Sentry", TelemetryTarget.DeviceBridge => "设备连接", _ => category.ToString()
                     };
@@ -1087,7 +1095,7 @@ internal sealed class IndependentGateway : IDisposable
                 }
                 else
                 {
-                    if (category != TelemetryTarget.Other) _telemetry.Add(deadline, (category, cli, remote));
+                    if (category != TelemetryTarget.Other) _telemetry.Add(deadline, (category, cli, code, remote));
                     _streams.Add(deadline, (id, host, port, target, remote));
                     Record(Event("连接上游"));
                 }

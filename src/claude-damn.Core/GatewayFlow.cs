@@ -39,7 +39,11 @@ public sealed record BrowserFlow(bool Listening, int Active, long Connected, lon
 
 /// <summary>Refused requests to one known telemetry host during this gateway session. Shown on screen, never logged.</summary>
 public sealed record TelemetryBlock(TelemetryTarget Service, string Host, int Port, bool Cli, long Count,
-    DateTimeOffset First, DateTimeOffset Last);
+    DateTimeOffset First, DateTimeOffset Last)
+{
+    /// <summary>Sent by the Claude Code inside Desktop, not by Desktop itself.</summary>
+    public bool Code { get; init; }
+}
 
 /// <summary>
 /// Names Claude asked the system DNS service for since <c>Since</c>. An empty list proves nothing unless <c>Listening</c>
@@ -93,6 +97,9 @@ public sealed record GatewayTelemetry(bool Enabled, int Sentry, int DesktopInges
     public long AnalyticsBlocked { get; init; }
     public int CliActive { get; init; }
     public long CliBlocked { get; init; }
+    // The Claude Code inside Desktop. Null on assistants that count it as Desktop.
+    public int? CodeActive { get; init; }
+    public long? CodeBlocked { get; init; }
     // Open connections to the device bridge. Null on assistants that cannot refuse them.
     public int? DeviceActive { get; init; }
     public long DeviceBlocked { get; init; }
@@ -104,6 +111,7 @@ public sealed record GatewayTelemetry(bool Enabled, int Sentry, int DesktopInges
         (Services == null || Services is { Datadog: >= 0, Segment: >= 0, Statsig: >= 0 } && Services.Total == Analytics) &&
         DesktopIngest >= 0 && Sentry >= DesktopIngest && Analytics >= 0 && Blocked >= 0 &&
         CliActive >= 0 && CliActive <= Active && CliBlocked >= 0 && CliBlocked <= Blocked &&
+        !(CodeActive < 0 || CodeActive > Active - CliActive || CodeBlocked < 0 || CodeBlocked > Blocked - CliBlocked) &&
         AnalyticsBlocked >= 0 && DeviceBlocked >= 0 && AnalyticsBlocked + DeviceBlocked <= Blocked;
 
     [System.Text.Json.Serialization.JsonIgnore] public int Active => Sentry + Analytics + (DeviceActive ?? 0);

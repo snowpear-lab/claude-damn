@@ -2028,6 +2028,8 @@ public sealed class ClaudeDamnCheckEngine
                             if (live.GatewaySample is { Services: not null } sample)
                             {
                                 ev["analytics_blocked"] = sample.AnalyticsBlocked.ToString();
+                                if (sample.CodeActive is { } codeActive) ev["code_active"] = codeActive.ToString();
+                                if (sample.CodeBlocked is { } codeBlocked) ev["code_blocked"] = codeBlocked.ToString();
                                 ev["cli_active"] = sample.CliActive.ToString();
                                 ev["cli_blocked"] = sample.CliBlocked.ToString();
                             }

@@ -187,8 +187,10 @@ internal static class ChecksComposer
             Field("telemetry_enabled", "阻断桌面上报");
             Field("analytics_enabled", "阻断分析服务");
             Field("analytics_blocked", "分析服务拦截次数");
-            Field("cli_active", "CLI 遥测连接");
-            Field("cli_blocked", "CLI 遥测拦截次数");
+            Field("code_active", "Desktop 内 Claude Code 遥测连接");
+            Field("code_blocked", "Desktop 内 Claude Code 遥测拦截次数");
+            Field("cli_active", "独立 CLI 遥测连接");
+            Field("cli_blocked", "独立 CLI 遥测拦截次数");
             Field("gateway_blocked", "本次会话拦截次数");
             Field("sentry", "Sentry 连接");
             Field("desktop_ingest", "其中桌面上报域名");
