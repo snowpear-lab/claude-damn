@@ -844,6 +844,7 @@ public static class DiagnosticsExporter
                 gateway_cli_enabled = config.GatewayCliEnabled,
                 gateway_t3_only = config.GatewayT3Only,
                 gateway_browser_enabled = config.GatewayBrowserEnabled,
+                gateway_ssh_enabled = config.GatewaySshEnabled,
                 claude_routing_enabled = config.ClaudeRoutingEnabled,
                 routing_key_configured = !string.IsNullOrWhiteSpace(config.RoutingGatewayPublicKey),
                 expected_locale = config.ExpectedLocale,

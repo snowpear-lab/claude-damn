@@ -26,6 +26,7 @@ public sealed class ClaudeDamnCliContext
     /// <summary>Writes the telemetry switch to the user settings of Claude Code, or takes it back.</summary>
     public Action<bool> SyncClaudeCode { get; init; } = ClaudeCodeTelemetry.Sync;
     public ISystemProxy SystemProxy { get; init; } = new WindowsSystemProxy();
+    public ClaudeSshConfig Ssh { get; init; } = ClaudeSshConfig.ForUser();
     public Func<GatewayFlow, GatewayRouteCheck?> GuardWindow { get; init; } = ClaudeWindow.Guard;
     public Func<string, ClaudeDamnConfig, GatewayFlow?, Func<GatewayFlow, GatewayRouteCheck?>, CancellationToken, Task<(bool Success, string Text)>>
         QueryRoute { get; init; } = RouteQuery.RunAsync;
@@ -198,6 +199,13 @@ public static class ClaudeDamnCliRunner
                         ctx.ConfigStore.Save(config with { ManagedGatewayEnabled = false, IndependentGatewayEnabled = false }, preserveExistingApiKeyIfEmpty: true);
                         if (config.GatewayBrowserEnabled) new BrowserRoute(ctx.SystemProxy).Remove();
                     }
+                    if (ok && config.GatewaySshEnabled == true && (command == "gateway-disable" || helperCommand == "gateway-start-claude"))
+                    {
+                        // The gateway has changed already, so this only adds a warning.
+                        try { ctx.Ssh.Sync(command != "gateway-disable"); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                        { ctx.Error.WriteLine($"ssh 配置未更新：{ex.Message}"); }
+                    }
                     ctx.Out.WriteLine(response.GetRawText());
                     exitCode = ok ? 0 : 1;
                     break;
@@ -325,6 +333,26 @@ public static class ClaudeDamnCliRunner
                     }
                     if (config.GatewayBrowserEnabled) ctx.Out.WriteLine(BrowserRoute.Describe(state, flow));
                     if (action == "on" && config.IndependentGatewayEnabled && state != BrowserRouteState.Applied) exitCode = 1;
+                    break;
+                }
+                case "gateway-ssh":
+                {
+                    var action = args.Length == 1 ? "status" : args[1].Trim().ToLowerInvariant();
+                    if (args.Length > 2 || action is not ("on" or "off" or "status"))
+                        throw new ArgumentException("用法: gateway-ssh [on|off|status]");
+                    if (action != "status")
+                    {
+                        if (!ctx.ConfigStore.IsCurrent(configFingerprint))
+                            throw new InvalidOperationException("配置不可读或已变更，请重试");
+                        ctx.Ssh.Sync(action == "on" && config.IndependentGatewayEnabled);
+                        config = config with { GatewaySshEnabled = action == "on" };
+                        ctx.ConfigStore.Save(config, preserveExistingApiKeyIfEmpty: true);
+                    }
+                    var on = config.GatewaySshEnabled == true;
+                    ctx.Out.WriteLine($"Claude 里的 ssh 走网关：{(on ? "已启用" : "未启用")}" +
+                        (on && !config.IndependentGatewayEnabled ? "，将在启用独立网关后生效" : ""));
+                    ctx.Out.WriteLine(ctx.Ssh.IsSet() ? "ssh 配置：已写入" : "ssh 配置：未写入");
+                    if (on && ctx.Ssh.OtherProxies() is > 0 and var others) ctx.Out.WriteLine(ClaudeSshConfig.OtherProxyNote(others));
                     break;
                 }
                 case "browser":
@@ -777,6 +805,7 @@ public static class ClaudeDamnCliRunner
                         ["gatewayCliEnabled"] = config.GatewayCliEnabled,
                         ["gatewayT3Only"] = config.GatewayT3Only,
                         ["gatewayBrowserEnabled"] = config.GatewayBrowserEnabled,
+                        ["gatewaySshEnabled"] = config.GatewaySshEnabled,
                         ["wfpAllowLoopback"] = config.WfpAllowLoopback,
                         ["tcpOnlyEnabled"] = config.TcpOnlyEnabled,
                         ["blockDesktopTelemetry"] = config.BlockDesktopTelemetry,
@@ -1191,7 +1220,8 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  live-audit [--t3] | disconnect-test | wfp-loopback-test");
         sb.AppendLine("  gateway-start --claude-only | gateway-start --system-tun (系统路由与 DNS) | gateway-status | gateway-flow | gateway-stop | gateway-disable");
         sb.AppendLine("  gateway-cli [on|t3|off|status] | claude [参数...]   (on 接入全部独立 CLI，t3 仅保护 T3 Code 专用程序)");
-        sb.AppendLine("  ssh-config   (输出让 Claude 里的 ssh 走独立网关的配置，加到 ~/.ssh/config 末尾)");
+        sb.AppendLine("  gateway-ssh [on|off|status]   (Claude 里的 ssh 走独立网关，自动维护 ~/.ssh/config 末尾的几行)");
+        sb.AppendLine("  ssh-config   (只输出这几行，供手动添加)");
         sb.AppendLine("  t3-check   (逐项检查 T3 Code 的 Claude 提供方)");
         sb.AppendLine("  gateway-browser [on|off|status]   (浏览器访问 Claude 相关域名时走独立网关)");
         sb.AppendLine("  browser [网址]   (打开 Claude 专用窗口，窗口内的所有网站都走独立网关。支持 https:// 网址和本机网页)");

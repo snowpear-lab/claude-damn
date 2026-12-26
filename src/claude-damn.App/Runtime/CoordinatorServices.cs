@@ -65,6 +65,8 @@ internal sealed class CoordinatorServices
     public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
     /// <summary>Telemetry switch in the user settings of Claude Code. Required, so that no test changes the real file.</summary>
     public required Action<bool> SyncClaudeCode { get; init; }
+    /// <summary>ssh configuration of the user. Required, so that no test changes the real file.</summary>
+    public required ClaudeSshConfig Ssh { get; init; }
     public Func<Task> PrepareT3Copy { get; init; } = T3CodeSetup.PrepareCopyAsync;
     public Action<bool, bool> ConfigureT3Code { get; init; } = T3CodeSetup.Configure;
     public Func<T3Versions> ReadT3Versions { get; init; } = T3Versions.Read;
@@ -108,6 +110,7 @@ internal sealed class CoordinatorServices
         Helper = new PipeHelperChannel(),
         StopAllClaude = WindowsProcessInspector.StopAllClaudeAsync,
         SyncClaudeCode = ClaudeCodeTelemetry.Sync,
+        Ssh = ClaudeSshConfig.ForUser(),
         CreateCheckRunner = status => new EngineCheckRunner(webRtcWebView, status)
     };
 }

@@ -92,6 +92,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
             await _coordinator.StartAsync();
             _tray.RestoreCompactWindow();
             _coordinator.StartBackgroundUpdateCheck();
+            await _coordinator.OfferGatewaySshAsync();
         };
     }
 

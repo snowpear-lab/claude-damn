@@ -453,8 +453,11 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         Configure.Content = Setup.IsVisible ? "收起配置" : "配置上游";
         Switch.IsEnabled = idle && !Setup.IsVisible;
         Disable.IsEnabled = Configure.IsEnabled = CheckTelemetry.IsEnabled = OpenWindow.IsEnabled = idle;
-        ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = OtherProxy.IsEnabled = CliSwitch.IsEnabled = BrowserSwitch.IsEnabled = idle;
+        ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = OtherProxy.IsEnabled = CliSwitch.IsEnabled = BrowserSwitch.IsEnabled = SshSwitch.IsEnabled = idle;
         BrowserSwitch.IsChecked = state.Config.GatewayBrowserEnabled;
+        SshSwitch.IsChecked = state.Config.GatewaySshEnabled == true;
+        SshNote.Text = state.SshIssue is { } sshIssue ? $"未生效：{sshIssue}" : "";
+        SshNote.Visibility = state.SshIssue is null ? Visibility.Collapsed : Visibility.Visible;
         var selected = state.Config.CliScope != GatewayCliScope.Off;
         CliSwitch.IsChecked = selected;
         CliScopeTitle.Text = state.Config.CliScope switch
@@ -486,6 +489,16 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         if (DataContext is not StatusViewModel vm) return;
         var coordinator = vm.Coordinator;
         var change = coordinator.ChangeGatewayBrowserAsync(!coordinator.State.Config.GatewayBrowserEnabled);
+        UpdateActions(coordinator.State);
+        await change;
+        UpdateActions(coordinator.State);
+    }
+
+    private async void ToggleSsh(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is not StatusViewModel vm) return;
+        var coordinator = vm.Coordinator;
+        var change = coordinator.ChangeGatewaySshAsync(coordinator.State.Config.GatewaySshEnabled != true);
         UpdateActions(coordinator.State);
         await change;
         UpdateActions(coordinator.State);

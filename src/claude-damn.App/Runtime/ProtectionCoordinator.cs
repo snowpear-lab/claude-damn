@@ -185,6 +185,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         // Before the process monitor and the first check: a session that is already open, for example after an update,
         // must not be judged while the gateway is merely not started yet.
         if (helperReady) await RestoreGatewayAsync(helper);
+        await SyncSshAsync();
         if (_exiting || _allowExit)
         {
             return;

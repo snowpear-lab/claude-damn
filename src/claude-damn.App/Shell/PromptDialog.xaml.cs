@@ -26,7 +26,7 @@ internal partial class PromptDialog : Window
         Cancel.Visibility = confirm ? Visibility.Visible : Visibility.Collapsed;
         Cancel.IsDefault = confirm;
         Accept.IsDefault = !confirm;
-        MaxHeight = Math.Min(update == null ? 540 : 760, SystemParameters.WorkArea.Height);
+        MaxHeight = Math.Min(update == null ? 700 : 760, SystemParameters.WorkArea.Height);
         if (update != null)
         {
             // Only the notes give way when the screen is small.

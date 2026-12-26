@@ -84,7 +84,7 @@ if ($Uninstall) {
     if ($previous) {
         throw '该目录仍为旧版。请用对应版本的安装脚本卸载，以清理原有规则和计划任务。'
     }
-    Get-Process -Name 'claude-damn.App', 'claude-damn.Helper' -ErrorAction SilentlyContinue |
+    Get-Process -Name 'claude-damn.App', 'claude-damn.Helper', 'claude-damn.Cli' -ErrorAction SilentlyContinue |
         Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 400
 
@@ -115,7 +115,7 @@ if ($Uninstall) {
     elseif (Test-Path -LiteralPath $installRoot) {
         Remove-Item -LiteralPath $installRoot -Recurse -Force
     }
-    Write-Host '已清理 WFP 策略、本程序防火墙规则、浏览器代理脚本、临时时区、快捷方式与启动任务；用户状态与账号存档保留在：' $userState
+    Write-Host '已清理 WFP 策略、本程序防火墙规则、浏览器代理脚本、ssh 配置中的 claude-damn 几行、临时时区、快捷方式与启动任务；用户状态与账号存档保留在：' $userState
     exit 0
 }
 

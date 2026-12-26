@@ -20,6 +20,8 @@ internal sealed partial class AppState : ObservableObject
     [ObservableProperty] private BlockNotice? _cliTrip;
     [ObservableProperty] private bool _gatewayWaiting;
     [ObservableProperty] private BrowserRouteState _browserRoute;
+    /// <summary>Why the lines in the ssh configuration could not be updated, or null.</summary>
+    [ObservableProperty] private string? _sshIssue;
 
     /// <summary>True when a dedicated Claude account in T3 Code is signed out; null until the CLI was asked.</summary>
     [ObservableProperty] private bool? _t3SignedOut;

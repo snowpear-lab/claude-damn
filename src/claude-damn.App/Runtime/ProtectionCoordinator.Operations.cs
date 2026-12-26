@@ -76,6 +76,7 @@ internal sealed partial class ProtectionCoordinator
         var changed = false;
         await RunExclusiveAsync("正在检查独立网关配置…", async () =>
             changed = await ChangeIndependentCoreAsync(enable, local));
+        if (changed && enable) await OfferGatewaySshAsync();
         return changed;
     }
 
@@ -125,7 +126,8 @@ internal sealed partial class ProtectionCoordinator
             if (!_prompt.Confirm(enable ? "启用 Claude 独立网关" : "停用 Claude 独立网关",
                 enable ? notice + "只允许 Claude 访问本机专用 TCP 端口。UDP、QUIC、其他回环和直连将被阻断。独立模式采用专用检查，不执行原 TUN 体检。是否继续？"
                     : "停用会移除 Claude 的 WFP 出站锁。请在恢复原 VPN 后重新绑定 WFP，再启动 Claude。" +
-                        (_config.GatewayBrowserEnabled ? "浏览器会改回原来的代理设置。" : "") + "是否继续？",
+                        (_config.GatewayBrowserEnabled ? "浏览器会改回原来的代理设置。" : "") +
+                        (_config.GatewaySshEnabled == true ? "ssh 配置中由 claude-damn 添加的几行会被删除。" : "") + "是否继续？",
                 action: enable ? "启用网关" : "停用网关")) return false;
             void CheckConfig()
             {
@@ -169,6 +171,7 @@ internal sealed partial class ProtectionCoordinator
             }
             finally { _checkGate.Release(); }
             await SyncBrowserAsync(waitForEntrance: enable && result.Success);
+            if (result.Success) await SyncSshAsync();
             await RunCheckAsync(true);
             if (!result.Success) throw new InvalidOperationException(result.Detail);
             return true;
@@ -239,6 +242,87 @@ internal sealed partial class ProtectionCoordinator
         }
         catch (Exception ex) { _prompt.Alert("浏览器接入设置未更改", ex.Message); }
     });
+
+    /// <summary>Asks once whether ssh started by Claude should use the gateway. After that only the switch changes it.</summary>
+    public async Task OfferGatewaySshAsync()
+    {
+        if (_config is not { IndependentGatewayEnabled: true, GatewaySshEnabled: null } || _blocked) return;
+        await RunExclusiveAsync("", async () =>
+        {
+            try
+            {
+                // Lines pasted by hand are an answer as well.
+                var set = await Task.Run(_services.Ssh.IsSet);
+                if (!set && !await Task.Run(_services.Ssh.CanOffer)) return;
+                var enable = set || _prompt.Choose("让 Claude 里的 ssh 也走独立网关",
+                    SshNotice() + "\n\n只询问这一次，之后可在首页的「配置上游」中更改。", "立即设置", "暂不设置");
+                await SaveSshAsync(enable);
+            }
+            catch (Exception ex) { _prompt.Alert("ssh 设置未更改", ex.Message); }
+        });
+    }
+
+    public Task<bool> ChangeGatewaySshAsync(bool enable) => RunExclusiveAsync("正在检查 ssh 配置…", async () =>
+    {
+        try
+        {
+            if (!_prompt.Confirm(enable ? "让 Claude 里的 ssh 也走独立网关" : "取消 Claude 里的 ssh 走独立网关",
+                enable ? SshNotice() : "将从 ssh 配置中删除 claude-damn 添加的几行。之后 Claude 里的 ssh 会尝试直连，claude-damn 发现后会断开 Claude。是否继续？",
+                warning: !enable, action: enable ? "立即设置" : "关闭")) return;
+            await SaveSshAsync(enable);
+            State.StatusLine = !enable ? "已取消 Claude 里的 ssh 接入"
+                : _config.IndependentGatewayEnabled ? "Claude 里的 ssh 已改走独立网关" : "已选择 ssh 接入，启用独立网关后生效";
+        }
+        catch (Exception ex) { _prompt.Alert("ssh 设置未更改", ex.Message); }
+    });
+
+    private string SshNotice() => SshNotice(_services.Ssh.Lines, _services.Ssh.OtherProxies());
+
+    internal static string SshNotice(string lines, int others) =>
+        "Claude 启动的 ssh（包括 git 的 ssh 推送）默认直连，会让 claude-damn 断开 Claude。设置后改走独立网关。\n\n" +
+        "· 你自己终端里的 ssh 仍按原来的方式连接，但每次启动大约慢半秒。\n" +
+        "· 代理节点不放行 ssh 端口时会连不上，不会改为直连。\n" +
+        (others > 0 ? "· " + ClaudeSshConfig.OtherProxyNote(others) + "\n" : "") +
+        "· 停用独立网关或卸载 claude-damn 时会自动删除。\n\n" +
+        "将在 ssh 配置文件末尾加入下面几行。原有设置不变，修改前会先备份。\n\n" + lines.ReplaceLineEndings("\n");
+
+    // The file first: lines without the setting do no harm, the reverse would claim a protection that is not there.
+    private async Task SaveSshAsync(bool enable)
+    {
+        if (!await EnterCheckAsync()) return;
+        try
+        {
+            // A check may have saved other settings while the question was open. They have no part in it.
+            SyncExternalConfigIfChanged();
+            if (!_configStore.IsCurrent(_configFingerprint)) throw new InvalidOperationException("配置不可读或已变更，请重试");
+            var on = enable && _config.IndependentGatewayEnabled;
+            // Without lines of ours there is nothing to remove, whatever state the file is in.
+            if (on || _config.GatewaySshEnabled == true) await Task.Run(() => _services.Ssh.Sync(on));
+            _configStore.Save(_config with { GatewaySshEnabled = enable }, true);
+            SyncExternalConfigIfChanged();
+            State.SshIssue = null;
+        }
+        finally { _checkGate.Release(); }
+    }
+
+    /// <summary>Follows a new installation folder and the gateway switch. Only after the user agreed to the lines.</summary>
+    private async Task SyncSshAsync()
+    {
+        if (_config.GatewaySshEnabled != true) return;
+        var on = _config.IndependentGatewayEnabled;
+        try
+        {
+            await Task.Run(() => _services.Ssh.Sync(on));
+            State.SshIssue = null;
+        }
+        catch (Exception ex)
+        {
+            State.SshIssue = ex.Message;
+            AppendToolOutput($"[警告] ssh 配置未更新：{ex.Message}");
+            // Otherwise the next ssh connects directly and ends Claude without any hint at the cause.
+            Notifier?.Notify("ssh 配置未更新", ex.Message, warning: true, timeoutMs: 8000);
+        }
+    }
 
     /// <summary>Opens Claude's own window, and only while the gateway can carry it.</summary>
     public Task<bool> OpenClaudeWindowAsync() => RunExclusiveAsync("正在检查专用窗口的线路…", async () =>
@@ -1031,7 +1115,8 @@ internal sealed partial class ProtectionCoordinator
                     ManagedGatewayEnabled = latestDisk.ManagedGatewayEnabled,
                     GatewayCliEnabled = latestDisk.GatewayCliEnabled,
                     GatewayT3Only = latestDisk.GatewayT3Only,
-                    GatewayBrowserEnabled = latestDisk.GatewayBrowserEnabled
+                    GatewayBrowserEnabled = latestDisk.GatewayBrowserEnabled,
+                    GatewaySshEnabled = latestDisk.GatewaySshEnabled
                 }, throwOnError: true)
                 : SettingsService.MergeUiEditsOverLatestConfig(uiBaseline, latestDisk, uiCandidate);
 

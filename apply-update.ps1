@@ -219,10 +219,12 @@ try {
     }
 
     $activeProcesses = Get-InstalledClaudeDamnProcesses
-    if ($activeProcesses | Where-Object { $_.Name -in @($appFile, $cliFile) }) {
+    # ssh starts these by itself. They cannot go on without the gateway in the helper, which stops here anyway.
+    $sshProcesses = @($activeProcesses | Where-Object { $_.Name -eq $cliFile -and $_.CommandLine -match '\sssh-(check|tunnel)(\s|$)' })
+    if ($activeProcesses | Where-Object { $_.Name -in @($appFile, $cliFile) -and $_ -notin $sshProcesses }) {
         throw '其他 claude-damn 界面或 CLI 进程仍在运行，更新已取消。'
     }
-    foreach ($helper in @($activeProcesses | Where-Object { $_.Name -eq $helperFile })) {
+    foreach ($helper in @($activeProcesses | Where-Object { $_.Name -eq $helperFile }) + $sshProcesses) {
         Stop-Process -Id $helper.ProcessId -Force -ErrorAction SilentlyContinue
         Wait-Process -Id $helper.ProcessId -Timeout 10 -ErrorAction SilentlyContinue
     }

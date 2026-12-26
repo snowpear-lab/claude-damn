@@ -170,11 +170,13 @@ claude-damn 启动后会检查 GitHub 上的新版本，运行期间每 6 小时
 
 ### Claude 启动的 ssh
 
-ssh 不读取代理环境变量，在 Claude 里运行时会直接连接服务器，独立网关模式下因此会触发阻断。要让它走独立网关，运行 `claude-damn.Cli.exe ssh-config`，把输出的几行加到 `~/.ssh/config` 的末尾。claude-damn 不会自动修改这个文件。
+ssh 不读取代理环境变量，在 Claude 里运行时会直接连接服务器，独立网关模式下因此会触发阻断。启用独立网关后，claude-damn 会询问一次是否让它也走独立网关。同意后，会在 `~/.ssh/config` 末尾加入几行，并在换安装文件夹、停用独立网关或卸载时自动更新或删除。之后可在首页「配置上游」的「Claude 里的 ssh」中更改，也可以执行 `claude-damn.Cli.exe gateway-ssh on` 或 `off`。
 
 - 只有 Claude 启动的 ssh 走网关，自己终端里的 ssh 不变。已有的 `ProxyJump` 继续有效，跳板机也经网关连接。已写了 `ProxyCommand` 的主机仍按原来的设置连接，不走网关。
 - 网关未运行、Claude 被阻断或节点不放行 ssh 端口时，连接直接失败，不会改走直连。网关重新核验出口时，正在使用的 ssh 也会断开。
-- 重装到其他文件夹后要重新生成。卸载 claude-damn 时请自行删除这几行。
+- 只改动自己加入的几行，原有内容不变，修改前备份为 `config.claude-damn.bak`。不能安全修改时保持原样，并说明原因。
+- 自己终端里的 ssh 每次启动大约慢半秒，因为要先判断是不是 Claude 启动的。
+- 想手动添加时，用 `claude-damn.Cli.exe ssh-config` 输出这几行，放到文件末尾。
 
 ### 在浏览器中使用 Claude
 
@@ -395,7 +397,8 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | :--- | :--- |
 | `claude [参数...]` | 在独立网关就绪时启动独立安装的 Claude CLI，返回它的退出码 |
 | `gateway-cli [on\|t3\|off\|status]` | 接入全部独立 CLI、只接入 T3 Code 专用程序、关闭或查看状态 |
-| `ssh-config` | 输出让 Claude 启动的 ssh 走独立网关的配置，需手动加到 `~/.ssh/config` 末尾 |
+| `gateway-ssh [on\|off\|status]` | 让 Claude 启动的 ssh 走独立网关、关闭或查看状态，自动维护 `~/.ssh/config` 末尾的几行 |
+| `ssh-config` | 只输出这几行，供手动添加 |
 | `t3-check` | 逐项检查 T3 Code 的专用程序、Claude 提供方设置和登录状态，有问题时退出码为 `1` |
 
 **诊断与记录**

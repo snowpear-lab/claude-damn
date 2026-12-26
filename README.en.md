@@ -172,11 +172,13 @@ A standalone Claude CLI in your terminal or in T3 Code is not protected by defau
 
 ### ssh Started by Claude
 
-ssh does not read the proxy environment variables. When Claude runs it, it connects to the server directly, which gets Claude blocked in independent gateway mode. To send it through the gateway, run `claude-damn.Cli.exe ssh-config` and add the lines it prints to the end of `~/.ssh/config`. claude-damn never edits that file itself.
+ssh does not read the proxy environment variables. When Claude runs it, it connects to the server directly, which gets Claude blocked in independent gateway mode. Once the independent gateway is on, claude-damn asks one time whether ssh should use the gateway too. If you agree, it adds a few lines to the end of `~/.ssh/config`. It updates them when the installation folder changes, and removes them when you turn off the gateway or uninstall. You can change this later under "Set upstream" on the status page, or with `claude-damn.Cli.exe gateway-ssh on` or `off`.
 
 - Only ssh started by Claude uses the gateway. ssh in your own terminal is unchanged. An existing `ProxyJump` still works, and the jump host is reached through the gateway too. Hosts that already have a `ProxyCommand` keep it and do not use the gateway.
 - If the gateway is not running, Claude is blocked, or the node does not allow the ssh port, the connection fails and never falls back to a direct one. Open ssh sessions also end when the gateway has to verify the exit again.
-- Generate the lines again if you reinstall to another folder, and remove them yourself when you uninstall claude-damn.
+- Only its own lines are changed. The rest of the file stays as it is, and a backup is kept as `config.claude-damn.bak`. If a change would not be safe, the file is left alone and you are told why.
+- ssh in your own terminal takes about half a second longer to start, because it first checks whether Claude started it.
+- To add the lines by hand, print them with `claude-damn.Cli.exe ssh-config` and put them at the end of the file.
 
 ### Claude in Your Browser
 
@@ -330,7 +332,8 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
 | :--- | :--- |
 | `claude [args...]` | Start the standalone Claude CLI once the independent gateway is ready, and return its exit code |
 | `gateway-cli [on\|t3\|off\|status]` | Protect every standalone Claude CLI, protect only the T3 Code copy, turn protection off, or show status |
-| `ssh-config` | Print the lines that send ssh started by Claude through the independent gateway. Add them to the end of `~/.ssh/config` yourself |
+| `gateway-ssh [on\|off\|status]` | Send ssh started by Claude through the independent gateway, turn it off, or show status. Maintains the lines at the end of `~/.ssh/config` |
+| `ssh-config` | Only print these lines, to add them by hand |
 | `t3-check` | Check the dedicated program, Claude provider settings, and sign-in of T3 Code item by item. Exits with `1` when something needs attention |
 
 **Diagnostics and history**

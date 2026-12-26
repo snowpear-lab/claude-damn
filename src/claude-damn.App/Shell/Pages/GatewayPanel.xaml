@@ -111,6 +111,17 @@
                                    Style="{StaticResource ShellCaption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </DockPanel>
+                <DockPanel Margin="0,14,0,0">
+                    <ui:ToggleSwitch x:Name="SshSwitch" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="18,0,0,0"
+                                     Click="ToggleSsh" AutomationProperties.Name="Claude 里的 ssh 走独立网关"/>
+                    <StackPanel>
+                        <TextBlock Text="Claude 里的 ssh" FontWeight="SemiBold"/>
+                        <TextBlock Text="Claude 启动的 ssh 和 git 的 ssh 推送走独立网关，你自己终端里的 ssh 不受影响。通过 ssh 配置文件末尾的几行接入。"
+                                   Style="{StaticResource ShellCaption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="SshNote" Style="{StaticResource ShellCaption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                   Foreground="{StaticResource ShellWarnBrush}" Visibility="Collapsed"/>
+                    </StackPanel>
+                </DockPanel>
             </StackPanel>
             <Grid Margin="22,0,22,14">
                 <Grid.ColumnDefinitions>
