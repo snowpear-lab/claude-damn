@@ -21,6 +21,7 @@ public sealed record ClaudeInstallation(
     public IReadOnlyList<string> GatewayPaths { get; init; } = ExecutablePaths;
     // Standalone CLI binaries the user chose to route through the independent gateway.
     public IReadOnlyList<string> GatewayCliPaths { get; init; } = [];
+    public IReadOnlyList<string> GatewayToolPaths { get; init; } = [];
     // Every folder Desktop may have used. A bundled Code left in an old one still needs its network rules.
     public IReadOnlyList<string> DataPaths { get; init; } = MsixDataPath is null ? [ActiveDataPath] : [ActiveDataPath, MsixDataPath];
 }
@@ -117,7 +118,7 @@ public static class ClaudeInstallDiscovery
                 .Concat(CliLocations.Find().Select(item => item.Program))
                 .Concat(dataPaths.SelectMany(IsolationAudit.BundledCodePaths)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             DataPaths = dataPaths
-        }, SelectedCliPaths());
+        }, SelectedRules());
 
         lock (DiscoveryCacheLock)
         {
@@ -131,17 +132,25 @@ public static class ClaudeInstallDiscovery
     // Package discovery can stay cached, but Desktop may download a new bundled Code at any time.
     // List only its version folders so the gateway notices without waiting for the cache to expire.
     public static ClaudeInstallation DiscoverForGateway(bool forceRefresh) =>
-        forceRefresh ? Discover(forceRefresh: true) : WithCurrentGatewayPaths(Discover(), SelectedCliPaths());
+        forceRefresh ? Discover(forceRefresh: true) : WithCurrentGatewayPaths(Discover(), SelectedRules());
 
-    private static volatile GatewayCliScope _gatewayCli;
+    private sealed record Selection(GatewayCliScope Cli, IReadOnlyList<string> Tools);
+    private static volatile Selection _selection = new(GatewayCliScope.Off, []);
 
-    internal static GatewayCliScope SelectedCliScope(ClaudeDamnConfigStore? store = null)
+    // Keep both sets from one read. A transient file error must not lift previously verified restrictions.
+    private static Selection SelectedRules(ClaudeDamnConfigStore? store = null)
     {
         var config = (store ?? new ClaudeDamnConfigStore()).Load(out var fingerprint);
-        // An unreadable config must not lift the block from a CLI that was already covered.
-        if (fingerprint != ClaudeDamnConfigStore.InvalidFingerprint) _gatewayCli = config.CliScope;
-        return _gatewayCli;
+        if (fingerprint == ClaudeDamnConfigStore.InvalidFingerprint) return _selection;
+        var selection = new Selection(config.CliScope, config.GatewayToolPaths ?? []);
+        _selection = selection;
+        return selection;
     }
+
+    private static ClaudeInstallation WithCurrentGatewayPaths(ClaudeInstallation install, Selection selection) =>
+        WithCurrentGatewayPaths(install, CliPaths(selection.Cli, T3CodeLauncher.HasDedicatedCopy()), selection.Tools);
+
+    internal static GatewayCliScope SelectedCliScope(ClaudeDamnConfigStore? store = null) => SelectedRules(store).Cli;
 
     public static IReadOnlyList<string> SelectedCliPaths(ClaudeDamnConfigStore? store = null) =>
         CliPaths(SelectedCliScope(store), T3CodeLauncher.HasDedicatedCopy());
@@ -155,13 +164,15 @@ public static class ClaudeInstallDiscovery
     };
 
     internal static ClaudeInstallation WithCurrentGatewayPaths(ClaudeInstallation install,
-        IReadOnlyList<string>? cliPaths = null)
+        IReadOnlyList<string>? cliPaths = null, IReadOnlyList<string>? toolPaths = null)
     {
         cliPaths ??= [];
+        toolPaths ??= [];
         var paths = install.ExecutablePaths.Concat(install.DataPaths.SelectMany(IsolationAudit.BundledCodePaths));
         return install with
         {
-            GatewayPaths = paths.Concat(cliPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            GatewayPaths = paths.Concat(cliPaths).Concat(toolPaths).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            GatewayToolPaths = toolPaths,
             GatewayCliPaths = cliPaths
         };
     }
@@ -651,6 +662,7 @@ public sealed class WfpNetworkPolicy : IDisposable
     private const int GatewayKeyBase = 0x4000;
     public static WfpNetworkPolicy OpenGatewayPermit(ClaudeInstallation install)
     {
+        if (!GatewayTools.FilesValid(install.GatewayToolPaths)) throw new InvalidOperationException(GatewayTools.NotBound);
         var session = new WfpNetworkPolicy(ClaudeDamnSublayerKey, true);
         try
         {

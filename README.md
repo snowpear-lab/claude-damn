@@ -170,9 +170,15 @@ claude-damn 启动后会检查 GitHub 上的新版本，运行期间每 6 小时
 
 ### Claude 启动的 ssh
 
+**可选的工具严格模式**。默认关闭。在「设置 → 出站防护 → 工具严格模式」每行填一个完整路径，支持本机固定磁盘上的 `python.exe`、`python3.exe`、`pythonw.exe` 和 `ssh.exe`，最多 16 条。先退出 Claude 和受保护的 CLI，保存时核对清单。清空后保存即可关闭。仅独立网关使用这些规则。
+
+- WFP 按路径限制所有实例，包括其他用户和普通终端。它们不能直连、使用 UDP 或访问其他本机端口。只有经网关核验、属于 Claude 进程树的工具可以走网关。ssh 仍需下方的代理配置。网关意外退出时，持久阻断可能保留到恢复或正式停用网关。
+- 只覆盖列出的程序。其他解释器、不同路径的工具和工具再启动的程序不会自动继承 WFP 限制。巡检只能发现采样时已建立的异常 TCP 连接，可能错过短连接。使用虚拟环境时，要核对实际联网的解释器路径。
+- 命令行可用 `gateway-tools set "C:\Windows\System32\OpenSSH\ssh.exe"` 预览。末尾加 `--confirm-shared` 保存并替换整个清单，多条路径用空格分隔。用 `gateway-tools status` 核验当前规则，`gateway-tools off` 取消。若提示未通过核验，请勿假定规则已切换。
+
 ssh 不读取代理环境变量，在 Claude 里运行时会直接连接服务器，独立网关模式下因此会触发阻断。启用独立网关后，claude-damn 会询问一次是否让它也走独立网关。同意后，会在 `~/.ssh/config` 末尾加入几行，并在换安装文件夹、停用独立网关或卸载时自动更新或删除。之后可在首页「配置上游」的「Claude 里的 ssh」中更改，也可以执行 `claude-damn.Cli.exe gateway-ssh on` 或 `off`。
 
-- 只有 Claude 启动的 ssh 走网关，自己终端里的 ssh 不变。已有的 `ProxyJump` 继续有效，跳板机也经网关连接。已写了 `ProxyCommand` 的主机仍按原来的设置连接，不走网关。
+- 只有 Claude 启动的 ssh 走网关。普通终端里的 ssh 保留原有配置，但如果把同一路径加入工具严格模式，直连也会被拦截。已有的 `ProxyJump` 继续有效，跳板机也经网关连接。已写了 `ProxyCommand` 的主机保留原设置，不会自动改走网关。
 - 网关未运行、Claude 被阻断或节点不放行 ssh 端口时，连接直接失败，不会改走直连。网关重新核验出口时，正在使用的 ssh 也会断开。
 - 只改动自己加入的几行，原有内容不变，修改前备份为 `config.claude-damn.bak`。不能安全修改时保持原样，并说明原因。
 - 自己终端里的 ssh 每次启动大约慢半秒，因为要先判断是不是 Claude 启动的。
@@ -336,7 +342,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 - **独立网关**：助手直接拒绝发往 `o1158394.ingest.us.sentry.io` 和 `bridge.claudeusercontent.com`（设备连接）的 HTTP CONNECT 和 SOCKS5 域名请求，断开它们的旧连接。Claude 会每隔约 30 秒重试设备连接，拦截次数会持续增加。检查页显示当前连接分类和本次网关会话的拦截次数。首页按服务显示连接数，并分别列出 Desktop、Desktop 内的 Claude Code 和独立 CLI 的活跃连接与会话拦截次数。点击「遥测拦截次数」下的「查看详情」，可按这三个来源查看被拦截的服务、域名、时间和次数。来源按发起连接的程序判断。横线表示未取得数据。
 - **Clash Verge 全局模式**：使用内核 hosts 将 `o1158394.ingest.us.sentry.io` 定向到 IPv6 丢弃地址 `100::c1a:de`，同时让内核解析器拒绝该域名的查询。程序分别检查控制器 A/AAAA 响应和 Windows 实际解析结果，并检查代理中是否仍有该域名未重定向的连接。需要启用全局扩展脚本、Mihomo DNS 和 `use-hosts`，系统 DNS 查询需由该内核接管。不会修改 Windows hosts 文件。
 - **规则模式**：要求首条有效规则为 `DOMAIN,o1158394.ingest.us.sentry.io,REJECT`。FlClash 需手动添加或移除该规则。切换模式后若未核验，请使用「诊断工具 → 修复 Clash 置顶规则」后复检。
-- 命令行修改开关只保存配置。启用日志后，线路审计仅在统计变化时记录分类计数和状态。
+- 命令行修改开关只保存配置。启用日志后，独立网关的线路审计将未采集的连接数写为 `unknown`。`tcp-established` 表示巡检时已建立的异常 TCP 连接数，`wfp-drop`、`cli-wfp-drop`、`tool-wfp-drop` 表示 Windows 拒绝事件。出口探测的首次结果、地址变化和批准状态变化单独记为 `gateway-exit`，不写入地址。被拒绝的出口不计入正常使用历史。这些记录不证明请求实际使用了哪个出口。助手在内存中保留最近 64 条审计事件，桌面端巡检时写入日志。溢出会记录 `gateway-audit` 的 `gap` 状态，助手被关闭时尚未读取的事件可能丢失。
 
 </details>
 
@@ -397,7 +403,8 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 | `gateway-browser [on\|off\|status]` | 让浏览器访问 Claude 相关域名时走独立网关、关闭或查看状态 |
 | `browser [url]` | 打开 Claude 专用窗口，窗口内的所有网站都走独立网关。支持 `https://` 网址和 `http://localhost` 等本机网页 |
 | `route <域名或网址>` | 查询 Clash 命中的规则、所走的节点，以及独立网关会不会拒绝。线路异常时退出码为 `1` |
-| `direct-attempts` | 列出本次网关会话中 Claude 没走独立网关、已被拦下的连接 |
+| `direct-attempts` | 查看 WFP 拒绝记录，区分建立连接前、发送时、重新授权时和阶段未知。共享程序的记录可能来自其他会话 |
+| `gateway-tools status` / `set` / `off` | 核验、指定或清空工具严格模式的路径 |
 | `open-safe <http(s)://url>` | 启动禁用扩展与非代理 UDP 的一次性安全隔离浏览器，独立网关模式下走网关 |
 
 **Claude CLI 与 T3 Code**

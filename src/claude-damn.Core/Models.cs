@@ -533,7 +533,8 @@ public sealed record ClaudeDamnConfig(
     // Set for a portable Clash client, whose settings are not in the user profile.
     string? ClashFolder = null,
     // Null until the user was asked. The lines in the ssh configuration follow this and the gateway switch.
-    bool? GatewaySshEnabled = null)
+    bool? GatewaySshEnabled = null,
+    IReadOnlyList<string>? GatewayToolPaths = null)
 {
     // Keep the legacy all-installations switch off in T3-only mode. An old helper
     // must never mistake that selection for permission to take over the terminal.

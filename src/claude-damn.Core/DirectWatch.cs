@@ -32,21 +32,28 @@ public sealed record DirectWatch(DateTimeOffset Since, bool Listening, IReadOnly
             return text.Append(watch.Error.Length > 0 ? watch.Error : "正在开始监听，请稍后再查看。").ToString();
 
         var since = $"{watch.Since.ToLocalTime():MM-dd HH:mm} 开始监听，";
-        if (watch.Attempts.Count == 0) return text.Append(since).Append("Claude 没有尝试绕过独立网关。").ToString();
-        text.AppendLine($"{since}Claude 有 {watch.Attempts.Count} 个目标没走独立网关，连接都已被拦下" +
+        text.AppendLine("这里只列出 WFP 拒绝事件。巡检发现的已建立 TCP 连接请查看阻断记录。");
+        if (watch.Attempts.Count == 0) return text.Append(since).Append("未收到 WFP 拦截事件。").ToString();
+        text.AppendLine($"{since}WFP 共记录 {watch.Attempts.Count} 组拦截事件" +
             (watch.Attempts.Count == MaxAttempts ? $"。只保留 {MaxAttempts} 个目标" : ""));
+        static string Stage(DirectAttempt item) => item.Reauthorized switch
+        {
+            true => "重新授权时拒绝",
+            false => item.Protocol == 6 ? "建立连接前拒绝" : "发送时拒绝",
+            null => "拦截阶段未知"
+        };
         foreach (var group in watch.Attempts.GroupBy(item => item.Target).OrderBy(group => group.Key))
         {
             text.AppendLine().AppendLine(group.Key switch
             {
-                DirectTarget.Internet => "外网。程序没有按代理设置联网，相关功能可能用不了，真实 IP 没有泄露",
+                DirectTarget.Internet => "外网。这些请求已被拒绝，不能据此判断其他连接的出口。",
                 DirectTarget.Local => "本机服务。多半是 MCP 或代理工具，独立网关模式下 Claude 只能连接网关的端口",
                 _ => "局域网。多半是设备发现，不影响使用"
             });
             foreach (var item in group.OrderByDescending(item => item.Last))
-                text.AppendLine($"  {(item.Cli ? "CLI" : "Desktop")} · {item.Program} → {item.Describe()}" +
+                text.AppendLine($"  {(item.Shared ? "共享工具" : item.Cli ? "CLI" : "Desktop")} · {item.Program} → {item.Describe()}" +
                     (service(item) is { Length: > 0 } owner ? $"（{owner}）" : "") +
-                    $"，{item.Count} 次，最近 {item.Last.ToLocalTime():MM-dd HH:mm:ss}");
+                    $"，{item.Count} 次，最近 {item.Last.ToLocalTime():MM-dd HH:mm:ss} · {Stage(item)}");
         }
         return text.ToString().TrimEnd();
     }
@@ -59,6 +66,8 @@ public enum DirectTarget { Internet, Local, Lan }
 public sealed record DirectAttempt(string Program, bool Cli, int Protocol, string Address, int Port, long Count,
     DateTimeOffset First, DateTimeOffset Last)
 {
+    public bool? Reauthorized { get; init; }
+    public bool Shared { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public DirectTarget Target => !IPAddress.TryParse(Address, out var address) ? DirectTarget.Internet
         : IPAddress.IsLoopback(address) ? DirectTarget.Local

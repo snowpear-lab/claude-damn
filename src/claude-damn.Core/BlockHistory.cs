@@ -17,7 +17,7 @@ public sealed record BlockReason(BlockCause Cause, string Detail = "")
     public string Title => Cause switch
     {
         BlockCause.Helper => "管理员助手没有响应",
-        BlockCause.Connections => "有程序没走网关",
+        BlockCause.Connections => "已发现网关外建立的 TCP 连接",
         BlockCause.Policy => "防护规则没有生效",
         BlockCause.Gateway => "独立网关中断",
         BlockCause.Network => "代理、TUN 或出口异常",
@@ -74,7 +74,7 @@ public sealed record BlockReason(BlockCause Cause, string Detail = "")
                     .Where(port => port > 0).Distinct().Order());
                 var name = group.Key.Name == "unknown" ? "未知程序" : group.Key.Name;
                 return ports.Length == 0 || group.Key.Side == "unknown" ? $"{name} 的连接目标未知"
-                    : group.Key.Side == "remote" ? $"{name} 直连外网 {ports} 端口"
+                    : group.Key.Side == "remote" ? $"{name} 已连接非本机地址的 {ports} 端口"
                     : $"{name} 连到本机 {ports} 端口" + (group.Key.Peer.Length > 0 ? $"（{group.Key.Peer}）" : "");
             }));
     }

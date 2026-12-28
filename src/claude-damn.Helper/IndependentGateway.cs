@@ -47,13 +47,15 @@ internal sealed class IndependentGateway : IDisposable
     // Called with _events held, so the session and its counts always agree.
     internal GatewayHealth HealthSnapshot()
     {
-        if (!_health.Ready) return _health;
+        var audit = Direct?.Audit.Snapshot(Direct.Listening);
+        if (!_health.Ready) return _health with { Audit = audit, ToolBinding = _toolBinding };
         int Count(TelemetryTarget category) => _telemetry.Values.Count(t => t.Target == category);
         var ingest = Count(TelemetryTarget.DesktopIngest);
         var services = new AnalyticsCounts(Count(TelemetryTarget.Datadog), Count(TelemetryTarget.Segment), Count(TelemetryTarget.Statsig));
         return _health with
         {
             Dns = Dns?.Snapshot(),
+            Audit = audit, ToolBinding = _toolBinding,
             Telemetry = new(_blockTelemetry, ingest + Count(TelemetryTarget.Sentry), ingest, services.Total, _telemetryBlocked)
             {
                 BlockAnalytics = _blockAnalytics, Services = services, AnalyticsBlocked = _analyticsBlocked,
@@ -69,6 +71,7 @@ internal sealed class IndependentGateway : IDisposable
     internal bool DesktopBlocked { get { lock (_events) return _desktopBlocked; } }
     internal bool CliBlocked { get { lock (_events) return _cliBlocked; } }
     private readonly Task _accept;
+    private volatile string _toolBinding = "";
     private Guid _session = Guid.NewGuid();
     private readonly SemaphoreSlim _probing = new(1);
     private readonly Func<CancellationToken, Task<GatewayHealth>>? _testProbe;
@@ -132,6 +135,15 @@ internal sealed class IndependentGateway : IDisposable
     internal static ClientKind KindOf(string path, bool cli, ClaudeInstallation install) =>
         cli ? ClientKind.Cli : install.ExecutablePaths.Contains(path, StringComparer.OrdinalIgnoreCase) ? ClientKind.Claude : ClientKind.Code;
 
+    // A WFP rule for a shared interpreter is not a proxy credential. Its caller still needs a live
+    // same-user chain back to a protected Claude, and follows that side's block state.
+    internal static ClientKind AuthorizeTool(ProcessInfo owner, IReadOnlyList<ProcessInfo> tree,
+        ClaudeInstallation install, bool cli) =>
+        install.GatewayToolPaths.Contains(owner.Path, StringComparer.OrdinalIgnoreCase) &&
+        ClaudeGit.HasClaudeAncestor(owner, tree, [.. install.ExecutablePaths, .. install.GatewayCliPaths])
+            ? cli ? ClientKind.Cli : ClientKind.Code
+            : ClientKind.Denied;
+
     public static IndependentGateway Open()
     {
         var profile = ManagedGateway.ReadProfile();
@@ -151,6 +163,8 @@ internal sealed class IndependentGateway : IDisposable
             var owner = new NativeNetworkEvidence().GatewayClient(tree, peer.Port, ClaudeDamnConfig.IndependentPort);
             if (owner == null || owner.UserSid != sid) return ClientKind.Denied;
             var cli = !WindowsProcessInspector.BelongsToDesktop(owner, tree);
+            if (current.GatewayToolPaths.Contains(owner.Path, StringComparer.OrdinalIgnoreCase))
+                return AuthorizeTool(owner, tree, current, cli);
             if (current.GatewayPaths.Contains(owner.Path, StringComparer.OrdinalIgnoreCase))
                 return KindOf(owner.Path, cli, current);
             var roots = current.ExecutablePaths.Concat(current.GatewayCliPaths).ToArray();
@@ -163,20 +177,22 @@ internal sealed class IndependentGateway : IDisposable
         {
             var path = WindowsProcessInspector.PathOf(process);
             var current = ClaudeInstallDiscovery.Discover();
+            if (current.GatewayToolPaths.Contains(path, StringComparer.OrdinalIgnoreCase)) return null;
             return current.GatewayPaths.Contains(path, StringComparer.OrdinalIgnoreCase)
                 ? current.GatewayCliPaths.Contains(path, StringComparer.OrdinalIgnoreCase) : null;
         }
         static bool? IsCliProgram(string device)
         {
             var current = ClaudeInstallDiscovery.Discover();
-            return current.GatewayPaths.Any(path => DirectWatcher.SameFile(device, path))
-                ? current.GatewayCliPaths.Any(path => DirectWatcher.SameFile(device, path)) : null;
+            return current.GatewayPaths.Any(path => DirectWatcher.MatchesVolume(device, path))
+                ? current.GatewayCliPaths.Any(path => DirectWatcher.MatchesVolume(device, path)) : null;
         }
         var relay = new IndependentGateway(profile, Authorize, ClaudeDamnConfig.IndependentPort)
         {
             BrowserPort = ClaudeDamnConfig.BrowserPort, WindowPort = ClaudeDamnConfig.WindowPort,
             Dns = DnsWatcher.Start(IsCli, host => DnsWatch.IsClaude(new ClaudeDamnConfigStore().Load(), host)),
-            Direct = DirectWatcher.Start(IsCliProgram)
+            Direct = DirectWatcher.Start(IsCliProgram, isShared: device => ClaudeInstallDiscovery.Discover()
+                .GatewayToolPaths.Any(path => DirectWatcher.MatchesVolume(device, path)))
         };
         try
         {
@@ -198,13 +214,16 @@ internal sealed class IndependentGateway : IDisposable
     {
         // Report the exact set used in the successful WFP readback, not a second read of config.json.
         bool dedicated = false;
+        string binding = "";
         var verified = VerifyBinding(ClaudeInstallDiscovery.DiscoverForGateway, install =>
         {
             dedicated = install.GatewayCliPaths is [var path] &&
                 path.Equals(T3CodeLauncher.DedicatedExecutable, StringComparison.OrdinalIgnoreCase);
-            return _permit?.GatewayVerified(install) == true;
+            binding = GatewayTools.Binding(install.GatewayToolPaths);
+            return GatewayTools.FilesValid(install.GatewayToolPaths) && _permit?.GatewayVerified(install) == true;
         }, install => _managesPermit && TryRefreshPermit(install));
         t3OnlyBound = verified && dedicated;
+        _toolBinding = verified ? binding : "";
         return verified;
     }
 
@@ -247,7 +266,7 @@ internal sealed class IndependentGateway : IDisposable
     {
         lock (_permitGate)
         {
-            if (_stop.IsCancellationRequested) return false;
+            if (_stop.IsCancellationRequested || !GatewayTools.FilesValid(install.GatewayToolPaths)) return false;
             var now = DateTimeOffset.UtcNow;
             if (now - _lastPermitRefreshAt < TimeSpan.FromSeconds(30)) return false;
             _lastPermitRefreshAt = now;
@@ -404,6 +423,8 @@ internal sealed class IndependentGateway : IDisposable
         if (!config.IndependentGatewayEnabled || !config.WfpStrictEnabled || config.WfpAllowLoopback ||
             config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled)
             return new(false, "独立网关配置未通过复核，已暂停转发");
+        if (_toolBinding != GatewayTools.Binding(config.GatewayToolPaths))
+            return new(false, GatewayTools.NotBound);
         if (_upstream.ExitIssue(config) is { } issue) return new(false, issue);
         if (!health.MatchesPolicy(config))
             return new(false, health.ExitPolicyError(config), health.Ip, health.Country);
@@ -781,7 +802,8 @@ internal sealed class IndependentGateway : IDisposable
                 }
                 _traffic = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
             }
-            _health = result with { Session = _session };
+            Direct?.Audit.Exit(result);
+            _health = result with { Session = _session, Audit = null };
             result = HealthSnapshot();
         }
         previous?.Cancel();

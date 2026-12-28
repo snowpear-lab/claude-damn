@@ -30,7 +30,8 @@ internal sealed record HelperCallResult(
     bool CliRelayBlocked = false,
     bool SupportsT3Only = false,
     bool T3OnlyBound = false,
-    bool DesktopRelayBlocked = false)
+    bool DesktopRelayBlocked = false,
+    bool SupportsGatewayTools = false)
 {
     public string? CliIssue => GatewayHealth.CliIssue(SupportsGatewayCli, SupportsCliBlock);
 }
@@ -268,7 +269,8 @@ internal static class HelperPipeClient
                 SupportsCliBlock: GatewayHealth.SupportsCliBlock(root),
                 CliRelayBlocked: root.TryGetProperty("cliBlocked", out var blocked) && blocked.ValueKind == JsonValueKind.True,
                 SupportsT3Only: GatewayHealth.SupportsT3Only(root), T3OnlyBound: GatewayHealth.T3OnlyBound(root),
-                DesktopRelayBlocked: root.TryGetProperty("desktopBlocked", out var desktop) && desktop.ValueKind == JsonValueKind.True);
+                DesktopRelayBlocked: root.TryGetProperty("desktopBlocked", out var desktop) && desktop.ValueKind == JsonValueKind.True,
+                SupportsGatewayTools: GatewayTools.Supported(root));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

@@ -174,7 +174,7 @@ A standalone Claude CLI in your terminal or in T3 Code is not protected by defau
 
 ssh does not read the proxy environment variables. When Claude runs it, it connects to the server directly, which gets Claude blocked in independent gateway mode. Once the independent gateway is on, claude-damn asks one time whether ssh should use the gateway too. If you agree, it adds a few lines to the end of `~/.ssh/config`. It updates them when the installation folder changes, and removes them when you turn off the gateway or uninstall. You can change this later under "Set upstream" on the status page, or with `claude-damn.Cli.exe gateway-ssh on` or `off`.
 
-- Only ssh started by Claude uses the gateway. ssh in your own terminal is unchanged. An existing `ProxyJump` still works, and the jump host is reached through the gateway too. Hosts that already have a `ProxyCommand` keep it and do not use the gateway.
+- Only ssh started by Claude uses the gateway. Your terminal keeps its ssh configuration, but strict mode also blocks direct connections from your terminal if you list the same executable path. An existing `ProxyJump` still works, and the jump host is reached through the gateway too. Hosts that already have a `ProxyCommand` keep it and do not automatically use the gateway.
 - If the gateway is not running, Claude is blocked, or the node does not allow the ssh port, the connection fails and never falls back to a direct one. Open ssh sessions also end when the gateway has to verify the exit again.
 - Only its own lines are changed. The rest of the file stays as it is, and a backup is kept as `config.claude-damn.bak`. If a change would not be safe, the file is left alone and you are told why.
 - ssh in your own terminal takes about half a second longer to start, because it first checks whether Claude started it.
@@ -329,7 +329,8 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
 | `gateway-browser [on\|off\|status]` | Send browser visits to Claude sites through the independent gateway, turn it off, or show status |
 | `browser [url]` | Open the dedicated Claude window, where every website goes through the independent gateway. Accepts `https://` links and pages on this PC such as `http://localhost` |
 | `route <domain or URL>` | Show the Clash rule and node for a site, and whether the independent gateway accepts it. Exits with `1` when something is wrong with the route |
-| `direct-attempts` | List the connections Claude tried without the independent gateway in this gateway session. All of them were refused |
+| `direct-attempts` | Show WFP denials and their stage. Established connections found during checks appear in block history. Shared tool denials may come from other sessions. |
+| `gateway-tools status` / `set` / `off` | Optional strict tool protection. Preview with `set` and full paths to python.exe, python3.exe, pythonw.exe or ssh.exe. Append `--confirm-shared` to replace the list. WFP restricts all instances at those paths, including other users and terminals, while the independent gateway is enabled. Only tools running under Claude can use it. Other paths have no inherited protection. |
 | `open-safe <http(s)://url>` | Open a URL in an ephemeral WebRTC-hardened browser profile, through the gateway in independent gateway mode |
 
 **Claude CLI and T3 Code**

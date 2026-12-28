@@ -422,6 +422,7 @@ public sealed class ClaudeDamnConfigStore
             ClaudeDomains = configuredDomains.Count == 0 ? null : configuredDomains,
             ExpectedLocale = expectedLocale,
             FlClashController = flClash,
+            GatewayToolPaths = GatewayTools.Normalize(input.GatewayToolPaths),
             ClashFolder = clashFolder,
             ClashProxyGroup = proxyGroup,
             LightIntervalSeconds = lightSeconds,
@@ -558,8 +559,8 @@ public sealed class ClaudeDamnLogger
     private static readonly Regex SafeLinePattern = new(
         @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z action=[a-z0-9-]+ status=[a-z0-9-]+ duration_ms=\d+" +
         @"(?: (?!https-)[a-z0-9-]+=(?:ok|warn|fail|unknown|skip)| https-state=(?:blocked|cached|stale|not-collected|truncated)" +
-        @"| (?:proxied|direct|unverified|sentry|desktop-ingest|analytics|tcp-unexpected|tcp-local|tcp-nonlocal|tcp-pairs)=[0-9]{1,7}" +
-        @"| gateway-telemetry-blocked=[0-9]{1,19}" +
+        @"| (?:proxied|direct|unverified|sentry|desktop-ingest|analytics|tcp-unexpected|tcp-established|tcp-local|tcp-nonlocal|tcp-pairs)=[0-9]{1,7}" +
+        @"| gateway-telemetry-blocked=[0-9]{1,19}| wfp-source=[A-Za-z0-9._-]{1,40}>(?:tcp|udp|other):[0-9]{1,5}" +
         @"| tcp-source=" + TcpSources +
         @"| steps=[a-z0-9-]{1,40}:[0-9]{1,9}(?:,[a-z0-9-]{1,40}:[0-9]{1,9}){0,31}" +
         @"| https-blocked-by=" + HttpsBlocker + @"| https-(?:api|platform|web|claude|anthropic|custom-[1-9][0-9]?)=" + HttpsCode + @")*\z",
@@ -578,6 +579,50 @@ public sealed class ClaudeDamnLogger
     }
 
     public string LogPath => _logPath;
+
+    private Guid _auditInstance;
+    private long _auditSequence;
+    private bool? _listening;
+
+    // A full check and the next light check can both contain the same helper events.
+    public void LogGatewayAudit(GatewayAuditSnapshot? audit, bool enabled)
+    {
+        if (audit == null || audit.Instance == Guid.Empty || audit.Events == null) return;
+        lock (_gate)
+        {
+            if (_auditInstance != audit.Instance)
+            {
+                _auditInstance = audit.Instance;
+                _auditSequence = 0;
+                _listening = null;
+            }
+            if (enabled && _listening != audit.Listening)
+                LogAction("wfp-listener", audit.Listening ? "active" : "unavailable", 0);
+            _listening = enabled ? audit.Listening : null;
+            foreach (var item in audit.Events)
+            {
+                if (item == null || item.Sequence <= _auditSequence) continue;
+                if (enabled && item.Sequence > _auditSequence + 1) LogAction("gateway-audit", "gap", 0);
+                _auditSequence = item.Sequence;
+                if (!enabled) continue;
+                var at = item.At.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+                if (item.Kind == GatewayAuditKind.WfpDenied)
+                {
+                    var program = string.Concat((item.Program ?? "").Take(40)
+                        .Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' ? c : '_'));
+                    var protocol = item.Protocol switch { 6 => "tcp", 17 => "udp", _ => "other" };
+                    var action = item.Shared ? "tool-wfp-drop" : item.Cli ? "cli-wfp-drop" : "wfp-drop";
+                    var stage = item.Reauthorized ? "reauth-denied" : item.Protocol == 6 ? "denied-before-connect" : "send-denied";
+                    Append($"{at} action={action} status={stage} duration_ms=0 wfp-source={(program.Length == 0 ? "unknown" : program)}>{protocol}:{item.Port}");
+                }
+                else if (item.Kind is GatewayAuditKind.ExitAccepted or GatewayAuditKind.ExitRejected)
+                {
+                    var state = item.Kind == GatewayAuditKind.ExitAccepted ? "accepted" : "rejected";
+                    Append($"{at} action=gateway-exit status={state} duration_ms=0 exit-changed={(item.Changed ? "warn" : "skip")}");
+                }
+            }
+        }
+    }
 
     public void LogRouteAudit(LiveRouteAudit audit, bool enabled)
     {
@@ -619,7 +664,7 @@ public sealed class ClaudeDamnLogger
                     builder.Append(' ').Append(safeId).Append('=').Append(check.Status.ToString().ToLowerInvariant());
                     if (check.Id == ClaudeDamnCheckIds.ClaudeDomains && check.Status != CheckStatus.Skip)
                         AppendHttpsSummary(builder, check);
-                    if (check.Id == ClaudeDamnCheckIds.ActiveConnections && check.Evidence.GetValueOrDefault("stale") != "true")
+                    if (ClaudeDamnCheckIds.BaseId(check.Id) == ClaudeDamnCheckIds.ActiveConnections && check.Evidence.GetValueOrDefault("stale") != "true")
                     {
                         // Counts, program names and target ports. Never persist addresses, PIDs or paths here.
                         void Count(string key, string label)
@@ -631,6 +676,8 @@ public sealed class ClaudeDamnLogger
                         Count("loopback_count", "tcp-local");
                         Count("nonloopback_count", "tcp-nonlocal");
                         Count("internal_pairs", "tcp-pairs");
+                        if (check.Evidence.GetValueOrDefault("connection_state") == "established")
+                            Count("unexpected_count", "tcp-established");
                         if (check.Evidence.GetValueOrDefault("unexpected_sources") is { } sources && SafeTcpSources.IsMatch(sources))
                             builder.Append(" tcp-source=").Append(sources);
                     }
@@ -641,8 +688,13 @@ public sealed class ClaudeDamnLogger
         if (audit is not null)
         {
             if (audit.GatewayBlocked is { } blocked) builder.Append(" gateway-telemetry-blocked=").Append(blocked);
-            builder.Append(" proxied=").Append(audit.Proxied).Append(" direct=").Append(audit.Direct)
-                .Append(" unverified=").Append(audit.Unknown).Append(" sentry=").Append(audit.Sentry)
+            // Independent mode samples telemetry, not controller routes. No observation is not a zero count.
+            if (audit.ControllerMode == "gateway" || !audit.Collected)
+                builder.Append(" proxied=unknown direct=unknown unverified=unknown");
+            else
+                builder.Append(" proxied=").Append(audit.Proxied).Append(" direct=").Append(audit.Direct)
+                    .Append(" unverified=").Append(audit.Unknown);
+            builder.Append(" sentry=").Append(audit.Sentry)
                 .Append(" desktop-ingest=").Append(audit.DesktopIngestCount).Append(" analytics=").Append(audit.Analytics)
                 .Append(" telemetry-enabled=").Append(audit.TelemetryEnabled ? "ok" : "skip")
                 .Append(" global-dns=").Append(audit.ControllerMode != "global" || !audit.TelemetryEnabled ? "skip" :
@@ -651,7 +703,11 @@ public sealed class ClaudeDamnLogger
                     audit.Collected && !audit.TelemetryEnabled ? "skip" : "unknown");
         }
         if (steps.Length > 0) builder.Append(" steps=").Append(steps);
-        var line = builder.ToString();
+        Append(builder.ToString());
+    }
+
+    private void Append(string line)
+    {
         if (!SafeLinePattern.IsMatch(line))
         {
             return;
@@ -848,6 +904,7 @@ public static class DiagnosticsExporter
                 gateway_t3_only = config.GatewayT3Only,
                 gateway_browser_enabled = config.GatewayBrowserEnabled,
                 gateway_ssh_enabled = config.GatewaySshEnabled,
+                gateway_tool_count = config.GatewayToolPaths?.Count ?? 0,
                 claude_routing_enabled = config.ClaudeRoutingEnabled,
                 routing_key_configured = !string.IsNullOrWhiteSpace(config.RoutingGatewayPublicKey),
                 expected_locale = config.ExpectedLocale,

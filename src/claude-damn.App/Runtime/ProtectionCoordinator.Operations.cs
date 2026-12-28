@@ -125,6 +125,8 @@ internal sealed partial class ProtectionCoordinator
                     (profile == saved ? "" : "将请求管理员授权，写入独立网关与系统 TUN 共用的上游配置。\n") +
                     (saved != null && profile != saved ? $"将替换 {saved.Server}:{saved.Port}，新配置不转发显式 IPv6 目标。\n" : "");
             }
+            if (enable && _config.GatewayToolPaths is { Count: > 0 } selected)
+                notice += GatewayTools.Warning + "\n" + string.Join("\n", selected) + "\n\n";
             if (!_prompt.Confirm(enable ? "启用 Claude 独立网关" : "停用 Claude 独立网关",
                 enable ? notice + "只允许 Claude 访问本机专用 TCP 端口。UDP、QUIC、其他回环和直连将被阻断。独立模式采用专用检查，不执行原 TUN 体检。是否继续？"
                     : "停用会移除 Claude 的 WFP 出站锁。请在恢复原 VPN 后重新绑定 WFP，再启动 Claude。" +
@@ -145,6 +147,9 @@ internal sealed partial class ProtectionCoordinator
                 if (!helper.SupportsGatewayMonitoring) throw new InvalidOperationException(GatewayHealth.UpdateHelper);
                 if (candidate.ProtectCli && helper.CliIssue is { } issue)
                     throw new InvalidOperationException(issue);
+                if (candidate.GatewayToolPaths is { Count: > 0 } &&
+                    (!helper.SupportsGatewayTools || !GatewayTools.FilesValid(candidate.GatewayToolPaths)))
+                    throw new InvalidOperationException(GatewayTools.NotBound);
                 if (candidate.GatewayT3Only && !helper.SupportsT3Only)
                     throw new InvalidOperationException(GatewayHealth.UpdateHelperForT3Only);
                 if (profile != saved)
@@ -308,7 +313,7 @@ internal sealed partial class ProtectionCoordinator
 
     internal static string SshNotice(string lines, int others) =>
         "Claude 启动的 ssh（包括 git 的 ssh 推送）默认直连，会让 claude-damn 断开 Claude。设置后改走独立网关。\n\n" +
-        "· 你自己终端里的 ssh 仍按原来的方式连接，但每次启动大约慢半秒。\n" +
+        "· 普通终端里的 ssh 启动约慢半秒。若该路径已加入工具严格模式，普通终端也无法直连。\n" +
         "· 代理节点不放行 ssh 端口时会连不上，不会改为直连。\n" +
         (others > 0 ? "· " + ClaudeSshConfig.OtherProxyNote(others) + "\n" : "") +
         "· 停用独立网关或卸载 claude-damn 时会自动删除。\n\n" +
@@ -1148,6 +1153,21 @@ internal sealed partial class ProtectionCoordinator
                 }, throwOnError: true)
                 : SettingsService.MergeUiEditsOverLatestConfig(uiBaseline, latestDisk, uiCandidate);
 
+            var toolsChanged = !(candidate.GatewayToolPaths ?? []).SequenceEqual(latestDisk.GatewayToolPaths ?? [], StringComparer.OrdinalIgnoreCase);
+            if (toolsChanged)
+            {
+                if (!GatewayTools.FilesValid(candidate.GatewayToolPaths)) throw new ArgumentException(GatewayTools.Invalid);
+                if (candidate.IndependentGatewayEnabled && await Task.Run(() => _services.FindClaudeProcesses().Count > 0 ||
+                    candidate.ProtectCli && _services.FindCliProcesses().Count > 0))
+                    throw new InvalidOperationException("请先退出 Claude 和受保护的 CLI，再更改工具严格模式。");
+                if (candidate.GatewayToolPaths is { Count: > 0 } paths &&
+                    !_prompt.Confirm("工具严格模式", GatewayTools.Warning + "\n\n" + string.Join("\n", paths), action: "确认限制"))
+                    return;
+                if (candidate.IndependentGatewayEnabled && candidate.GatewayToolPaths is { Count: > 0 } &&
+                    !(await _helper.EnsureStartedAsync()).SupportsGatewayTools)
+                    throw new InvalidOperationException(GatewayTools.NotBound);
+                if (!_configStore.IsCurrent(diskFingerprint)) throw new InvalidOperationException("配置已变化，请核对当前开关后重试。");
+            }
             TelemetryChangePlan? telemetry = null;
             if (candidate.BlockDesktopTelemetry != latestDisk.BlockDesktopTelemetry ||
                 candidate.IndependentGatewayEnabled && candidate.BlockGatewayAnalytics != latestDisk.BlockGatewayAnalytics)
@@ -1257,6 +1277,10 @@ internal sealed partial class ProtectionCoordinator
                 report(new SettingsMessage(text, tone, SettingsMessageTarget.Telemetry));
                 report(new SettingsMessage(text + tcpOnlyNotice + wfpNotice, tone, SettingsMessageTarget.Settings));
             }
+            if (toolsChanged && savedConfig.IndependentGatewayEnabled &&
+                (fresh?.Network.WfpPolicyState != "active" || fresh.Network.IndependentGateway is not { } health ||
+                    !GatewayTools.Ready(health, savedConfig)))
+                report(new SettingsMessage(GatewayTools.NotBound, "StatusWarnBrush", SettingsMessageTarget.Settings));
         }
         catch (Exception ex)
         {

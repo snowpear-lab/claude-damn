@@ -44,6 +44,8 @@ internal static class SettingsService
                 ? candidate.ExitIpAllowlistEnabled : disk.ExitIpAllowlistEnabled,
             ExitIpAllowlist = !(candidate.ExitIpAllowlist ?? []).SequenceEqual(baseline.ExitIpAllowlist ?? [])
                 ? candidate.ExitIpAllowlist : disk.ExitIpAllowlist,
+            GatewayToolPaths = !(candidate.GatewayToolPaths ?? []).SequenceEqual(baseline.GatewayToolPaths ?? [], StringComparer.OrdinalIgnoreCase)
+                ? candidate.GatewayToolPaths : disk.GatewayToolPaths,
             ExpectedLocale = !string.Equals(candidate.ExpectedLocale, baseline.ExpectedLocale, StringComparison.OrdinalIgnoreCase)
                 ? candidate.ExpectedLocale
                 : disk.ExpectedLocale,

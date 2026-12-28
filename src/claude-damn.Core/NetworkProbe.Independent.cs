@@ -181,6 +181,8 @@ public sealed partial class WindowsEnvironmentProbe
             try
             {
                 health = await ReadGatewayHealthAsync(full, GatewayRequest, token);
+                if (health.Ready && !GatewayTools.Ready(health, config))
+                    health = health with { Ready = false, Detail = GatewayTools.NotBound, Ip = "" };
                 if (health.Ready && !health.MatchesPolicy(config))
                     health = health with { Ready = false, Detail = health.ExitPolicyError(config) };
                 else if (health.Ready && config.ExitIpAllowlistEnabled && !health.SupportsExitIpAllowlist)
@@ -205,7 +207,7 @@ public sealed partial class WindowsEnvironmentProbe
             try
             {
                 var latest = await ReadGatewayHealthAsync(false, GatewayRequest, token);
-                health = !latest.Ready || (latest.Session == health.Session && latest.Ip == health.Ip &&
+                health = !latest.Ready || (GatewayTools.Ready(latest, config) && latest.Session == health.Session && latest.Ip == health.Ip &&
                     latest.Country == health.Country && latest.MatchesPolicy(config) &&
                     (!config.ExitIpAllowlistEnabled || latest.SupportsExitIpAllowlist))
                     ? latest : new(false, "查询期间网关会话或出口已变化，请重新检测");

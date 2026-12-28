@@ -179,7 +179,7 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
                     "首页显示「待配置」或「未登录」时，逐项查看 Claude 提供方哪里不对。",
                     SymbolRegular.ClipboardTaskListLtr24, ToolRisk.ReadOnly, coordinator.CheckT3Async, actionText: "体检"),
                 new("direct-attempts", "直连拦截记录",
-                    "列出 Claude 没走独立网关的连接，包括目标地址、次数和对应的本机服务。这些连接都已被拦下。",
+                    "列出 WFP 拒绝事件。巡检发现的已建立 TCP 连接请查看阻断记录。",
                     SymbolRegular.ShieldTask24, ToolRisk.ReadOnly, coordinator.ShowDirectAttemptsAsync, actionText: "查看"),
                 new("cli-info", "CLI 体检",
                     "找不到 claude 命令或怀疑重复安装时，查看每份 Claude Code 的版本、终端运行的是哪一份，以及哪些进程受保护。",

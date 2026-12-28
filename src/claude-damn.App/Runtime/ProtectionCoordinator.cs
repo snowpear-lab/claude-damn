@@ -409,6 +409,21 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             _lastReport = report;
             Present(report);
             await ApplyProtectionDecisionAsync(report);
+            _logger.LogGatewayAudit(report.Network.IndependentGateway?.Audit, _config.LoggingEnabled);
+            // The offending child can exit before the decision refreshes the process tree. Keep the observation
+            // independently of whether a block was needed or confirmed.
+            if (_config.LoggingEnabled && checkedConfig.LoggingEnabled && checkedConfig.IndependentGatewayEnabled)
+            {
+                void RecordTcp(ClaudeDamnReport? side, string action)
+                {
+                    var row = side?.Checks.FirstOrDefault(c => c.Id == ClaudeDamnCheckIds.ActiveConnections &&
+                        c.Evidence.GetValueOrDefault("connection_state") == "established" &&
+                        c.Evidence.GetValueOrDefault("stale") != "true" && !c.IsCached);
+                    if (row != null) _logger.LogAction(action, "established", 0, [row]);
+                }
+                RecordTcp(report, "gateway-bypass");
+                RecordTcp(report.Cli, "cli-gateway-bypass");
+            }
 
             if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
             if (string.Equals(report.Network.WfpPolicyState, "active", StringComparison.OrdinalIgnoreCase))
@@ -1451,6 +1466,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     /// </summary>
     private Task RestoreGatewayAsync(HelperCallResult helper) =>
         !_config.IndependentGatewayEnabled || _config.ManagedGatewayEnabled || !helper.SupportsGatewayMonitoring ||
+        _config.GatewayToolPaths is { Count: > 0 } && !helper.SupportsGatewayTools ||
         _config.ProtectCli && helper.CliIssue is not null || _config.GatewayT3Only && !helper.SupportsT3Only
             ? Task.CompletedTask
             : RunExclusiveAsync("正在恢复独立网关…", async () =>

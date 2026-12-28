@@ -58,7 +58,7 @@ public static class ClaudeDamnCliRunner
             !reply.TryGetProperty("flow", out var value) || value.ValueKind != JsonValueKind.Object ||
             !value.TryGetProperty("CliBlocked", out var blocked) || blocked.ValueKind != JsonValueKind.False ||
             value.Deserialize<GatewayFlow>() is not { Health: { Ready: true } health } flow) return false;
-        return flow.Session != Guid.Empty && flow.Session == health.Session && health.IsFresh(DateTimeOffset.UtcNow) &&
+        return GatewayTools.Ready(health, config) && flow.Session != Guid.Empty && flow.Session == health.Session && health.IsFresh(DateTimeOffset.UtcNow) &&
             (!config.RequiresGatewayTelemetry || health.Telemetry?.Matches(config) == true) &&
             health.MatchesPolicy(config) && (!config.ExitIpAllowlistEnabled || health.SupportsExitIpAllowlist);
     }
@@ -200,6 +200,15 @@ public static class ClaudeDamnCliRunner
                         var independent = args[1] == "--claude-only";
                         if (independent ? config.ManagedGatewayEnabled : config.IndependentGatewayEnabled)
                             throw new InvalidOperationException("请先执行 gateway-disable 停用当前模式");
+                        if (independent && config.GatewayToolPaths is { Count: > 0 } selected)
+                        {
+                            ctx.Out.WriteLine(GatewayTools.Warning);
+                            foreach (var path in selected) ctx.Out.WriteLine(path);
+                            if (!GatewayTools.FilesValid(selected) ||
+                                !GatewayTools.Supported(await ctx.SendHelper("status", cancellationToken)) ||
+                                !ctx.ConfigStore.IsCurrent(configFingerprint))
+                                throw new InvalidOperationException(GatewayTools.NotBound);
+                        }
                         ctx.ConfigStore.Save(config with
                         {
                             ManagedGatewayEnabled = !independent, IndependentGatewayEnabled = independent,
@@ -218,6 +227,8 @@ public static class ClaudeDamnCliRunner
                             throw new InvalidOperationException(GatewayHealth.UpdateHelper);
                         if (config.CliScope != GatewayCliScope.Off && GatewayHealth.CliIssue(status) is { } issue)
                             throw new InvalidOperationException(issue);
+                        if (config.GatewayToolPaths is { Count: > 0 } && !GatewayTools.Supported(status))
+                            throw new InvalidOperationException(GatewayTools.NotBound);
                         if (config.GatewayT3Only && !GatewayHealth.SupportsT3Only(status))
                             throw new InvalidOperationException(GatewayHealth.UpdateHelperForT3Only);
                     }
@@ -240,6 +251,11 @@ public static class ClaudeDamnCliRunner
                     }
                     ctx.Out.WriteLine(response.GetRawText());
                     exitCode = ok ? 0 : 1;
+                    break;
+                }
+                case "gateway-tools":
+                {
+                    exitCode = await GatewayTools.CommandAsync(args, ctx, config, configFingerprint, cancellationToken);
                     break;
                 }
                 case "gateway-cli":
@@ -474,6 +490,9 @@ public static class ClaudeDamnCliRunner
                     var (table, _) = ctx.Probe.CaptureConnections(processes, DateTimeOffset.UtcNow);
                     var audit = LiveRouteAudit.ForGateway(config, health, DateTimeOffset.UtcNow);
                     ctx.Out.WriteLine(audit.Summary);
+                    if (!GatewayTools.Ready(health, config)) throw new InvalidOperationException(GatewayTools.NotBound);
+                    ctx.Out.WriteLine(config.GatewayToolPaths is { Count: > 0 } tools ? $"严格模式已核验 {tools.Count} 个工具路径。其他工具只检查当前连接。" :
+                        "工具严格模式未开启。共享程序只检查当前连接。");
                     if (audit.GatewaySample is { Services: not null } counts)
                         ctx.Out.WriteLine($"Desktop 活跃 {counts.Sentry + counts.Analytics - counts.CliActive} · 拦截 {counts.Blocked - counts.CliBlocked}，CLI 活跃 {counts.CliActive} · 拦截 {counts.CliBlocked}");
                     ctx.Out.WriteLine(config.DisableCliTelemetry ? "Claude Code 的用量统计和错误上报设为关闭，用 privacy-audit 核对" : "Claude Code 沿用原遥测设置");
@@ -1261,7 +1280,8 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  session-audit [1|7|30]   (只在本机分析 Claude Code 工具记录，默认近 24 小时)");
         sb.AppendLine("  network-history [1|7|30] | block-history [1|7|30]   (block-history 列出每次阻断的原因)");
         sb.AppendLine("  route <域名或网址>   (查询 Clash 命中的规则、节点，以及独立网关会不会拒绝)");
-        sb.AppendLine("  direct-attempts   (列出 Claude 没走独立网关、已被拦下的连接)");
+        sb.AppendLine("  direct-attempts   (列出 WFP 拒绝事件和拦截阶段)");
+        sb.AppendLine("  gateway-tools status | set <Python 或 SSH 的完整路径>... [--confirm-shared] | off");
         sb.AppendLine("  status | switch <A|B|C|D> [--no-launch]");
         sb.AppendLine("  set-region | get-client | set-client <mode>");
         sb.AppendLine("  get-flclash-controller | set-flclash-controller <port|127.0.0.1:port|auto>");

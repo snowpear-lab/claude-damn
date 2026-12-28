@@ -25,7 +25,7 @@ public static class ProtectionPolicyEvaluator
 {
     internal static bool GatewayEvidenceCurrent(ClaudeDamnConfig config, NetworkSnapshot network, DateTimeOffset now) =>
         network.IndependentGateway is { Ready: true } health && health.Session != Guid.Empty &&
-        health.IsFresh(now) && health.MatchesPolicy(config) &&
+        health.IsFresh(now) && health.MatchesPolicy(config) && GatewayTools.Ready(health, config) &&
         (!config.ExitIpAllowlistEnabled || health.SupportsExitIpAllowlist) &&
         health.Ip == network.ExitIp && health.Country == network.ExitCountry &&
         config.WfpStrictEnabled && !config.WfpAllowLoopback && !config.ManagedGatewayEnabled &&
@@ -851,7 +851,7 @@ public sealed class ClaudeDamnCheckEngine
         var causes = unexpectedEndpoints.GroupBy(Mismatch).Select(group => $"{group.Key} {group.Count()} 条");
         var lines = new List<string>
         {
-            $"发现 {unexpectedEndpoints.Length} 条异常连接（入口 {gateway}）。{string.Join("，", causes)}{internalDetail}"
+            $"发现 {unexpectedEndpoints.Length} 条已建立的异常 TCP 连接（入口 {gateway}）。{string.Join("，", causes)}{internalDetail}"
         };
         foreach (var endpoint in unexpectedEndpoints.Take(limit))
         {
@@ -870,6 +870,7 @@ public sealed class ClaudeDamnCheckEngine
             Evidence = new Dictionary<string, string>
             {
                 ["unexpected"] = "nonzero",
+                ["connection_state"] = "established",
                 ["unexpected_count"] = unexpectedEndpoints.Length.ToString(),
                 ["nonloopback_count"] = unexpectedEndpoints.Count(t =>
                     IPAddress.TryParse(t.RemoteAddress, out _) && !t.IsLocal).ToString(),

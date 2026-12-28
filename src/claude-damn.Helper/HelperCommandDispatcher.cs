@@ -250,7 +250,7 @@ internal sealed class HelperCommandDispatcher
                     var snapshot = relay.Snapshot();
                     return new { ok = verified && snapshot.Health?.Ready == true, mode = "claude-only", online = relay.Online,
                         supportsGatewayRouteGuard = true, supportsGatewayCli = true, supportsCliBlock = true,
-                        supportsT3Only = true, t3OnlyBound,
+                        supportsGatewayTools = true, supportsT3Only = true, t3OnlyBound,
                         wfpState = verified ? "active" : "unavailable", flow = snapshot };
                 }
                 if (_gateway?.IndependentRequested == true)
@@ -298,7 +298,7 @@ internal sealed class HelperCommandDispatcher
                     supportsGatewayRouteGuard = true,
                     supportsGatewayCli = true,
                     supportsCliBlock = true,
-                    supportsT3Only = true,
+                    supportsGatewayTools = true, supportsT3Only = true,
                     t3OnlyBound,
                     desktopBlocked = relay?.DesktopBlocked == true,
                     cliBlocked = relay?.CliBlocked == true,
@@ -626,7 +626,7 @@ internal sealed class HelperCommandDispatcher
             return new { ok = true, detail = "托管网关已退出，WFP 已移除" };
         }
 
-        var desktopOnly = _gateway.IndependentRequested || _gateway.Independent != null;
+        var desktopOnly = command == "gateway-start-claude" || _gateway.IndependentRequested || _gateway.Independent != null;
         if (_gateway.Independent != null) _gateway.Dispose();
         if (command == "gateway-stop")
         {
@@ -915,6 +915,7 @@ internal sealed partial class WindowsHelperSystemExecutor : IHelperSystemExecuto
     {
         var install = ClaudeInstallDiscovery.Discover(forceRefresh: true);
         using var policy = new WfpNetworkPolicy();
+        if (desktopOnly && !GatewayTools.FilesValid(install.GatewayToolPaths)) throw new InvalidOperationException(GatewayTools.NotBound);
         policy.BlockAll(install.PackageFamilyName, desktopOnly ? install.GatewayPaths : install.NetworkPaths);
     }
 

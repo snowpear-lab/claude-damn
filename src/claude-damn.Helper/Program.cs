@@ -32,6 +32,7 @@ internal static class Program
             }
 
             var result = await dispatcher.RunCleanupAllAsync(statePath);
+            if (!PrivacyGuard.Configure("off").Ok) result = 1;
             // Without the gateway this script would keep browsers from opening Claude.
             try { new BrowserRoute(new WindowsSystemProxy()).Remove(); }
             catch (Win32Exception) { result = 1; }

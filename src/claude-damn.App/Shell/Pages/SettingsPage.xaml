@@ -187,6 +187,13 @@
                 <Border Style="{StaticResource ShellCard}" Padding="22,18" Margin="0,18,0,12">
                     <StackPanel>
                         <TextBlock Text="出站防护" Style="{StaticResource SectionTitle}" Margin="0,0,0,14"/>
+                        <TextBlock Text="工具严格模式" Style="{StaticResource RowTitle}"/>
+                        <TextBlock Text="仅独立网关生效。每行填写一个 Python 或 SSH 的完整路径，留空关闭。限制该路径的所有实例，包括普通终端。其他路径仍只检查已建立的连接。" Style="{StaticResource RowHint}"/>
+                        <ui:TextBox Text="{Binding Form.GatewayToolPaths, UpdateSourceTrigger=PropertyChanged}"
+                                    PlaceholderText="例如 C:\Windows\System32\OpenSSH\ssh.exe" AcceptsReturn="True" TextWrapping="Wrap"
+                                    Margin="0,10,0,0" MinHeight="62" MaxHeight="126" VerticalScrollBarVisibility="Auto"
+                                    FontFamily="{StaticResource ShellMonoFont}" AutomationProperties.Name="工具严格模式"/>
+                        <Border Style="{StaticResource RowDivider}"/>
                         <DockPanel>
                             <ui:ToggleSwitch DockPanel.Dock="Right" IsChecked="{Binding Form.WfpStrict}" AutomationProperties.Name="WFP 出站锁"/>
                             <StackPanel>

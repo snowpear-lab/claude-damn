@@ -120,6 +120,8 @@ public sealed record GatewayTelemetry(bool Enabled, int Sentry, int DesktopInges
 public sealed record GatewayHealth(bool Ready, string Detail, string Ip = "", string Country = "", Guid Session = default,
     long? ProbeMs = null, DateTimeOffset? CheckedAt = null, GatewayDomainProbe? Domain = null)
 {
+    public GatewayAuditSnapshot? Audit { get; init; }
+    public string ToolBinding { get; init; } = "";
     // Traffic is closed. A light poll may request one fresh verification before
     // reporting a policy failure to the desktop monitor.
     public bool Rechecking { get; init; }

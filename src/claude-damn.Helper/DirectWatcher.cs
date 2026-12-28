@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 namespace ClaudeDamn.Helper;
 
 /// <summary>An outgoing connection a WFP rule refused. <c>Program</c> is a path like \device\harddiskvolume3\app.exe.</summary>
-internal sealed record RefusedConnection(DateTimeOffset At, string Program, int Protocol, IPAddress Address, int Port);
+internal sealed record RefusedConnection(DateTimeOffset At, string Program, int Protocol, IPAddress Address, int Port, bool Reauthorized = false);
 
 /// <summary>
 /// Lists the connections Claude tried to open past the gateway. Windows keeps only its latest hundred or so refusals,
@@ -16,20 +16,24 @@ internal sealed record RefusedConnection(DateTimeOffset At, string Program, int 
 internal sealed class DirectWatcher : IDisposable
 {
     private readonly Func<string, bool?> _isCli;
-    private readonly Dictionary<(string Program, bool Cli, int Protocol, string Address, int Port), DirectAttempt> _attempts = new();
+    private Func<string, bool>? _isShared;
+    private readonly Dictionary<(string Program, bool Cli, int Protocol, string Address, int Port, bool Reauthorized, bool Shared), DirectAttempt> _attempts = new();
     private readonly DateTimeOffset _since = DateTimeOffset.UtcNow;
     private IDisposable? _events;
     private bool _listening;
     private string _error = "";
+    internal bool Listening => _listening;
+    internal GatewayAudit Audit { get; } = new();
 
     /// <param name="isCli">True for the standalone CLI, false for Desktop, null for any other program.</param>
     internal DirectWatcher(Func<string, bool?> isCli) => _isCli = isCli;
 
     /// <summary>Never fails. The gateway works without this record.</summary>
     /// <param name="subscribe">Replaced in tests.</param>
-    public static DirectWatcher Start(Func<string, bool?> isCli, Func<Action<RefusedConnection>, IDisposable>? subscribe = null)
+    public static DirectWatcher Start(Func<string, bool?> isCli, Func<Action<RefusedConnection>, IDisposable>? subscribe = null,
+        Func<string, bool>? isShared = null)
     {
-        var watcher = new DirectWatcher(isCli);
+        var watcher = new DirectWatcher(isCli) { _isShared = isShared };
         try
         {
             watcher._events = (subscribe ?? (observe => new WfpEvents(observe)))(watcher.Observe);
@@ -51,7 +55,9 @@ internal sealed class DirectWatcher : IDisposable
         // Claude reaching for the gateway while its permit is renewed does not go past it.
         if (IPAddress.IsLoopback(address) && item.Port == ClaudeDamnConfig.IndependentPort) return;
         if (_isCli(item.Program) is not { } cli) return;
-        var key = (Path.GetFileName(item.Program), cli, item.Protocol, address.ToString(), item.Port);
+        var shared = _isShared?.Invoke(item.Program) == true;
+        var key = (Path.GetFileName(item.Program), cli, item.Protocol, address.ToString(), item.Port, item.Reauthorized, shared);
+        Audit.Denied(item.At, cli, key.Item1, item.Protocol, item.Port, item.Reauthorized, shared);
         lock (_attempts)
         {
             if (_attempts.TryGetValue(key, out var known))
@@ -62,7 +68,8 @@ internal sealed class DirectWatcher : IDisposable
             // Local ports and device discovery must not crowd out the internet.
             if (_attempts.Count == DirectWatch.MaxAttempts)
                 _attempts.Remove(_attempts.OrderBy(pair => pair.Value.Target == DirectTarget.Internet).ThenBy(pair => pair.Value.Last).First().Key);
-            _attempts[key] = new(key.Item1, cli, item.Protocol, key.Item4, item.Port, 1, item.At, item.At);
+            _attempts[key] = new(key.Item1, cli, item.Protocol, key.Item4, item.Port, 1, item.At, item.At)
+                { Reauthorized = item.Reauthorized, Shared = shared };
         }
     }
 
@@ -74,6 +81,18 @@ internal sealed class DirectWatcher : IDisposable
         return folder > 0 && path.Length > 2 && path[1] == ':' &&
             device.AsSpan(folder).Equals(path.AsSpan(2), StringComparison.OrdinalIgnoreCase);
     }
+
+    // The same relative path can exist on two volumes. Only query the drive on a suffix match.
+    internal static bool MatchesVolume(string device, string path)
+    {
+        if (!SameFile(device, path)) return false;
+        var volume = new System.Text.StringBuilder(1024);
+        return QueryDosDeviceW(path[..2], volume, volume.Capacity) != 0 &&
+            device.Equals(volume.ToString() + path[2..], StringComparison.OrdinalIgnoreCase);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint QueryDosDeviceW(string name, System.Text.StringBuilder target, int capacity);
 
     public void Dispose() => _events?.Dispose();
 }
@@ -137,7 +156,7 @@ internal sealed class WfpEvents : IDisposable
         Marshal.Copy(item + 36, address, 0, address.Length);
         if (address.Length == 4) Array.Reverse(address);
         return new(DateTimeOffset.FromFileTime(Marshal.ReadInt64(item)), Marshal.PtrToStringUni(name, size / 2).TrimEnd('\0'),
-            Marshal.ReadByte(item, 16), new IPAddress(address), (ushort)Marshal.ReadInt16(item, 54));
+            Marshal.ReadByte(item, 16), new IPAddress(address), (ushort)Marshal.ReadInt16(item, 54), Marshal.ReadInt32(detail, 12) != 0);
     }
 
     public void Dispose()

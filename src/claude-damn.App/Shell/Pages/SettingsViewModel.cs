@@ -44,6 +44,7 @@ internal sealed partial class SettingsForm : ObservableObject
     [ObservableProperty] private string _expectedIp = string.Empty;
     [ObservableProperty] private bool _exitIpAllowlistEnabled;
     [ObservableProperty] private string _exitIpAllowlist = string.Empty;
+    [ObservableProperty] private string _gatewayToolPaths = string.Empty;
     [ObservableProperty] private string _expectedLocale = string.Empty;
     [ObservableProperty] private string _vpnPattern = string.Empty;
     [ObservableProperty] private string _flClashController = string.Empty;
@@ -93,6 +94,7 @@ internal sealed partial class SettingsForm : ObservableObject
         ExpectedIp = config.ExpectedExitIp ?? string.Empty;
         ExitIpAllowlistEnabled = config.ExitIpAllowlistEnabled;
         ExitIpAllowlist = string.Join(Environment.NewLine, config.ExitIpAllowlist ?? []);
+        GatewayToolPaths = string.Join(Environment.NewLine, config.GatewayToolPaths ?? []);
         ExpectedLocale = config.ExpectedLocale ?? string.Empty;
         VpnPattern = config.VpnAdapterPattern ?? string.Empty;
         FlClashController = config.FlClashController ?? string.Empty;
@@ -134,6 +136,7 @@ internal sealed partial class SettingsForm : ObservableObject
         ExpectedExitIp = ExpectedIp.Trim(),
         ExitIpAllowlistEnabled = ExitIpAllowlistEnabled,
         ExitIpAllowlist = SettingsService.ParseExitIps(ExitIpAllowlist),
+        GatewayToolPaths = GatewayTools.Parse(GatewayToolPaths),
         VpnAdapterPattern = VpnPattern.Trim(),
         FlClashController = FlClashController.Trim(),
         ClashFolder = ClashFolder.Trim(),
@@ -212,6 +215,8 @@ internal sealed partial class SettingsForm : ObservableObject
         Flag("启用出口 IP 白名单", ExitIpAllowlistEnabled, b.ExitIpAllowlistEnabled);
         if (!SettingsService.ParseExitIps(ExitIpAllowlist).SequenceEqual(b.ExitIpAllowlist ?? []))
             changes.Add("出口 IP 白名单");
+        if (!GatewayTools.Parse(GatewayToolPaths).SequenceEqual(b.GatewayToolPaths ?? [], StringComparer.OrdinalIgnoreCase))
+            changes.Add("工具严格模式");
         Text("期望地区", ExpectedLocale, b.ExpectedLocale);
         Text("VPN 网卡关键词", VpnPattern, b.VpnAdapterPattern);
         Text("FlClash 控制端口", FlClashController, b.FlClashController);

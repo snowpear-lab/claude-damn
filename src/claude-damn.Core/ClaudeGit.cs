@@ -38,7 +38,7 @@ public static class ClaudeGit
     internal static bool IsKeyAgent(string name, Func<string> path) =>
         name.ToLowerInvariant() is "ssh-agent.exe" or "gpg-agent.exe" && IsInstalled(path(), @"usr\bin\" + name);
 
-    internal static bool HasClaudeAncestor(ProcessInfo process, IReadOnlyList<ProcessInfo> tree,
+    public static bool HasClaudeAncestor(ProcessInfo process, IReadOnlyList<ProcessInfo> tree,
         IReadOnlyList<string> roots)
     {
         var current = process;
