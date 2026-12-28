@@ -40,7 +40,8 @@ internal sealed partial class ProtectionCoordinator
                     AppendToolOutput("[提示] 独立网关没有随助手恢复，Claude 现在不能联网。请回首页点击「重启独立网关」。");
                 _logger.LogAction("reconnect-helper", "ok", 0, enabled: _config.LoggingEnabled);
                 var report = await RunCheckAsync(runFullCheck);
-                if (ProtectionPolicyEvaluator.ShouldSyncTimezoneAfterReconnect(_timezoneRecoveryReady, _config, report))
+                if (!runFullCheck && !_fullCheckPending &&
+                    ProtectionPolicyEvaluator.ShouldSyncTimezoneAfterReconnect(_timezoneRecoveryReady, _config, report))
                 {
                     await EnsureExitTimezoneAsync(report!);
                 }

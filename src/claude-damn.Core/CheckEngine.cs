@@ -158,15 +158,19 @@ public static class ProtectionPolicyEvaluator
          lastReport is null ||
          string.IsNullOrWhiteSpace(lastReport.Network.ExitWindowsTimezone));
 
+    public static bool CanSyncTimezone(ClaudeDamnConfig config, NetworkSnapshot network) =>
+        !config.IndependentGatewayEnabled &&
+        !config.IsCheckDisabled(ClaudeDamnCheckIds.Timezone) &&
+        network.HelperAlive && !network.ProxyPathSkipped && !network.LocalPolicyPending;
+
     public static bool ShouldSyncTimezoneAfterReconnect(
         bool timezoneRecoveryReady,
         ClaudeDamnConfig config,
         ClaudeDamnReport? report) =>
         timezoneRecoveryReady &&
         report is not null &&
-        !report.Network.ProxyPathSkipped &&
-        report.Network.HelperAlive &&
-        !config.IsCheckDisabled(ClaudeDamnCheckIds.Timezone) &&
+        CanSyncTimezone(config, report.Network) &&
+        !report.Network.LastCycleTimedOut &&
         !string.IsNullOrWhiteSpace(report.Network.ExitWindowsTimezone) &&
         !string.Equals(
             report.Network.CurrentWindowsTimezone,

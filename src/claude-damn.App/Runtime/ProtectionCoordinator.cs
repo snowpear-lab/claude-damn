@@ -369,6 +369,10 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             full = true;
         }
 
+        // The helper or proxy can become ready without a network change. Give the
+        // first usable probe a full check's time budget so it can resolve the exit time zone.
+        var scheduledFull = full;
+        full |= !_config.IndependentGatewayEnabled && _lastReport?.Network.ProxyPathSkipped == true;
         var checkedConfig = _config;
         var sw = Stopwatch.StartNew();
         var steps = CheckSteps.Begin();
@@ -383,7 +387,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             var report = await _checks.RunAsync(request, full, cycleTimeout.Token);
             cycleTimeout.Token.ThrowIfCancellationRequested();
             if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
-            if (full || report.Network.ContextChanged)
+            // While still offline, keep the regular full-check schedule and log cadence.
+            var effectiveFull = scheduledFull || report.Network.ContextChanged || (full && !report.Network.ProxyPathSkipped);
+            if (effectiveFull)
             {
                 _lastFullCheck = DateTimeOffset.UtcNow;
                 _fullCheckPending = false;
@@ -397,7 +403,6 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                     LastCycleTimedOut = false
                 }
             };
-            var effectiveFull = full || report.Network.ContextChanged;
             _lastReport = report;
             Present(report);
             await ApplyProtectionDecisionAsync(report);
@@ -425,6 +430,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 {
                     report = await _checks.RunSingleCheckAsync(report, ClaudeDamnCheckIds.WfpPolicy, _config, cycleTimeout.Token);
                     if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
+                    effectiveFull |= report.Network.ContextChanged;
                     _lastReport = report;
                     Present(report);
                     await ApplyProtectionDecisionAsync(report);
@@ -435,14 +441,26 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 }
             }
 
-            if (effectiveFull &&
-                !_config.IndependentGatewayEnabled &&
-                _timezoneRecoveryReady &&
-                !report.Network.ProxyPathSkipped && !report.Network.LocalPolicyPending &&
-                report.Network.HelperAlive &&
-                !_config.IsCheckDisabled(ClaudeDamnCheckIds.Timezone))
+            if (!_timezoneRecoveryReady && report.Network.HelperAlive)
+            {
+                // The scheduled helper can answer its first check after the startup handshake timed out.
+                var previous = _stateStore.Load();
+                _timezoneRecoveryReady = await RestoreStaleTimezoneAsync(previous);
+                if (_timezoneRecoveryReady)
+                {
+                    _timezoneOperationError = string.Empty;
+                    // Restoring a previous session invalidates the local time zone sampled above.
+                    if (previous.TimezoneOverrideActive) _fullCheckPending = true;
+                }
+            }
+
+            if (effectiveFull && !_fullCheckPending && !_exiting &&
+                NetworkCurrent(version) && ReferenceEquals(checkedConfig, _config) &&
+                _timezoneRecoveryReady && ProtectionPolicyEvaluator.CanSyncTimezone(_config, report.Network))
             {
                 await EnsureExitTimezoneAsync(report);
+                if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
+                report = _lastReport ?? report;
             }
 
             sw.Stop();
@@ -1384,9 +1402,9 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         return result;
     }
 
-    private async Task<bool> RestoreStaleTimezoneAsync()
+    private async Task<bool> RestoreStaleTimezoneAsync(ClaudeDamnState? state = null)
     {
-        var state = _stateStore.Load();
+        state ??= _stateStore.Load();
         if (!state.TimezoneOverrideActive ||
             string.IsNullOrWhiteSpace(state.OriginalWindowsTimezone))
         {
@@ -1526,7 +1544,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 ? check with
                 {
                     Status = CheckStatus.Ok,
-                    Detail = $"系统时区 {target}，出口时区 {report.Network.ExitTimezone}"
+                    Detail = $"系统时区 {target}，出口时区 {report.Network.ExitTimezone}",
+                    Evidence = new Dictionary<string, string>(check.Evidence) { ["current_win"] = target }
                 }
                 : check)
             .ToArray();
