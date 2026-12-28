@@ -81,6 +81,7 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         _processMonitor = services.WatchSystem ? new WindowsClaudeProcessMonitor() : null;
         _browser = new BrowserRoute(services.SystemProxy);
         State = new AppState();
+        if (services.WatchSystem) _ = ListenForPrivacyAsync(_privacyStop.Token);
 
         _config = _configStore.Load(out _configFingerprint);
         _networkHistory = new NetworkHistory(_logger);
@@ -237,6 +238,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _privacyStop.Cancel();
+        _privacyStop.Dispose();
         _closedSignal.TrySetResult(true);
         _timer.Stop();
         _networkTimer.Stop();
@@ -1732,6 +1735,20 @@ internal sealed partial class ProtectionCoordinator : IDisposable
         var prefix = !_config.LoggingEnabled ? "本次运行 · 未写入磁盘" :
             _networkHistory.StorageUnavailable ? "历史文件不可用" : $"近 {days} 天";
         return (events, $"{prefix} · {events.Count} 条 · 阻断 {events.Count(item => item.Kind is NetworkEventKind.Blocked or NetworkEventKind.CliBlocked)} 次");
+    }
+
+    public async Task ShowPrivacyAuditAsync()
+    {
+        EmitTool("正在本机分析工具记录…", append: false);
+        try
+        {
+            var report = await Task.Run(() => PrivacyTranscriptReader.Read(1));
+            EmitTool(report.Text, append: false);
+        }
+        catch (Exception)
+        {
+            EmitTool("[失败] 无法完成本地隐私审计，请检查会话目录的读取权限。", append: false);
+        }
     }
 
     /// <summary>Past blocks with their cause, for the tools page. Read-only, so not exclusive.</summary>

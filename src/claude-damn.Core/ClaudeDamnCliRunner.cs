@@ -23,6 +23,7 @@ public sealed class ClaudeDamnCliContext
     public Func<bool, bool, IReadOnlyList<string>> CheckT3Providers { get; init; } = T3CodeLauncher.CheckProviders;
     public Func<ClaudeDamnConfig, string?, bool, CancellationToken, Task<(bool Success, string Text)>> CheckT3 { get; init; } = T3CodeCheck.RunAsync;
     public Func<bool> UsesLocalApi { get; init; } = ClaudeCliLauncher.UsesLocalApi;
+    internal Func<int, CancellationToken, (bool Complete, string Text)> PrivacyAudit { get; init; } = PrivacyTranscriptReader.Read;
     /// <summary>Writes the telemetry switch to the user settings of Claude Code, or takes it back.</summary>
     public Action<bool> SyncClaudeCode { get; init; } = ClaudeCodeTelemetry.Sync;
     public ISystemProxy SystemProxy { get; init; } = new WindowsSystemProxy();
@@ -67,6 +68,9 @@ public static class ClaudeDamnCliRunner
         ClaudeDamnCliContext? context = null,
         CancellationToken cancellationToken = default)
     {
+        // A hook must not load the network probe, credentials, settings or logs on every tool call.
+        if (args.Length > 0 && args[0] == PrivacyHook.Command)
+            return PrivacyHook.Run(args, context?.In ?? Console.In, context?.Out ?? Console.Out, context == null);
         var ctx = context ?? new ClaudeDamnCliContext();
         if (args.Length == 0)
         {
@@ -92,6 +96,34 @@ public static class ClaudeDamnCliRunner
         if (command == "diagnose-proxy")
         {
             return await RunDiagnoseProxyAsync(args[1..], ctx, cancellationToken);
+        }
+
+        if (command == "privacy-guard")
+        {
+            if (args.Length > 2) { ctx.Error.WriteLine(PrivacyGuard.Help); return 2; }
+            var result = PrivacyGuard.Configure(args.ElementAtOrDefault(1) ?? "status");
+            (result.Ok ? ctx.Out : ctx.Error).WriteLine(result.Text);
+            return result.Ok ? 0 : 2;
+        }
+
+        if (command == "session-audit")
+        {
+            if (args.Length > 2 || !int.TryParse(args.ElementAtOrDefault(1) ?? "1", out var period) || period is not (1 or 7 or 30))
+            {
+                ctx.Error.WriteLine("session-audit [1|7|30]");
+                return 2;
+            }
+            try
+            {
+                var report = ctx.PrivacyAudit(period, cancellationToken);
+                ctx.Out.WriteLine(report.Text);
+                return report.Complete ? 0 : 2;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ctx.Error.WriteLine("[失败] 无法完成本地隐私审计，请检查会话目录的读取权限。");
+                return 2;
+            }
         }
 
         if (command is "network-history" or "block-history")
@@ -1225,6 +1257,8 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  t3-check   (逐项检查 T3 Code 的 Claude 提供方)");
         sb.AppendLine("  gateway-browser [on|off|status]   (浏览器访问 Claude 相关域名时走独立网关)");
         sb.AppendLine("  browser [网址]   (打开 Claude 专用窗口，窗口内的所有网站都走独立网关。支持 https:// 网址和本机网页)");
+        sb.AppendLine("  " + PrivacyGuard.Help);
+        sb.AppendLine("  session-audit [1|7|30]   (只在本机分析 Claude Code 工具记录，默认近 24 小时)");
         sb.AppendLine("  network-history [1|7|30] | block-history [1|7|30]   (block-history 列出每次阻断的原因)");
         sb.AppendLine("  route <域名或网址>   (查询 Clash 命中的规则、节点，以及独立网关会不会拒绝)");
         sb.AppendLine("  direct-attempts   (列出 Claude 没走独立网关、已被拦下的连接)");

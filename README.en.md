@@ -203,6 +203,12 @@ Both options go through the independent gateway. When the gateway is not running
 
 - **One-click repair** (normal mode): Flushes the DNS cache, refreshes the WFP policy, syncs the timezone, disables IPv6 on leaking adapters, and repairs the Clash Verge rules. A failed rule repair rolls back.
 - **Block history** and **Direct connections blocked**: See when, why, and by which program Claude was blocked, and which connections Claude tried without the independent gateway.
+- **Live privacy monitoring** is off by default. In diagnostics, select **Alert only**, **Ask each time** or **Block matches**. Changes apply to the default and existing dedicated T3 Claude Code profiles. Restart sessions and check the three tool events in `/hooks`. Reapply for new profiles. Use a recent [Claude Code hooks](https://code.claude.com/docs/en/hooks) implementation. Blocking on hook failure requires 2.1.295 or later.
+  - Checks selected shell, file, URL and MCP arguments. Ordinary user paths only trigger alerts. Asking depends on the host and permission mode. Ask and block modes request denial on failed prechecks and request replacement of possible credentials in supported successful shell and MCP results. Other results and errors only trigger alerts. Matching can miss scripts or cause false alarms. It cannot undo execution, network requests or telemetry.
+  - View up to 32 sanitized alerts in memory under **Configuration and recent alerts**. Tray delivery is best effort. Closing the tray leaves hooks installed. Turn monitoring off before moving the installation and restart sessions.
+- **Local privacy audit**. Select **Scan** in diagnostics to check the last 24 hours of Claude Code sessions and subagent records under `~/.claude/projects` and dedicated T3 profiles. The scanner runs on demand, makes no network requests, blocks no actions and saves no report. It leaves the original transcripts in place.
+  - Review tool calls, results (including errors) and local request snapshots for signs of voice and locale queries, online speech synthesis, proxy settings, user paths and possible credentials. A snapshot counts once per category when first referenced by a local request. The columns can overlap. None establishes delivery to a server.
+  - Only counts and the three latest times per category and stage appear, with profile type and fixed labels. Text matches can be wrong. Other profiles, missing records and unsupported formats can leave gaps. Each scan reads up to 1 GiB, newest files first, with a 4 MiB limit per line. Skipped links, offline files and unreadable records are reported.
 - **Route lookup**: Shows the Clash rule and node for a site, and whether the independent gateway accepts it.
 - **Audits**: Check each Claude provider in T3 Code item by item, inspect every Claude Code on this PC, and diagnose the proxy transport.
 - **Temporary isolated browser**: Turns off extensions and non-proxied UDP, opens the URL only after confirming that WebRTC exposes no local address, and deletes its temporary data when closed. In independent gateway mode every site goes through the gateway. Normal mode first confirms that the route to the internet uses the TUN.
@@ -343,6 +349,8 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
 | `rules-status` / `cli-info` | Inspect Clash pinned rules, or list every local Claude Code with its version and the protected processes |
 | `diagnose-proxy [--proxy <url> \| --config <file.json>]` | Zero-side-effect standalone proxy transport test (exit codes `0`/`1`/`2`) |
 | `block-history [1\|7\|30]` | List when and why Claude was blocked, by which program, and when the block was lifted. Defaults to 7 days |
+| `session-audit [1\|7\|30]` | Check local tool records for the last 1, 7 or 30 days. Defaults to 24 hours. Returns 2 for incomplete scans or invalid arguments |
+| `privacy-guard status\|monitor\|ask\|block\|off` | Check or directly change live privacy hook settings |
 | `network-history [1\|7\|30]` | Read structured network event history |
 | `export-diagnostics <file.zip>` | Export redacted diagnostic archive stripped of IPs and secrets |
 

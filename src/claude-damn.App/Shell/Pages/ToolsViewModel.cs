@@ -112,6 +112,8 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
             "测试指定的代理能不能连上 Claude，不改系统代理。支持 http、https、socks5、socks5h（需显式端口），或含 proxy_url 的 JSON 配置文件。",
             SymbolRegular.PlugConnected24, ToolRisk.ReadOnly, () => _coordinator.DiagnoseProxyAsync(ProxyUrl), actionText: "运行诊断");
 
+        const string scope = "将修改默认和现有 T3 专用目录的 Claude Code 用户设置，重启会话后生效。请使用支持命令钩子的新版 Claude Code。";
+        const string guard = "只匹配支持的工具参数。疑似含凭据的部分成功返回会请求遮盖。执行前检查失败时可能阻止普通调用。";
         _groups =
         [
             new("修复", "异常时使用。可能改动系统设置，完成后自动复检。",
@@ -148,8 +150,28 @@ internal sealed partial class ToolsViewModel : ObservableObject, IDisposable
                     SymbolRegular.ShieldDismiss24, ToolRisk.Disruptive, coordinator.DisableWfpAsync,
                     "将立即移除 Claude 的 WFP 出站锁，Claude 不再被限制只能走 TUN 出站。\n\n严格模式下随后的复检可能触发阻断。确定移除吗？", "移除")
             ]),
+            new("实时隐私监控", "默认关闭。选择一种模式，重启会话后核对。",
+            [
+                new("privacy-status", "配置与最近提醒", "核对已配置的模式，查看本次运行收到的脱敏提醒。没有提醒不代表没有敏感操作。",
+                    SymbolRegular.History24, ToolRisk.ReadOnly, () => coordinator.PrivacyGuardAsync("status"), actionText: "查看"),
+                new("privacy-monitor", "仅提醒", "在 Claude Code 使用工具和返回结果时提示隐私线索，不改变执行权限。",
+                    SymbolRegular.ShieldTask24, ToolRisk.Changes, () => coordinator.PrivacyGuardAsync("monitor"),
+                    scope + "\n\n切换到仅提醒会停止逐次确认和直接拦截。继续吗？", "启用"),
+                new("privacy-ask", "逐次确认", "匹配到凭据、语音库、在线配音、代理、设备或本机服务等敏感操作时，请求 Claude Code 先询问你。",
+                    SymbolRegular.ShieldLock24, ToolRisk.Changes, () => coordinator.PrivacyGuardAsync("ask"),
+                    scope + "\n\n" + guard + "\n\n切换到逐次确认吗？", "启用"),
+                new("privacy-block", "直接拦截", "执行前拒绝匹配到的敏感操作，可能影响配音、开发和本机服务调用。普通用户路径仅提醒。",
+                    SymbolRegular.ShieldLock24, ToolRisk.Changes, () => coordinator.PrivacyGuardAsync("block"),
+                    scope + "\n\n" + guard + "\n\n切换到直接拦截吗？", "启用"),
+                new("privacy-off", "关闭实时监控", "移除本程序的隐私钩子，保留其他钩子和手动审计功能。",
+                    SymbolRegular.ShieldDismiss24, ToolRisk.Changes, () => coordinator.PrivacyGuardAsync("off"),
+                    "将移除默认和现有 T3 专用目录中本程序的隐私钩子。重启会话后生效。继续吗？", "关闭")
+            ]),
             new("诊断", "只读体检与导出，不改动系统。",
             [
+                new("session-audit", "本地隐私审计",
+                    "扫描最近 24 小时默认目录和 T3 专用目录的 Claude Code 会话，检查工具调用与返回中的隐私线索。仅在本机分析，不保存报告，也不拦截操作。",
+                    SymbolRegular.ShieldLock24, ToolRisk.ReadOnly, coordinator.ShowPrivacyAuditAsync, actionText: "扫描"),
                 new("block-history", "阻断记录",
                     "列出近 7 天每次阻断的时间、原因和相关程序。解除阻断后仍可查看。",
                     SymbolRegular.History24, ToolRisk.ReadOnly, coordinator.ShowBlockHistoryAsync, actionText: "查看"),
