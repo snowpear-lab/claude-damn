@@ -70,6 +70,43 @@ internal sealed partial class ProtectionCoordinator
 
     public IGatewaySetup Gateway => _services.Gateway;
 
+    public async Task<int?> SetVergePortAsync(string input)
+    {
+        int? saved = null;
+        await RunExclusiveAsync("", async () =>
+        {
+            try
+            {
+                SyncExternalConfigIfChanged();
+                var before = _configFingerprint;
+                var source = ClashSource.For(_config);
+                if (!source.IsVerge || ProxyClientModes.Normalize(_config.ProxyClientMode) is not
+                    (ProxyClientModes.Auto or ProxyClientModes.ClashVerge))
+                    throw new InvalidOperationException("请先在设置中选择 Clash Verge。");
+                void CheckStopped()
+                {
+                    if (ClashSource.IsVergeRunning())
+                        throw new InvalidOperationException("请从托盘完全退出 Clash Verge 后再写入。");
+                }
+                CheckStopped();
+                var change = await Task.Run(() => new ClashVergePort(source.Folder, input));
+                if (!_prompt.Confirm("更改 Clash Verge 混合端口",
+                    $"{change.Previous} → {change.Port}\n{change.Folder}\n\n" +
+                    "将在原目录备份并更新 Clash Verge 配置。下次启动时生效，所有使用此代理的程序都会受影响。\n" +
+                    "请同步修改手动指定端口的程序（如 Git）。独立网关需要重新识别并保存上游。",
+                    action: "备份并写入")) return;
+                if (_exiting || _allowExit || before != _configFingerprint || !_configStore.IsCurrent(before)) return;
+                await Task.Run(() => { CheckStopped(); change.Save(); });
+                saved = change.Port;
+            }
+            catch (Exception ex)
+            {
+                _prompt.Alert("未能更改混合端口", ex.Message);
+            }
+        });
+        return saved;
+    }
+
     public void ShowCliModeNotice() => _prompt.Alert("Claude CLI 未接入",
         "当前使用系统 TUN。要单独保护 Claude CLI，请先停用系统 TUN 托管模式，再启用独立网关。");
 

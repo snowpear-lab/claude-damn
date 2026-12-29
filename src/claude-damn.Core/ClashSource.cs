@@ -52,6 +52,8 @@ public sealed record ClashSource(string Mode, string Folder, IReadOnlyList<strin
         : IsRunning(NyanpasuPrograms) ? ProxyClientModes.ClashNyanpasu
         : null;
 
+    public static bool IsVergeRunning() => IsRunning("clash-verge", "verge-mihomo", "verge-mihomo-alpha");
+
     internal static bool IsRunning(params string[] names)
     {
         foreach (var name in names)

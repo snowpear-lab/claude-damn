@@ -112,6 +112,10 @@ To protect only Claude, use the independent gateway:
 
 If you use v2rayN, sing-box, or a similar proxy, read [how each proxy is verified](#network-protection) first. To stay on TUN, see [TUN-Only Mode](#tun-only-mode-alongside-system-proxy).
 
+**Optional Clash Verge mixed port**
+
+Under **Traffic path → Set upstream → Customize the Clash Verge mixed port**, enter a port or select **Suggest a free port**. Suggestions do not change any settings. Quit Claude and Clash Verge, click **Save to Clash Verge**, and confirm the folder. Each changed file gets a .bak backup in the same folder. Restart Clash Verge and check the active port. For the independent gateway, click **Detect** and then **Save and turn on**. Update apps with a fixed proxy port, such as Git, separately. To revert, repeat with the old port. Changing ports does not disable device checks.
+
 ### Updates
 
 claude-damn looks for a new version on GitHub when it starts and every 6 hours while it runs. If GitHub cannot be reached, it tries again after 15 minutes. When there is a new version, a notice appears at the top of the main window and in the system tray; click **See what's new** to read the changes, then confirm to download and install. If you skipped versions, their notes are listed too. The notes are in Chinese. You can also click **Update check** at any time.

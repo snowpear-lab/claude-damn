@@ -313,6 +313,7 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         InitializeComponent();
         GatewayIcon.Source = TrayHost.BrandImage;
         Port.TextChanged += (_, _) => SetupNote.Text = "";
+        MixedPort.TextChanged += (_, _) => MixedPortNote.Text = "";
         IsVisibleChanged += (_, _) => Refresh();
         DataContextChanged += (_, _) => Refresh();
         Unloaded += (_, _) => _poll?.Cancel();
@@ -454,6 +455,9 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         Switch.IsEnabled = idle && !Setup.IsVisible;
         Disable.IsEnabled = Configure.IsEnabled = CheckTelemetry.IsEnabled = OpenWindow.IsEnabled = idle;
         ApplyPort.IsEnabled = Detect.IsEnabled = Port.IsEnabled = OtherProxy.IsEnabled = CliSwitch.IsEnabled = BrowserSwitch.IsEnabled = SshSwitch.IsEnabled = idle;
+        VergeOptions.IsEnabled = idle;
+        VergeOptions.Visibility = ProxyClientModes.Normalize(state.Config.ProxyClientMode) is ProxyClientModes.Auto or ProxyClientModes.ClashVerge
+            ? Visibility.Visible : Visibility.Collapsed;
         BrowserSwitch.IsChecked = state.Config.GatewayBrowserEnabled;
         SshSwitch.IsChecked = state.Config.GatewaySshEnabled == true;
         SshNote.Text = state.SshIssue is { } sshIssue ? $"未生效：{sshIssue}" : "";
@@ -502,6 +506,31 @@ public partial class GatewayPanel : System.Windows.Controls.UserControl
         UpdateActions(coordinator.State);
         await change;
         UpdateActions(coordinator.State);
+    }
+
+    private void SuggestMixedPort(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            MixedPort.Text = ClashVergePort.Suggest().ToString();
+            MixedPortNote.Text = "此端口当前可用，尚未写入。";
+        }
+        catch (InvalidOperationException ex) { MixedPortNote.Text = ex.Message; }
+    }
+
+    private async void SaveMixedPort(object sender, RoutedEventArgs args)
+    {
+        if (DataContext is not StatusViewModel vm) return;
+        var change = vm.Coordinator.SetVergePortAsync(MixedPort.Text);
+        UpdateActions(vm.Coordinator.State);
+        if (await change is { } port)
+        {
+            Port.Text = port.ToString();
+            OtherProxy.IsChecked = false;
+            MixedPortNote.Text = "已写入。请启动 Clash Verge，核对实际端口后再保存上游。";
+            SetupNote.Text = $"已填入 {port}，网关上游尚未更改。";
+        }
+        UpdateActions(vm.Coordinator.State);
     }
 
     private async void DetectPort(object sender, RoutedEventArgs args)
