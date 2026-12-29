@@ -249,6 +249,7 @@
                     </Grid>
                     <TextBlock Text="{Binding Note}" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"
                                Visibility="{Binding HasData, Converter={StaticResource BoolToVisibility}}"/>
+                    <TextBlock Text="这里只核验已知遥测域名，不覆盖 Desktop 设备检查。" Style="{StaticResource ShellCaption}" TextWrapping="Wrap"/>
                     <Grid Visibility="{Binding ShowBlocked, Converter={StaticResource BoolToVisibility}}">
                         <Border x:Name="BlockedDetails" Visibility="Collapsed" Background="{StaticResource ShellInsetBrush}"
                                 CornerRadius="8" Padding="14,10,14,12" Margin="0,12,0,0">

@@ -48,14 +48,15 @@ public static class ClaudeCodeTelemetry
             foreach (var name in missing) env[name] = "1";
             // Recorded first: a variable that is recorded but missing does no harm, the reverse could never be undone.
             added[settings] = added.GetValueOrDefault(settings, []).Union(missing).ToArray();
-            Directory.CreateDirectory(Path.GetDirectoryName(record)!);
-            File.WriteAllText(record, JsonSerializer.Serialize(added));
+            SaveRecord(record, added);
             return true;
         });
     }
 
     /// <summary>Removes what the record lists, then the record. The uninstaller calls this too.</summary>
-    public static void Withdraw(string record)
+    public static void Withdraw(string record) => Withdraw(record, Names);
+
+    internal static void Withdraw(string record, string[] allowed)
     {
         if (!File.Exists(record)) return;
         foreach (var (settings, names) in ReadRecord(record))
@@ -63,7 +64,7 @@ public static class ClaudeCodeTelemetry
             if (!Path.GetFileName(settings).Equals("settings.json", StringComparison.OrdinalIgnoreCase) || !File.Exists(settings)) continue;
             Edit(settings, env =>
             {
-                var ours = Names.Intersect(names).Where(name => env[name]?.ToJsonString() == "\"1\"").ToArray();
+                var ours = allowed.Intersect(names).Where(name => env[name]?.ToJsonString() == "\"1\"").ToArray();
                 foreach (var name in ours) env.Remove(name);
                 return ours.Length > 0;
             });
@@ -71,18 +72,36 @@ public static class ClaudeCodeTelemetry
         File.Delete(record);
     }
 
-    private static Dictionary<string, string[]> ReadRecord(string record)
+    internal static Dictionary<string, string[]> ReadRecord(string record)
     {
         try
         {
-            return File.Exists(record) && JsonSerializer.Deserialize<Dictionary<string, string[]>>(File.ReadAllText(record)) is { } added
-                ? new(added, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
+            if (!File.Exists(record)) return new(StringComparer.OrdinalIgnoreCase);
+            var added = JsonSerializer.Deserialize<Dictionary<string, string[]>>(File.ReadAllText(record));
+            if (added == null || added.Values.Any(names => names == null)) throw new JsonException();
+            return new(added, StringComparer.OrdinalIgnoreCase);
         }
-        catch (JsonException) { return new(StringComparer.OrdinalIgnoreCase); }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            throw new InvalidOperationException("无法读取 Claude Code 隐私设置的撤回记录。", ex);
+        }
+    }
+
+    internal static void SaveRecord(string record, Dictionary<string, string[]> values)
+    {
+        if (values.Count == 0) { File.Delete(record); return; }
+        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+        var temp = record + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(values));
+            File.Move(temp, record, true);
+        }
+        finally { File.Delete(temp); }
     }
 
     // Claude Code writes this file as well, so it is replaced only if it still holds what was read.
-    private static void Edit(string settings, Func<JsonObject, bool> change)
+    internal static void Edit(string settings, Func<JsonObject, bool> change)
     {
         // The file may be a link into a folder of shared settings. Replacing the link would cut it off.
         var path = File.Exists(settings) ? File.ResolveLinkTarget(settings, true)?.FullName ?? settings : settings;

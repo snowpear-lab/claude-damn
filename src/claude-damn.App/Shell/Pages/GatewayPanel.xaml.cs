@@ -84,7 +84,7 @@ internal sealed record TelemetryView(string Status, Tone Tone, string Source, Fl
         };
         if (time.HasValue && sample != null) source += $" · {time.Value.ToLocalTime():HH:mm:ss}";
         var verified = sample?.MatchesTelemetrySetting(config.BlockDesktopTelemetry) == true;
-        var status = !verified ? "未核验" : sample!.BlockingEnabled ? "遥测拦截已核验" : "仅审计";
+        var status = !verified ? "未核验" : sample!.BlockingEnabled ? "遥测域名拦截已核验" : "仅审计";
         var tone = !verified ? audit?.MustBlock == true ? Tone.Error : Tone.Warn :
             sample!.BlockingEnabled ? Tone.Ok : Tone.Neutral;
         string Count(int? value) => value?.ToString() ?? "—";

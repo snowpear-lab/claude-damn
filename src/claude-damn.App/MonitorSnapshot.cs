@@ -224,7 +224,7 @@ internal sealed class MonitorSnapshot
             },
             ClaudeDamnCheckIds.Ipv6 when _network.PublicIpv6Routes is { } adapters => $"旁路 {adapters.Count}",
             ClaudeDamnCheckIds.LiveRoutes when _network.LiveRoutes is { Collected: true } audit =>
-                !audit.MatchesTelemetrySetting(audit.TelemetryEnabled) ? "待核验" : audit.BlockingEnabled ? "遥测拦截已核验" : "仅审计",
+                !audit.MatchesTelemetrySetting(audit.TelemetryEnabled) ? "待核验" : audit.BlockingEnabled ? "遥测域名拦截已核验" : "仅审计",
             ClaudeDamnCheckIds.ActiveConnections when TcpCount.HasValue => $"TCP {TcpCount}",
             ClaudeDamnCheckIds.HelperService => _network.HelperAlive ? "在线" : "离线",
             ClaudeDamnCheckIds.WfpPolicy => PolicyState(_network.WfpPolicyState),

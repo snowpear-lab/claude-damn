@@ -106,6 +106,33 @@ public static class ClaudeDamnCliRunner
             return result.Ok ? 0 : 2;
         }
 
+        if (command == "desktop-privacy")
+        {
+            if (args is not ([_] or [_, "--save-baseline"]))
+            {
+                ctx.Error.WriteLine("用法: desktop-privacy [--save-baseline]");
+                return 2;
+            }
+            try
+            {
+                var path = DesktopPrivacyAudit.BaselinePath(ctx.ConfigStore);
+                var audit = DesktopPrivacyAudit.Check(ctx.ConfigStore);
+                ctx.Out.WriteLine(audit.Text);
+                if (!audit.CanSave) return 1;
+                if (args.Length == 2)
+                {
+                    audit.SaveBaseline(path);
+                    ctx.Out.WriteLine("已保存对比基准。");
+                }
+                return 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+            {
+                ctx.Error.WriteLine("无法完成 Desktop 隐私检查或保存基准。");
+                return 2;
+            }
+        }
+
         if (command == "session-audit")
         {
             if (args.Length > 2 || !int.TryParse(args.ElementAtOrDefault(1) ?? "1", out var period) || period is not (1 or 7 or 30))
@@ -765,7 +792,8 @@ public static class ClaudeDamnCliRunner
                     break;
                 }
                 case "privacy-audit":
-                    ctx.Out.WriteLine(IsolationAudit.Report(ClaudeInstallDiscovery.Discover(forceRefresh: true), config));
+                    ctx.Out.WriteLine(IsolationAudit.Report(ClaudeInstallDiscovery.Discover(forceRefresh: true), config,
+                        DesktopPrivacyAudit.BaselinePath(ctx.ConfigStore)));
                     break;
                 case "cli-info":
                 {
@@ -1287,6 +1315,7 @@ public static class ClaudeDamnCliRunner
         sb.AppendLine("  get-flclash-controller | set-flclash-controller <port|127.0.0.1:port|auto>");
         sb.AppendLine("  get-clash-folder | set-clash-folder <文件夹|auto>   (便携版 Clash 的配置文件夹)");
         sb.AppendLine("  rules-status | cli-info | privacy-audit | domain-audit | open-safe <http(s)://url>");
+        sb.AppendLine("  desktop-privacy [--save-baseline]");
         sb.AppendLine("  diagnose-proxy [--proxy <url> | --config <file.json>]");
         sb.AppendLine("  snapshot-export <A|B|C|D> <file.csnap>   (密码经 stdin 传入)");
         sb.AppendLine("  snapshot-import <file.csnap> <A|B|C|D>   (密码经 stdin 传入)");

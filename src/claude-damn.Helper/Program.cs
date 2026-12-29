@@ -43,6 +43,8 @@ internal static class Program
             {
                 try { ClaudeCodeTelemetry.Withdraw(Path.Combine(data, ClaudeCodeTelemetry.RecordName)); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { result = 1; }
+                try { CodePrivacy.Withdraw(data); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { result = 1; }
             }
             DnsWatcher.RemoveSession();
             return result;

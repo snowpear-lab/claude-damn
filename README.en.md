@@ -201,9 +201,19 @@ Both options go through the independent gateway. When the gateway is not running
 
 ### Tools
 
+Select **Checks & logs**, **Route test**, **Privacy**, **Plugins** or **Maintenance**. Each section keeps its last result during this session. The plugin list refreshes when you return.
+
+After the first network check at startup, the app checks Desktop and Claude Code privacy settings and existing plugin preferences in the background. See **Tools → Privacy** for the timestamped report. A tray notification flags possible proxy conflicts, telemetry mismatches or unreadable plugin settings. Network blocks take priority. This check does not affect launch decisions, run plugins, scan conversations, change settings or save a baseline.
+
+Open **Tools → Plugins** to review and toggle existing Claude Code user preferences and LiteLoaderCC plugins. Quit Claude Desktop before changing LiteLoaderCC switches. The list shows saved preferences. Project or managed settings can override them. Viewing the list runs no plugins. The tool does not install a loader or modify the Desktop application.
+
+Open **Tools → Privacy → Claude Code privacy** to check usage statistics, errors, surveys, feedback commands and nonessential traffic in the current user settings. You can disable surveys, feedback or nonessential traffic after confirmation. **Disabling nonessential traffic also disables automatic updates and Remote Control.** Existing settings are preserved. Undo removes only options added here that still have the value `"1"`. Restart Claude Code sessions after a change.
+
+**Tools → Privacy → Desktop privacy check** also flags potential proxy conflicts with the independent gateway. It reads the Claude Code user settings and the optional LiteLoaderCC proxy setting without loading plugins or saving proxy addresses. The report describes configuration and local evidence. It cannot confirm what reached a server.
+
 - **One-click repair** (normal mode): Flushes the DNS cache, refreshes the WFP policy, syncs the timezone, disables IPv6 on leaking adapters, and repairs the Clash Verge rules. A failed rule repair rolls back.
 - **Block history** and **Direct connections blocked**: See when, why, and by which program Claude was blocked, and which connections Claude tried without the independent gateway.
-- **Live privacy monitoring** is off by default. In diagnostics, select **Alert only**, **Ask each time** or **Block matches**. Changes apply to the default and existing dedicated T3 Claude Code profiles. Restart sessions and check the three tool events in `/hooks`. Reapply for new profiles. Use a recent [Claude Code hooks](https://code.claude.com/docs/en/hooks) implementation. Blocking on hook failure requires 2.1.295 or later.
+- **Live privacy monitoring** is off by default. Under **Tools → Privacy**, choose **Alert only**, **Ask each time** or **Block matches**, then select **Apply mode**. Changes apply to the default and existing dedicated T3 Claude Code profiles. Restart sessions and check the three tool events in `/hooks`. Reapply for new profiles. Use a recent [Claude Code hooks](https://code.claude.com/docs/en/hooks) implementation. Blocking on hook failure requires 2.1.295 or later.
   - Checks selected shell, file, URL and MCP arguments. Ordinary user paths only trigger alerts. Asking depends on the host and permission mode. Ask and block modes request denial on failed prechecks and request replacement of possible credentials in supported successful shell and MCP results. Other results and errors only trigger alerts. Matching can miss scripts or cause false alarms. It cannot undo execution, network requests or telemetry.
   - View up to 32 sanitized alerts in memory under **Configuration and recent alerts**. Tray delivery is best effort. Closing the tray leaves hooks installed. Turn monitoring off before moving the installation and restart sessions.
 - **Local privacy audit**. Select **Scan** in diagnostics to check the last 24 hours of Claude Code sessions and subagent records under `~/.claude/projects` and dedicated T3 profiles. The scanner runs on demand, makes no network requests, blocks no actions and saves no report. It leaves the original transcripts in place.
@@ -317,6 +327,7 @@ The table describes normal mode. Independent gateway mode skips check 3 and uses
 | `set-region` | Re-detect exit country/timezone/locale after switching proxy nodes |
 | `live-audit [--t3]` | Audit live routes and telemetry. `--t3` checks only the TCP connections of the T3 Code copy |
 | `privacy-audit` / `domain-audit` | Check local telemetry and privacy settings, or test each Claude domain for reachability and exit |
+| `desktop-privacy [--save-baseline]` | Check Desktop metadata, local markers, usage events, Claude Code privacy settings and possible proxy conflicts with LiteLoaderCC or Claude Code. Only the optional flag replaces the baseline. No proxy addresses are saved. |
 | `disconnect-test` / `wfp-loopback-test` | Simulate disconnect decisions offline, or self-test WFP blocking with temporary rules |
 
 **Independent gateway and browser**

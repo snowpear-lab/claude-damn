@@ -97,11 +97,13 @@ public static class IsolationAudit
         using var doc = JsonDocument.Parse(json);
         var env = doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("env", out var value) &&
             value.ValueKind == JsonValueKind.Object ? value : default;
-        var missing = ClaudeCodeTelemetry.Names.Where(name => env.ValueKind != JsonValueKind.Object ||
-            !env.TryGetProperty(name, out var set) || set.ToString().Length == 0).ToArray();
-        return missing.Length == 0
-            ? "[通过] Claude Code 新会话不发送用量统计和错误报告，包括桌面版里的会话"
-            : $"[警告] Claude Code 用户设置中没有 {string.Join("、", missing)}，桌面版里的会话会照常上报。请在「设置」中开启「拦截遥测和错误上报」";
+        var status = CodePrivacyStatus.From(env);
+        var missing = new List<string>();
+        if (!status.Telemetry) missing.Add("DISABLE_TELEMETRY");
+        if (!status.Errors) missing.Add("DISABLE_ERROR_REPORTING");
+        return missing.Count == 0
+            ? "[通过] Claude Code 用户配置已关闭用量统计和错误上报。"
+            : $"[警告] Claude Code 用户配置未关闭对应上报，请检查 {string.Join("、", missing)}。";
     }
 
     /// <summary>Events Claude Code could not send. It keeps them on disk, and nothing stays there after a successful upload.</summary>
@@ -118,12 +120,15 @@ public static class IsolationAudit
     /// Whether Desktop sent usage events to claude.ai since its last start, by its own log. It writes one of the two lines
     /// with the first event, so a session without either has not sent any yet.
     /// </summary>
-    internal static string DesktopReports(string logs)
+    internal static (string Start, bool? Sends) DesktopEvents(FileInfo file, bool tailOnly = false)
     {
-        var file = new FileInfo(Path.Combine(logs, "main.log"));
-        if (!file.Exists) return "[信息] 没有找到 Claude Desktop 的日志，无法核对它是否上报使用事件";
         // Desktop keeps the log open and moves it aside when it is full.
         using var reader = new StreamReader(new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        if (tailOnly && reader.BaseStream.Length > 1024 * 1024)
+        {
+            reader.BaseStream.Seek(-1024 * 1024, SeekOrigin.End);
+            reader.ReadLine();
+        }
         var (start, sends) = ("", (bool?)null);
         while (reader.ReadLine() is { } line)
         {
@@ -131,6 +136,14 @@ public static class IsolationAudit
             else if (line.Contains("[EventLogging] Flushing is on", StringComparison.Ordinal)) sends = true;
             else if (line.Contains("[EventLogging] CI run: withholding", StringComparison.Ordinal)) sends = false;
         }
+        return (start, sends);
+    }
+
+    internal static string DesktopReports(string logs)
+    {
+        var file = new FileInfo(Path.Combine(logs, "main.log"));
+        if (!file.Exists) return "[信息] 没有找到 Claude Desktop 的日志，无法核对它是否上报使用事件";
+        var (start, sends) = DesktopEvents(file);
         if (start.Length > 0) start = $"（{start} 启动）";
         return sends switch
         {
@@ -191,9 +204,10 @@ public static class IsolationAudit
         return sb.ToString();
     }
 
-    public static string Report(ClaudeInstallation install, ClaudeDamnConfig config)
+    public static string Report(ClaudeInstallation install, ClaudeDamnConfig config, string? baseline = null)
     {
         var sb = new StringBuilder("隐私审计（仅检查本地状态，不证明实际上传）\n");
+        sb.AppendLine(DesktopPrivacyAudit.Scan(install, config, baseline).Text).AppendLine();
         var processes = new WindowsProcessInspector().FindClaudeProcessTree()
             .Concat(WindowsProcessInspector.FindCurrentUserCliProcesses()).DistinctBy(p => p.ProcessId).ToArray();
         // The gateway restricts Desktop and the CLI the user selected. The other modes cover every known installation.

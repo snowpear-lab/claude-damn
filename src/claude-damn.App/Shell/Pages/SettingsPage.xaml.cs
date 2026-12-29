@@ -13,7 +13,12 @@ public partial class SettingsPage : System.Windows.Controls.UserControl
         _viewModel = viewModel;
         DataContext = viewModel;
         LanguageBox.SelectedValue = UiLanguage.Choice;
-        Loaded += (_, _) => viewModel.Form.PropertyChanged += Form_PropertyChanged;
+        Loaded += (_, _) =>
+        {
+            viewModel.Form.PropertyChanged += Form_PropertyChanged;
+            if (Window.GetWindow(this) is ShellWindow shell)
+                PrivacyLink.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding(nameof(ToolsViewModel.CanSwitchTabs)) { Source = shell.Tools });
+        };
         Unloaded += (_, _) => viewModel.Form.PropertyChanged -= Form_PropertyChanged;
     }
 
@@ -32,6 +37,16 @@ public partial class SettingsPage : System.Windows.Controls.UserControl
     {
         var dialog = new Microsoft.Win32.OpenFolderDialog { Title = ClaudeDamn.Core.UiText.Show("选择 Clash 配置文件夹") };
         if (dialog.ShowDialog(Window.GetWindow(this)) == true) _viewModel.Form.ClashFolder = dialog.FolderName;
+    }
+
+    private void OpenPrivacy_Click(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is ShellWindow shell)
+        {
+            shell.Navigate("Tools");
+            var tools = shell.Tools;
+            tools.SelectTabCommand.Execute(tools.Tabs.Single(t => t.Area == ToolArea.Privacy));
+        }
     }
 
     private void Form_PropertyChanged(object? sender, PropertyChangedEventArgs e)

@@ -46,7 +46,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
         _checksViewModel = new ChecksViewModel(_coordinator);
         _settingsViewModel = new SettingsViewModel(_coordinator, (title, message) => Confirm(title, message, warning: false, action: "确认更改"));
         _accountsViewModel = new AccountsViewModel(_coordinator, (title, message, action) => Confirm(title, message, action: action), PickSnapshotExport, PickSnapshotImport);
-        _toolsViewModel = new ToolsViewModel(_coordinator, (title, message) => Confirm(title, message), PickProxyConfig, PickExportFile);
+        _toolsViewModel = new ToolsViewModel(_coordinator, (title, message) => Confirm(title, message), PickProxyConfig, PickExportFile, PickPrivacyFile);
         DataContext = _viewModel;
 
         _pages = new ShellPageProvider(new Dictionary<string, Func<object>>
@@ -92,6 +92,7 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
             await _coordinator.StartAsync();
             _tray.RestoreCompactWindow();
             _coordinator.StartBackgroundUpdateCheck();
+            if (services is null) _ = _toolsViewModel.CheckStartupPreferencesAsync();
             await _coordinator.OfferGatewaySshAsync();
         };
     }
@@ -218,6 +219,18 @@ public partial class ShellWindow : FluentWindow, IUserPrompt, IMainWindowHost
         {
             Title = UiText.Show("选择独立代理诊断私有配置文件"),
             Filter = UiText.Show("JSON 配置文件 (*.json)|*.json|所有文件 (*.*)|*.*")
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    private string? PickPrivacyFile()
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = UiText.Show("导出隐私报告"),
+            Filter = UiText.Show("文本文件 (*.txt)|*.txt"),
+            DefaultExt = ".txt",
+            FileName = $"desktop-privacy-{DateTime.Now:yyyyMMdd-HHmmss}.txt"
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
