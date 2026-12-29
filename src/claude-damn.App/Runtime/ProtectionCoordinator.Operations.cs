@@ -162,6 +162,8 @@ internal sealed partial class ProtectionCoordinator
                     (profile == saved ? "" : "将请求管理员授权，写入独立网关与系统 TUN 共用的上游配置。\n") +
                     (saved != null && profile != saved ? $"将替换 {saved.Server}:{saved.Port}，新配置不转发显式 IPv6 目标。\n" : "");
             }
+            if (enable && candidate.SyncExitTimezone)
+                notice += "Windows 时区将跟随网关出口，影响整台电脑。退出时恢复，可在「设置 → 出口与地区」关闭。\n";
             if (enable && _config.GatewayToolPaths is { Count: > 0 } selected)
                 notice += GatewayTools.Warning + "\n" + string.Join("\n", selected) + "\n\n";
             if (!_prompt.Confirm(enable ? "启用 Claude 独立网关" : "停用 Claude 独立网关",

@@ -46,6 +46,8 @@ internal static class SettingsService
                 ? candidate.ExitIpAllowlist : disk.ExitIpAllowlist,
             GatewayToolPaths = !(candidate.GatewayToolPaths ?? []).SequenceEqual(baseline.GatewayToolPaths ?? [], StringComparer.OrdinalIgnoreCase)
                 ? candidate.GatewayToolPaths : disk.GatewayToolPaths,
+            GatewayTimezoneSyncEnabled = candidate.GatewayTimezoneSyncEnabled != baseline.GatewayTimezoneSyncEnabled
+                ? candidate.GatewayTimezoneSyncEnabled : disk.GatewayTimezoneSyncEnabled,
             ExpectedLocale = !string.Equals(candidate.ExpectedLocale, baseline.ExpectedLocale, StringComparison.OrdinalIgnoreCase)
                 ? candidate.ExpectedLocale
                 : disk.ExpectedLocale,

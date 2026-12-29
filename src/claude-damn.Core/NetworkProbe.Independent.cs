@@ -5,6 +5,49 @@ namespace ClaudeDamn.Core;
 public sealed partial class WindowsEnvironmentProbe
 {
     private Guid? _gatewaySession;
+    private sealed record GatewayTimezone(Guid Session, string Ip, string Country, TimezoneResolution? Zone,
+        CollectionObservation Observation);
+    private GatewayTimezone? _gatewayTimezone;
+
+    private async Task<GatewayTimezone?> CaptureGatewayTimezoneAsync(ClaudeDamnConfig config, GatewayHealth health,
+        bool full, CancellationToken token)
+    {
+        var now = _clock.UtcNow;
+        if (!config.SyncExitTimezone || !health.Ready || !health.IsFresh(now))
+            return _gatewayTimezone = null;
+
+        // A node switch need not change the relay session. Never reuse an answer across exits or outages.
+        if (!full && _gatewayTimezone is { } last && last.Session == health.Session &&
+            last.Ip == health.Ip && last.Country == health.Country && now >= last.Observation.ObservedAt &&
+            now - last.Observation.ObservedAt < TimeSpan.FromMinutes(last.Zone == null ? 1 : 30))
+            return last with { Observation = last.Observation with { IsCached = true } };
+
+        _gatewayTimezone = null;
+        CheckSteps.Enter("gateway-timezone");
+        var zone = await LookupGatewayTimezoneAsync(health, token);
+        return new(health.Session, health.Ip, health.Country, zone,
+            new(zone != null, _clock.UtcNow, zone == null ? "未能核实网关出口 IP 对应的时区，保留当前时区" : ""));
+    }
+
+    private async Task<TimezoneResolution?> LookupGatewayTimezoneAsync(GatewayHealth health, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var upstream = await VerifiedUpstreamAsync(health, timeout.Token);
+            if (upstream == null) return null;
+            using var client = GatewayProbeClient(upstream);
+            var zone = await new ExitTimezoneResolver(client).ResolveAsync(health.Ip, health.Country, timeout.Token);
+            return zone != null && await VerifiedUpstreamAsync(health, timeout.Token) == upstream ? zone : null;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is IOException or HttpRequestException or JsonException or InvalidOperationException
+            or KeyNotFoundException or ArgumentException or UnauthorizedAccessException or TimeoutException or OperationCanceledException)
+        {
+            return null;
+        }
+    }
 
     // Match both ends in ONE established TCP table. Both owners must be verified members of the
     // Claude tree, whose own outbound connections stay checked. A later disappearance or a
@@ -198,11 +241,12 @@ public sealed partial class WindowsEnvironmentProbe
             clashAudit = await InspectClashNullableAsync(config, token);
             RecordClashRules(clashAudit);
         }
+        var timezone = await CaptureGatewayTimezoneAsync(config, health, full, token);
         CheckSteps.Enter("reputation");
         var reputation = await CaptureReputationAsync(config, health.Ip, token, health);
         // An optional provider may take several seconds. Re-read the local relay
         // after a lookup, even if it timed out, without interrupting its backoff.
-        if (health.Ready && reputation is { Observation.IsCached: false })
+        if (health.Ready && (reputation is { Observation.IsCached: false } || timezone is { Observation.IsCached: false }))
         {
             try
             {
@@ -228,9 +272,8 @@ public sealed partial class WindowsEnvironmentProbe
         if (reputation is { Record: { } verified, Observation.IsCached: false })
             _ipReputationService.StoreVerified(reputation.Ip, reputation.Settings, verified);
         _lastReputation = reputation;
-        var exitIanaTimezone = CountryDefaults.GetDefaultIanaTimezone(health.Country) ?? string.Empty;
-        var exitWindowsTimezone = WindowsTimezoneMapper.TryMap(exitIanaTimezone, out var mappedTimezone)
-            ? mappedTimezone : string.Empty;
+        if (!health.Ready) timezone = null;
+        _gatewayTimezone = timezone;
         var changed = health.Session != _gatewaySession;
         _gatewaySession = health.Session;
         CheckSteps.Enter("tcp-table");
@@ -249,8 +292,7 @@ public sealed partial class WindowsEnvironmentProbe
         };
         observations[ClaudeDamnCheckIds.IpConsistency] = new(health.Ready && !string.IsNullOrWhiteSpace(health.Ip),
             health.CheckedAt ?? now, health.Ready ? "" : health.Detail, IsCached: !full);
-        observations[ClaudeDamnCheckIds.Timezone] = new(!string.IsNullOrWhiteSpace(exitWindowsTimezone), now,
-            string.IsNullOrWhiteSpace(exitWindowsTimezone) ? "无法根据网关出口国家推断时区" : "根据网关出口国家推断");
+        observations[ClaudeDamnCheckIds.Timezone] = timezone?.Observation ?? new(false, now, health.Detail);
         // Independent mode has no system TUN or browser ICE session. Keep
         // these diagnostic rows explicit instead of silently dropping them.
         observations[ClaudeDamnCheckIds.Ipv6] = new(true, policyAt,
@@ -279,7 +321,7 @@ public sealed partial class WindowsEnvironmentProbe
             ProxyClientName: "Claude 独立网关", ProxyClientAlive: health.Ready, ProxyClientDetail: health.Detail,
             ProxyPathSkipped: !health.Ready, LocalPolicyPending: !health.Ready, Ipv4ProbeDetail: health.Detail,
             ExitIpSource: "SOCKS5 上游探测", CurrentLocale: currentLocale,
-            ExitTimezone: exitIanaTimezone, ExitWindowsTimezone: exitWindowsTimezone,
+            ExitTimezone: timezone?.Zone?.IanaId ?? "", ExitWindowsTimezone: timezone?.Zone?.WindowsId ?? "",
             CurrentWindowsTimezone: currentWindowsTimezone,
             Ipv6ProbeDetail: "独立网关仅转发已授权 TCP，Claude 的 IPv6 直连由 WFP 阻断",
             ClientLanguage: clientLang, ClientLanguageSource: clientLangSource,

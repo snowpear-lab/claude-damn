@@ -159,9 +159,13 @@ public static class ProtectionPolicyEvaluator
          string.IsNullOrWhiteSpace(lastReport.Network.ExitWindowsTimezone));
 
     public static bool CanSyncTimezone(ClaudeDamnConfig config, NetworkSnapshot network) =>
-        !config.IndependentGatewayEnabled &&
-        !config.IsCheckDisabled(ClaudeDamnCheckIds.Timezone) &&
-        network.HelperAlive && !network.ProxyPathSkipped && !network.LocalPolicyPending;
+        config.SyncExitTimezone && network.HelperAlive && !network.ProxyPathSkipped && !network.LocalPolicyPending &&
+        !network.LastCycleTimedOut &&
+        (!config.IndependentGatewayEnabled ||
+            (GatewayEvidenceCurrent(config, network, DateTimeOffset.UtcNow) &&
+             network.IndependentGateway is { Rechecking: false } &&
+             network.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.Timezone) is { Succeeded: true } &&
+             !string.IsNullOrWhiteSpace(network.ExitWindowsTimezone)));
 
     public static bool ShouldSyncTimezoneAfterReconnect(
         bool timezoneRecoveryReady,
@@ -170,7 +174,6 @@ public static class ProtectionPolicyEvaluator
         timezoneRecoveryReady &&
         report is not null &&
         CanSyncTimezone(config, report.Network) &&
-        !report.Network.LastCycleTimedOut &&
         !string.IsNullOrWhiteSpace(report.Network.ExitWindowsTimezone) &&
         !string.Equals(
             report.Network.CurrentWindowsTimezone,
@@ -1135,7 +1138,7 @@ public sealed class ClaudeDamnCheckEngine
 
     private static CheckResult EvaluateTimezone(ClaudeDamnConfig config, NetworkSnapshot network)
     {
-        if (config.IsCheckDisabled(ClaudeDamnCheckIds.Timezone))
+        if (!config.SyncExitTimezone)
         {
             return Skipped(ClaudeDamnCheckIds.Timezone, "时区一致性");
         }

@@ -46,6 +46,7 @@ internal sealed partial class SettingsForm : ObservableObject
     [ObservableProperty] private string _exitIpAllowlist = string.Empty;
     [ObservableProperty] private string _gatewayToolPaths = string.Empty;
     [ObservableProperty] private string _expectedLocale = string.Empty;
+    [ObservableProperty] private bool _gatewayTimezoneSyncEnabled;
     [ObservableProperty] private string _vpnPattern = string.Empty;
     [ObservableProperty] private string _flClashController = string.Empty;
     [ObservableProperty] private string _clashFolder = string.Empty;
@@ -96,6 +97,7 @@ internal sealed partial class SettingsForm : ObservableObject
         ExitIpAllowlist = string.Join(Environment.NewLine, config.ExitIpAllowlist ?? []);
         GatewayToolPaths = string.Join(Environment.NewLine, config.GatewayToolPaths ?? []);
         ExpectedLocale = config.ExpectedLocale ?? string.Empty;
+        GatewayTimezoneSyncEnabled = config.GatewayTimezoneSyncEnabled;
         VpnPattern = config.VpnAdapterPattern ?? string.Empty;
         FlClashController = config.FlClashController ?? string.Empty;
         ClashFolder = config.ClashFolder ?? string.Empty;
@@ -191,6 +193,7 @@ internal sealed partial class SettingsForm : ObservableObject
             WebRtcPolicy = WebRtcPolicy,
             ExpectedExitCountry = ExpectedCountry.Trim(),
             ExpectedLocale = ExpectedLocale.Trim(),
+            GatewayTimezoneSyncEnabled = GatewayTimezoneSyncEnabled,
             LightIntervalSeconds = lightSec,
             FullIntervalMinutes = fullMin,
             AllowOptionalFailures = AllowOptionalFailures,
@@ -218,6 +221,7 @@ internal sealed partial class SettingsForm : ObservableObject
         if (!GatewayTools.Parse(GatewayToolPaths).SequenceEqual(b.GatewayToolPaths ?? [], StringComparer.OrdinalIgnoreCase))
             changes.Add("工具严格模式");
         Text("期望地区", ExpectedLocale, b.ExpectedLocale);
+        Flag("独立网关自动同步时区", GatewayTimezoneSyncEnabled, b.GatewayTimezoneSyncEnabled);
         Text("VPN 网卡关键词", VpnPattern, b.VpnAdapterPattern);
         Text("FlClash 控制端口", FlClashController, b.FlClashController);
         Text("Clash 配置文件夹", ClashFolder, b.ClashFolder);

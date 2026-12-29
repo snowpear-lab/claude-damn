@@ -60,9 +60,11 @@
 
 | 模式 | 适合 | 对其他应用的影响 | 开启方式 |
 | :--- | :--- | :--- | :--- |
-| [**独立网关**](#首次使用) | 只让 Claude 走指定代理，或需要保护 Claude CLI、T3 Code | 不建 TUN，不改系统路由、代理和 DNS | 「网络概览 → 流量路径」点击「启用独立网关」 |
+| [**独立网关**](#首次使用) | 只让 Claude 走指定代理，或需要保护 Claude CLI、T3 Code | 不建 TUN，不改系统路由、代理和 DNS。默认同步整机时区 | 「网络概览 → 流量路径」点击「启用独立网关」 |
 | [**普通模式**](#claude-仅走-tun同时保留系统代理) | 已在使用 Clash 等客户端的 TUN | 不改系统代理。时区同步和 Clash 规则修复会影响其他应用 | 默认模式，建议在「设置」开启 WFP 严格模式 |
 | **托管网关** | 需要把 Claude 的 TCP、UDP 和 DNS 都交给 SOCKS5 上游 | **更改系统默认路由和 DNS** | 用 `install-gateway.ps1` 设置上游，再执行 `gateway-start --system-tun` |
+
+独立网关默认开启「设置 → 出口与地区 → 独立网关自动同步时区」。启动、切换出口或重连时，程序通过网关上游向 ipinfo.io 或 ipwho.is 查询时区。只有服务返回的 IP、国家与已核验的出口一致时才调整 Windows 时区。查询失败会保留当前时区，不影响启动。关闭开关并保存或从托盘退出时，程序会恢复原时区。已停用「时区一致性」检查的用户不会自动同步。
 
 ## 快速开始
 
@@ -326,7 +328,7 @@ claude-damn 的「安全启动 Claude」及切换账号后的自动启动会传�
 
 ## 24 项环境体检矩阵
 
-下表以普通模式为准。独立网关模式不检查第 3 项，第 4 项改为核验网关和出口证据，时区、IPv6 和出口稳定性只作提示，不影响启动。第 20–23 项在任何模式下都只作提示，手动查询前显示「未检测」，独立网关模式的 ASN 也随之查询。该模式另有 `dns-leak`（DNS 泄露），发现 Claude 自己的域名由 Windows 查询时记 `Warn`，内置浏览器打开的其他网站只列出，同样不影响启动。
+下表以普通模式为准。独立网关模式不检查第 3 项，第 4 项改为核验网关和出口证据。时区默认自动同步，时区、IPv6 和出口稳定性检查不影响启动。第 20–23 项在任何模式下都只作提示，手动查询前显示「未检测」，独立网关模式的 ASN 也随之查询。该模式另有 `dns-leak`（DNS 泄露），发现 Claude 自己的域名由 Windows 查询时记 `Warn`，内置浏览器打开的其他网站只列出，同样不影响启动。
 
 <details>
 <summary><strong>点击展开完整 24 项环境体检矩阵</strong></summary>
@@ -604,7 +606,7 @@ flowchart TB
 | **Claude TCP-only *(独立设置，默认关闭)*** | 在专用规则组 `claude-damn.<SID>.TcpOnly` 下阻断已识别 Claude EXE/MSIX 的全部出站 UDP（所有端口、接口与配置），不包含代理内核。启用、启动恢复与显式修复均验证旧会话退出并读回规则；开启后规则缺失、过期或证据不足均阻止启动，不可被可选检查降级。正常退出与卸载仅清理本用户托管规则，保留开关以便下次启动重建。*（可能影响语音、视频或其他实时功能。）* |
 | **Fail-Closed 阻断锁定与安全启动门禁** | 异常触发阻断后持续锁定状态，Claude 退出、claude-damn 退出或更新、管理员助手重启和 5 秒轻量巡检都不会自动解封；阻断期间若 Claude 重新启动会再次强制终止。提供「安全启动 Claude」按钮与托盘入口，仅在未阻断且硬性环境检查全部通过时放行启动（兼容 EXE 与 MSIX）。 |
 | **系统代理与 TUN 双路径一致性 & 严格路径门禁** | 检测到系统 HTTP 代理启用时并行探测代理路径与绕过代理的 TUN 路径，面板保留两类证据并在国家或出口分歧时阻断。代理客户端或 VPN/TUN 网卡离线时立即跳过所有外网探针，杜绝真实 IP 直连暴露。 |
-| **多代理客户端识别与多源出口兜底** | 支持 `auto` / `Clash Verge` / `FlClash` / `Clash Nyanpasu` / `Mihomo Party` / `v2rayN` / `sing-box` / `WireGuard` / `other`，优先识别 `198.18.*` Fake-IP TUN 与 `0.0.0.0/0` 默认路由。IPv4 出口按 Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb` 兜底；时区支持 `ipapi.co` → `ipinfo.io` → `ifconfig.co` → `ipwho.is` → ICU 国家默认映射兜底。 |
+| **多代理客户端识别与多源出口兜底** | 支持 `auto` / `Clash Verge` / `FlClash` / `Clash Nyanpasu` / `Mihomo Party` / `v2rayN` / `sing-box` / `WireGuard` / `other`，优先识别 `198.18.*` Fake-IP TUN 与 `0.0.0.0/0` 默认路由。IPv4 出口按 Cloudflare trace → `ipinfo.io` → `ipwho.is` → `api.ip.sb` 兜底。普通模式、独立网关和手动地区适配均通过 `ipinfo.io` 或 `ipwho.is` 获取实际出口的 IANA 时区。仅当公网 IPv4、国家代码均与探测结果一致且 Windows 支持该时区时才同步。无法核实时保留当前时区，不按国家推测。 |
 | **双安装态兼容 & 单实例异步防卡死** | 自动发现 `%LOCALAPPDATA%\AnthropicClaude`、`%LOCALAPPDATA%\Programs\Claude` 与 MSIX `WindowsApps\Claude_` 及其 `Claude-Data\<PFN>` 数据目录。互斥锁（`Local\claude-damn.SingleInstance`）防双开并唤起已有窗口；后台异步巡检 + 超时保护 + 托盘有序退出，避免检查与退出互相干扰。 |
 | **账号切换** | 切换前先通过环境门禁，阻断锁定或环境检查异常时拒绝切换。采用进程互斥锁（`Local\claude-damn.AccountOp`）、`.new`/`.previous` 暂存换位、残留恢复保护和原子指针提交，失败自动回滚。数据独立存储在 `%LOCALAPPDATA%\claude-damn\accounts`。 |
 | **`.csnap` 加密快照** | 完整兼容 `claude-switcher` 的 `CSNAP001` 格式：**PBKDF2-HMAC-SHA256** 200,000 次迭代 + **AES-256-CBC** + **HMAC-SHA256** 先加密后认证，解压时逐项校验，防止 Zip-Slip。 |

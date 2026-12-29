@@ -534,8 +534,12 @@ public sealed record ClaudeDamnConfig(
     string? ClashFolder = null,
     // Null until the user was asked. The lines in the ssh configuration follow this and the gateway switch.
     bool? GatewaySshEnabled = null,
-    IReadOnlyList<string>? GatewayToolPaths = null)
+    IReadOnlyList<string>? GatewayToolPaths = null,
+    bool GatewayTimezoneSyncEnabled = true)
 {
+    [JsonIgnore] public bool SyncExitTimezone => (!IndependentGatewayEnabled || GatewayTimezoneSyncEnabled) &&
+        !IsCheckDisabled(ClaudeDamnCheckIds.Timezone);
+
     // Keep the legacy all-installations switch off in T3-only mode. An old helper
     // must never mistake that selection for permission to take over the terminal.
     [JsonIgnore] public GatewayCliScope CliScope => GatewayT3Only ? GatewayCliScope.T3Only

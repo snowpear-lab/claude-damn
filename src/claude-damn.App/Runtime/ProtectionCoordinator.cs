@@ -386,6 +386,13 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 : "正在执行轻量网络与进程检查…";
             using var cycleTimeout = CancellationTokenSource.CreateLinkedTokenSource(_checkCancellation.Token, _networkCycle.Token);
             cycleTimeout.CancelAfter(TimeSpan.FromSeconds(full ? 45 : 20));
+            // Restore before sampling Windows so a saved opt-out takes effect in this same report.
+            if (full && _timezoneRecoveryReady && checkedConfig.IndependentGatewayEnabled && !checkedConfig.SyncExitTimezone)
+            {
+                _timezoneRecoveryReady = await RestoreTimezoneAsync();
+                if (!NetworkCurrent(version) || !ReferenceEquals(checkedConfig, _config)) return null;
+            }
+            var previousNetwork = _lastReport?.Network;
             var request = refreshReputation ? _config with { RefreshReputation = true } : _config;
             var report = await _checks.RunAsync(request, full, cycleTimeout.Token);
             cycleTimeout.Token.ThrowIfCancellationRequested();
@@ -472,7 +479,17 @@ internal sealed partial class ProtectionCoordinator : IDisposable
                 }
             }
 
-            if (effectiveFull && !_fullCheckPending && !_exiting &&
+            // A light check or another item's retest can see a new exit first. After a helper error
+            // wait for the next full check or a different exit instead of retrying every few seconds.
+            var gatewaySyncDue = checkedConfig.IndependentGatewayEnabled &&
+                (previousNetwork?.ExitIp != report.Network.ExitIp ||
+                 previousNetwork?.ExitWindowsTimezone != report.Network.ExitWindowsTimezone ||
+                 previousNetwork?.IndependentGateway?.Session != report.Network.IndependentGateway?.Session ||
+                 (_timezoneOperationError.Length == 0 && report.Network.CurrentWindowsTimezone != report.Network.ExitWindowsTimezone));
+            var timezoneRefreshed = !checkedConfig.IndependentGatewayEnabled &&
+                report.Network.Observations?.GetValueOrDefault(ClaudeDamnCheckIds.Timezone)
+                is { Succeeded: true, IsCached: false };
+            if ((effectiveFull || gatewaySyncDue || timezoneRefreshed) && !_fullCheckPending && !_exiting &&
                 NetworkCurrent(version) && ReferenceEquals(checkedConfig, _config) &&
                 _timezoneRecoveryReady && ProtectionPolicyEvaluator.CanSyncTimezone(_config, report.Network))
             {
@@ -646,7 +663,8 @@ internal sealed partial class ProtectionCoordinator : IDisposable
             checkedConfig = _config;
             // No usable baseline means this is a full cycle, with the same
             // deadline, stale evidence handling and protection decisions.
-            if (_lastReport is null || _fullCheckPending)
+            if (_lastReport is null || _fullCheckPending ||
+                (checkId == ClaudeDamnCheckIds.Timezone && _config.SyncExitTimezone))
                 return await RunCheckCoreAsync(full: true, refreshReputation: _config.QueriesReputation(checkId)) is not null;
             var target = State.Monitor?.Rows.FirstOrDefault(row => row.Check.Id == checkId)?.Check;
             var title = target?.Title ?? checkId;

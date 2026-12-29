@@ -156,6 +156,7 @@ public sealed partial class WindowsEnvironmentProbe
         _lastTunDirectTrace = TraceResolution.Empty;
         _lastIpv6Trace = TraceResolution.Empty;
         _lastTimezone = null;
+        _gatewayTimezone = null;
         _lastStunResults = Array.Empty<StunResult>();
         _lastResolvedClaudeIps = Array.Empty<string>();
         _lastDnsDetail = "尚未采集";

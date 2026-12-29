@@ -23,7 +23,8 @@ public sealed record RegionAdaptProbeResult(
 public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingleCheckProbe
 {
     private static readonly HttpClient Http = CreateHttpClient(AddressFamily.InterNetwork, useSystemProxy: true);
-    private static readonly HttpClient ReputationHttp = CreateHttpClient(AddressFamily.InterNetwork, useSystemProxy: true, followRedirects: false);
+    private static readonly HttpClient LookupHttp = CreateHttpClient(AddressFamily.InterNetwork, useSystemProxy: true, followRedirects: false);
+    private static readonly ExitTimezoneResolver ExitTimezone = new(LookupHttp);
     private static readonly HttpClient DirectTunHttp = CreateHttpClient(AddressFamily.InterNetwork, useSystemProxy: false);
     private static readonly HttpClient Ipv6Http = CreateHttpClient(AddressFamily.InterNetworkV6, useSystemProxy: false);
 
@@ -104,7 +105,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         IClaudeDamnClock? clock = null)
     {
         _ipHistoryStore = ipHistoryStore ?? new IpHistoryStore();
-        _ipReputationService = ipReputationService ?? new IpReputationService(ReputationHttp);
+        _ipReputationService = ipReputationService ?? new IpReputationService(LookupHttp);
         _clashInspector = clashInspector ?? new ClashInspector();
         _wfpStatusProvider = wfpStatusProvider;
         _helperStatusProvider = helperStatusProvider;
@@ -117,7 +118,7 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
         CancellationToken cancellationToken)
     {
         if (config.IndependentGatewayEnabled)
-            return new(false, "", "", "", "", "", "独立网关不修改系统地区和时区");
+            return new(false, "", "", "", "", "", "独立网关不支持手动适配地区，请在「设置 → 出口与地区」管理时区同步");
         var (_, proxyClientAlive, proxyDetail) = DetectProxyClient(config.ProxyClientMode);
         var (adapter, _, _, adapterDiag) = await FindBestVpnAdapterAsync(config, cancellationToken);
         if (adapter is null || !proxyClientAlive)
@@ -159,11 +160,11 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                 "出口国家为 CN，拒绝适配地区（请先切换非 CN 代理节点）");
         }
 
-        var tz = await new ExitTimezoneResolver(Http).ResolveAsync(cancellationToken, country);
-        var ianaTz = tz?.IanaId ?? CountryDefaults.GetDefaultIanaTimezone(country) ?? "America/New_York";
-        var winTz = tz?.WindowsId ?? (WindowsTimezoneMapper.TryMap(ianaTz, out var mapped) ? mapped : "Eastern Standard Time");
-        var locale = CountryDefaults.GetExpectedLocale(country);
-        return new RegionAdaptProbeResult(true, country, ianaTz, winTz, locale, trace.Source, string.Empty);
+        var tz = await ExitTimezone.ResolveAsync(trace.Ip, country, cancellationToken);
+        if (tz == null)
+            return new(false, country, "", "", "", trace.Source, "未能核实出口 IP 对应的时区，已取消地区适配");
+        return new(true, country, tz.IanaId, tz.WindowsId, CountryDefaults.GetExpectedLocale(country),
+            $"{trace.Source} / {tz.Source}", string.Empty);
     }
 
     public async Task<NetworkSnapshot> CaptureSingleCheckAsync(NetworkSnapshot previous, string checkId,
@@ -180,7 +181,8 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
     {
         if (checkId.Equals(ClaudeDamnCheckIds.ClaudeDomains, StringComparison.OrdinalIgnoreCase)) _httpsCooldown.Reset();
         if (config.QueriesReputation(checkId)) config = config with { RefreshReputation = true };
-        if (config.IndependentGatewayEnabled)
+        if (config.IndependentGatewayEnabled ||
+            (checkId.Equals(ClaudeDamnCheckIds.Timezone, StringComparison.OrdinalIgnoreCase) && config.SyncExitTimezone))
             return await CaptureNetworkCoreAsync(config, protectedProcesses, true, cancellationToken);
         if (config.ManagedGatewayEnabled || config.ClaudeRoutingEnabled || previous.ProxyPathSkipped || previous.LocalPolicyPending)
         {
@@ -326,25 +328,6 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
                     TunDirectExitIp = tunDirect.Ip,
                     TunDirectExitCountry = tunDirect.Country,
                     TunDirectProbeDetail = tunDirect.Detail
-                };
-                break;
-            }
-            case ClaudeDamnCheckIds.Timezone:
-            {
-                var country = !string.IsNullOrWhiteSpace(snapshot.ExitCountry)
-                    ? snapshot.ExitCountry
-                    : config.ExpectedExitCountry;
-                var tz = await new ExitTimezoneResolver(Http).ResolveAsync(cancellationToken, country);
-                if (tz is null && hasAdapterIpv6)
-                {
-                    tz = await new ExitTimezoneResolver(Ipv6Http).ResolveAsync(cancellationToken, country);
-                }
-
-                RecordTimezone(tz);
-                snapshot = snapshot with
-                {
-                    ExitTimezone = tz?.IanaId ?? string.Empty,
-                    ExitWindowsTimezone = tz?.WindowsId ?? string.Empty
                 };
                 break;
             }
@@ -722,15 +705,11 @@ public sealed partial class WindowsEnvironmentProbe : IEnvironmentProbe, ISingle
 
         // Timezone resolution
         CheckSteps.Enter("timezone");
-        var timezone = _lastTimezone;
-        if (full && !config.IsCheckDisabled(ClaudeDamnCheckIds.Timezone))
+        // Never reuse a location across addresses, even when both exits are in the same country.
+        var timezone = _lastTimezone?.Matches(trace.Ip, trace.Country) == true ? _lastTimezone : null;
+        if (config.SyncExitTimezone && (full || (runIpv4 && timezone == null)))
         {
-            timezone = await new ExitTimezoneResolver(Http).ResolveAsync(cancellationToken, trace.Country);
-            if (timezone is null && hasAdapterIpv6)
-            {
-                timezone = await new ExitTimezoneResolver(Ipv6Http).ResolveAsync(cancellationToken, trace.Country);
-            }
-
+            timezone = await ExitTimezone.ResolveAsync(trace.Ip, trace.Country, cancellationToken);
             RecordTimezone(timezone);
         }
 

@@ -8,27 +8,16 @@ namespace ClaudeDamn.Core;
 public sealed record TimezoneResolution(
     string IanaId,
     string WindowsId,
-    string Source);
+    string Source,
+    string ExitIp,
+    string ExitCountry)
+{
+    public bool Matches(string ip, string country) =>
+        ExitIp == ip && string.Equals(ExitCountry, country, StringComparison.OrdinalIgnoreCase);
+}
 
 public static class CountryDefaults
 {
-    private static readonly IReadOnlyDictionary<string, string> CountryTimezones =
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["US"] = "America/New_York",
-            ["JP"] = "Asia/Tokyo",
-            ["TW"] = "Asia/Taipei",
-            ["HK"] = "Asia/Hong_Kong",
-            ["SG"] = "Asia/Singapore",
-            ["GB"] = "Europe/London",
-            ["DE"] = "Europe/Berlin",
-            ["FR"] = "Europe/Paris",
-            ["KR"] = "Asia/Seoul",
-            ["AU"] = "Australia/Sydney",
-            ["CA"] = "America/Toronto",
-            ["MY"] = "Asia/Kuala_Lumpur"
-        };
-
     private static readonly IReadOnlyDictionary<string, string> CountryLocales =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -45,16 +34,6 @@ public static class CountryDefaults
             ["CA"] = "en-CA",
             ["MY"] = "ms-MY"
         };
-
-    public static string? GetDefaultIanaTimezone(string? countryCode)
-    {
-        if (string.IsNullOrWhiteSpace(countryCode))
-        {
-            return null;
-        }
-
-        return CountryTimezones.TryGetValue(countryCode.Trim(), out var tz) ? tz : null;
-    }
 
     public static string GetExpectedLocale(string? countryCode)
     {
@@ -159,105 +138,43 @@ public static class WindowsTimezoneMapper
     }
 }
 
-public sealed class ExitTimezoneResolver
+public sealed class ExitTimezoneResolver(HttpClient client)
 {
-    private readonly HttpClient _httpClient;
-
-    public ExitTimezoneResolver(HttpClient? httpClient = null)
+    // Use the provider's observed address, never a country default or an IP supplied in the URL.
+    public async Task<TimezoneResolution?> ResolveAsync(string exitIp, string exitCountry, CancellationToken token)
     {
-        _httpClient = httpClient ?? new HttpClient
-        {
-            Timeout = TimeSpan.FromSeconds(8)
-        };
-    }
+        token.ThrowIfCancellationRequested();
+        if (!ClaudeEgress.IsPublicTarget(exitIp) || !WindowsEnvironmentProbe.ValidCountryCode(exitCountry))
+            return null;
 
-    public async Task<TimezoneResolution?> ResolveAsync(
-        CancellationToken cancellationToken,
-        string? fallbackCountryCode = null)
-    {
-        var textSources = new[]
+        foreach (var (url, countryField) in new[] { ("https://ipinfo.io/json", "country"), ("https://ipwho.is/", "country_code") })
         {
-            ("ipapi.co", "https://ipapi.co/timezone/"),
-            ("ipinfo.io", "https://ipinfo.io/timezone")
-        };
-
-        foreach (var (source, uri) in textSources)
-        {
+            token.ThrowIfCancellationRequested();
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
+            attempt.CancelAfter(TimeSpan.FromSeconds(2));
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.UserAgent.ParseAdd("claude-damn/2.0");
-                using var response = await _httpClient.SendAsync(request, cancellationToken);
-                if (!response.IsSuccessStatusCode)
-                {
-                    continue;
-                }
-
-                var ianaId = (await response.Content.ReadAsStringAsync(cancellationToken)).Trim();
-                if (WindowsTimezoneMapper.TryMap(ianaId, out var windowsId))
-                {
-                    return new TimezoneResolution(ianaId, windowsId, source);
-                }
+                using var response = await client.SendAsync(request, attempt.Token);
+                if (!response.IsSuccessStatusCode) continue;
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(attempt.Token));
+                var root = json.RootElement;
+                if (root.TryGetProperty("success", out var success) && success.ValueKind != JsonValueKind.True ||
+                    !root.TryGetProperty("ip", out var ip) || ip.GetString() != exitIp ||
+                    !root.TryGetProperty(countryField, out var country) ||
+                    !string.Equals(country.GetString(), exitCountry, StringComparison.OrdinalIgnoreCase) ||
+                    !root.TryGetProperty("timezone", out var zone)) continue;
+                if (zone.ValueKind == JsonValueKind.Object && zone.TryGetProperty("id", out var id)) zone = id;
+                if (zone.GetString()?.Trim() is { Length: > 0 and <= 128 } iana &&
+                    !iana.Any(char.IsControl) && WindowsTimezoneMapper.TryMap(iana, out var windows) &&
+                    WindowsTimezoneMapper.IsKnownWindowsId(windows))
+                    return new(iana, windows, request.RequestUri!.Host, exitIp, exitCountry);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-            }
-            catch
-            {
-            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or JsonException) { }
         }
-
-        // JSON fallback: ifconfig.co / ipwho.is
-        var jsonSources = new[]
-        {
-            ("ifconfig.co", "https://ifconfig.co/json", "time_zone"),
-            ("ipwho.is", "https://ipwho.is/", "timezone")
-        };
-        foreach (var (source, uri, field) in jsonSources)
-        {
-            try
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-                request.Headers.UserAgent.ParseAdd("claude-damn/2.0");
-                using var response = await _httpClient.SendAsync(request, cancellationToken);
-                if (!response.IsSuccessStatusCode)
-                {
-                    continue;
-                }
-
-                var body = await response.Content.ReadAsStringAsync(cancellationToken);
-                using var doc = JsonDocument.Parse(body);
-                string? ianaId = null;
-                if (doc.RootElement.TryGetProperty(field, out var prop))
-                {
-                    if (prop.ValueKind == JsonValueKind.String)
-                    {
-                        ianaId = prop.GetString();
-                    }
-                    else if (prop.ValueKind == JsonValueKind.Object &&
-                             prop.TryGetProperty("id", out var idProp))
-                    {
-                        ianaId = idProp.GetString();
-                    }
-                }
-
-                if (WindowsTimezoneMapper.TryMap(ianaId, out var windowsId))
-                {
-                    return new TimezoneResolution(ianaId!.Trim(), windowsId, source);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        // Final fallback by exit country default if provided
-        var countryDefault = CountryDefaults.GetDefaultIanaTimezone(fallbackCountryCode);
-        if (countryDefault is not null && WindowsTimezoneMapper.TryMap(countryDefault, out var defaultWin))
-        {
-            return new TimezoneResolution(countryDefault, defaultWin, "country-default");
-        }
-
+        token.ThrowIfCancellationRequested();
         return null;
     }
 }

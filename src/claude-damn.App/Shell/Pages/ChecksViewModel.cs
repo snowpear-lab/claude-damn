@@ -316,9 +316,11 @@ internal static class ChecksComposer
         if (audit?.MatchesTelemetryMode(state.Config) == true)
             connections = audit.Summary + Environment.NewLine + connections;
 
-        var timezone = string.IsNullOrWhiteSpace(network.ExitWindowsTimezone)
-            ? "未取得出口时区"
-            : $"{network.ExitTimezone} → {network.ExitWindowsTimezone}";
+        var timezone = state.Config.IndependentGatewayEnabled && !state.Config.SyncExitTimezone
+            ? "独立网关时区同步已关闭"
+            : string.IsNullOrWhiteSpace(network.ExitWindowsTimezone)
+                ? "未取得出口时区"
+                : $"{network.ExitTimezone} → {network.ExitWindowsTimezone}";
         var (timezoneStatus, timezoneTone) = state.TimezoneStatus is { } explicitStatus
             ? (explicitStatus, Tone.Neutral)
             : string.IsNullOrWhiteSpace(state.TimezoneError)

@@ -900,6 +900,7 @@ public static class DiagnosticsExporter
                 expected_exit_ip_configured = !string.IsNullOrWhiteSpace(config.ExpectedExitIp),
                 exit_ip_allowlist_enabled = config.ExitIpAllowlistEnabled,
                 independent_gateway_enabled = config.IndependentGatewayEnabled,
+                gateway_timezone_sync_enabled = config.GatewayTimezoneSyncEnabled,
                 gateway_cli_enabled = config.GatewayCliEnabled,
                 gateway_t3_only = config.GatewayT3Only,
                 gateway_browser_enabled = config.GatewayBrowserEnabled,
